@@ -121,6 +121,7 @@ void UdpConnections::handle_incoming_packets()
 		}
 
 		const auto senderAddress = sender_endpoint.address().to_v4();
+		lastSender = sender_endpoint; // for replies from the packet callback (get_last_sender)
 		const std::span<std::uint8_t> datagram(rxBuffer.data(), bytesReceived);
 		const auto result = aog_packet::parse_datagram(datagram, [&](std::uint8_t src, std::uint8_t pgn, std::span<std::uint8_t> data) {
 			// 0xC9 is taken from any sender: AgIO broadcasts it from every NIC, so it often comes from outside the current subnet
@@ -290,4 +291,37 @@ void UdpConnections::handle_subnet_packet(std::uint8_t src, std::span<std::uint8
 	ignoredSenders.clear();
 	log() << "Subnet from AOG: " << int(subnet[0]) << "." << int(subnet[1]) << "." << int(subnet[2])
 	      << ", local address " << localAddress.to_string() << std::endl;
+}
+
+std::size_t UdpConnections::build_packet(std::array<std::uint8_t, 512> &txBuffer, std::uint8_t src, std::uint8_t pgn, std::span<std::uint8_t> data)
+{
+	std::size_t index = 0;
+	txBuffer[index++] = aog_packet::START_HIGH;
+	txBuffer[index++] = aog_packet::START_LOW;
+	txBuffer[index++] = src;
+	txBuffer[index++] = pgn;
+	txBuffer[index++] = static_cast<std::uint8_t>(data.size());
+	std::copy(data.begin(), data.end(), txBuffer.begin() + index);
+	index += data.size();
+	txBuffer[index] = aog_packet::crc({ txBuffer.data() + 2, index - 2 });
+	return index + 1;
+}
+
+bool UdpConnections::send_to(const udp::endpoint &endpoint, std::uint8_t src, std::uint8_t pgn, std::span<std::uint8_t> data)
+{
+	bool result = true;
+	std::array<std::uint8_t, 512> txBuffer;
+	const std::size_t length = build_packet(txBuffer, src, pgn, data);
+	boost::system::error_code errorCode;
+	udpConnection.send_to(boost::asio::buffer(txBuffer, length), endpoint, 0, errorCode);
+	if (errorCode)
+	{
+		result = false; // e.g. the receiver has gone; the caller sends again later
+	}
+	return result;
+}
+
+udp::endpoint UdpConnections::get_last_sender() const
+{
+	return lastSender;
 }
