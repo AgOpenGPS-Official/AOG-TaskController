@@ -59,6 +59,7 @@ Source byte identifies the logical sender of a frame. The conventions used today
 | Source | Logical sender |
 |---|---|
 | `0x7C` (124) | **GPS data from AgIO's NMEA parser** — sends PGN `0xD6` only (see §2.5). Not a separate device: AgIO builds this frame from the receiver's NMEA sentences. |
+| `0x70` (112) | **RateController** — rate setpoints and DDI 158 on `0xF2`, rate channel info on `0xF4`. Accepted only from this source |
 | `0x7F` (127) | **AgIO / AgValonia** (the GUI/host application) |
 | `0x80` (128) | **AOG-TaskController** itself |
 
@@ -83,7 +84,7 @@ The matched address is only what the TC shows as its IP; the socket itself liste
 
 ### 2.5 PGNs inbound (client → TC)
 
-All PGNs sent **by AgIO/AgValonia to the TC** use source `0x7F`, except `0xD6` (GPS/IMU data), which AgIO's NMEA parser sends with source `0x7C`.
+All PGNs sent **by AgIO/AgValonia to the TC** use source `0x7F`, except `0xD6` (GPS/IMU data), which AgIO's NMEA parser sends with source `0x7C`. RateController's rate setpoints, DDI 158 and `0xF4` use source `0x70` and are ignored from any other source. AOG's own `0xF4` (Guidance Track Context, source `0x7F`, forwarded by AgIO) is ignored by the TC.
 
 | PGN | Name | Length | Payload |
 |---|---|---|---|
@@ -92,7 +93,7 @@ All PGNs sent **by AgIO/AgValonia to the TC** use source `0x7F`, except `0xD6` (
 | `0xE5` (229) | Section states (64 sections) | 8 | Bitfield: bit `8·j + i` of byte `j` is section `(8j + i)` ON/OFF |
 | `0xF1` (241) | Section control mode | 1 | `[mode]` where `1` = enabled, `0` = disabled |
 | `0xF2` (242) | Process data | 6 or 7 | `[DDI_lo, DDI_hi, val0, val1, val2, val3]` — DDI is little-endian `uint16`; value is little-endian `int32`. Rate setpoints add `[channel]` (see below) |
-| `0xF4` (244) | Rate channel info | 3 + name | `[channel, DDI_lo, DDI_hi, name...]` — from RateController; see "Rate channel info" below |
+| `0xF4` (244) | Rate channel info | 3 + name | `[channel, DDI_lo, DDI_hi, name...]` — from RateController (source `0x70`); see "Rate channel info" below |
 
 #### `0xC9` — Subnet detection
 
@@ -136,7 +137,7 @@ Wraps a single ISO 11783 DDI/value pair. The TC currently dispatches on these DD
 | `1`, `6`, `11` | Setpoint volume (mm³/m²), mass (mg/m²) or count (/m²) per area application rate | Rate setpoint for a rate channel (see below). Not counted as AOG traffic. |
 | `158` | Prescription control state | RateController's prescription request for a rate channel (see below): `0` = VR off, `1` = ask again. Not counted as AOG traffic. |
 
-**Rate setpoints (DDI 1/6/11).** Sent by RateController while its VR (Rx) button is on, one message per product, every 1 s and on change, in the DDI's ISO unit (e.g. 1 L/ha = 100 mm³/m² = DDI 1 value `10000` at 0.01 mm³/m² per bit). An optional 7th byte is the **rate channel**, `1`–`5` (RateController's product + 1); without it, channel 1. Other channel numbers are ignored.
+**Rate setpoints (DDI 1/6/11).** Sent by RateController (source `0x70`; DDI 1/6/11 and 158 from any other source are ignored) while its VR (Rx) button is on, one message per product, every 1 s and on change, in the DDI's ISO unit (e.g. 1 L/ha = 100 mm³/m² = DDI 1 value `10000` at 0.01 mm³/m² per bit). An optional 7th byte is the **rate channel**, `1`–`5` (RateController's product + 1); without it, channel 1. Other channel numbers are ignored.
 
 - When a DDOP is activated, the TC lists every element with a settable DDI 1, 6 or 11 (log tag `[Rate]`) and matches each to a channel (see "Rate channel info"). For each it also finds DDI 158 (prescription control state), 287 (setpoint prescription mode, settable) and 288 (actual prescription mode) on the element or its nearest parent, and the default rate (DDI 3 / 8 / 13, a property, or process data the TC asks for). 158 and 288 are asked for on change.
 - A setpoint goes only to elements on the channel's DDI that take RateController's rate (STARTING or ACTIVE below), when it changes and then every 1 s. Negative values are sent as 0.
@@ -161,7 +162,7 @@ Unknown DDIs are silently ignored (PGN 0xF2 is the generic process-data channel 
 
 #### `0xF4` — Rate channel info
 
-Sent by RateController (source `0x7F`) for each rate channel while any of its products is an ISOBUS product (whatever VR is, so a channel keeps its elements and its actuals with VR off): on a change and every 2 s. When its last ISOBUS product stops, every channel is sent once with DDI 0.
+Sent by RateController (source `0x70`) for each rate channel while any of its products is an ISOBUS product (whatever VR is, so a channel keeps its elements and its actuals with VR off): on a change and every 2 s. When its last ISOBUS product stops, every channel is sent once with DDI 0.
 
 | Byte | Field | Notes |
 |---|---|---|

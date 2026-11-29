@@ -508,6 +508,50 @@ void Application::setup_udp_connections()
 			return;
 		}
 
+		constexpr std::uint16_t DDI_RX_STATE = 158; // RateController's prescription request (step 3)
+		if (src == RATE_CONTROLLER_SOURCE)
+		{
+			// RateController (clsTaskControllerRate) sends from its own source, so its 0xF4 can't be taken for AOG's
+			// Guidance Track Context (also 0xF4, from 0x7F, forwarded to 8888 by AgIO). Not AOG traffic, so
+			// lastAogPacketMs is left alone.
+			if (pgn == 0xF4 && data.size() >= 3) // 244 - Rate channel info: [channel][DDI lo, hi][name]
+			{
+				const std::uint16_t ddi = static_cast<std::uint16_t>(data[1] | (data[2] << 8));
+				const std::string name(data.begin() + 3, data.end());
+				tcServer->update_rate_channel_info(data[0], ddi, name);
+
+				const udp::endpoint sender = udpConnections->get_last_sender();
+				lastRateControllerMs = isobus::SystemTiming::get_timestamp_ms();
+				if (!rateControllerEndpoint || *rateControllerEndpoint != sender)
+				{
+					log("Rate") << "RateController at " << sender.address().to_string() << ":" << sender.port() << ", actuals (PGN 0xF5) go there" << std::endl;
+					rateControllerEndpoint = sender;
+				}
+			}
+			else if (pgn == 0xF2 && data.size() >= 6) // 242 - Rate setpoint or prescription request
+			{
+				const std::uint16_t ddi = static_cast<std::uint16_t>(data[0] | (data[1] << 8));
+				const std::uint32_t rawValue =
+				  static_cast<std::uint32_t>(data[2]) |
+				  (static_cast<std::uint32_t>(data[3]) << 8) |
+				  (static_cast<std::uint32_t>(data[4]) << 16) |
+				  (static_cast<std::uint32_t>(data[5]) << 24);
+				const std::int32_t value = static_cast<std::int32_t>(rawValue);
+				// [6] = rate channel 1-5 (RateController's product + 1); without it, channel 1
+				const std::uint8_t channel = (data.size() >= 7) ? data[6] : 1;
+				if (MyTCServer::is_rate_setpoint_ddi(ddi))
+				{
+					tcServer->update_rate_setpoint(channel, ddi, value);
+				}
+				else if (ddi == DDI_RX_STATE)
+				{
+					// [DDI 158][0 = VR off, 1 = ask again][channel]
+					tcServer->update_rate_rx_request(channel, value);
+				}
+			}
+			return;
+		}
+
 		if (src != 0x7F)
 		{
 			return;
@@ -545,20 +589,6 @@ void Application::setup_udp_connections()
 			log() << "Received request from AOG to change section control state to " << (sectionControlState == 1 ? "enabled" : "disabled") << std::endl;
 			tcServer->update_section_control_enabled(sectionControlState == 1);
 		}
-		else if (pgn == 0xF4 && data.size() >= 3) // 244 - Rate channel info from RateController: [channel][DDI lo, hi][name]
-		{
-			// not AOG traffic, so lastAogPacketMs is left alone (as for the rate setpoints on 0xF2)
-			const std::uint16_t ddi = static_cast<std::uint16_t>(data[1] | (data[2] << 8));
-			const std::string name(data.begin() + 3, data.end());
-			tcServer->update_rate_channel_info(data[0], ddi, name);
-
-			const udp::endpoint sender = udpConnections->get_last_sender();
-			if (!rateControllerEndpoint || *rateControllerEndpoint != sender)
-			{
-				log("Rate") << "RateController at " << sender.address().to_string() << ":" << sender.port() << ", actuals (PGN 0xF5) go there" << std::endl;
-				rateControllerEndpoint = sender;
-			}
-		}
 		else if (pgn == 0xF3) // 243 - Field name, empty when the field is closed
 		{
 			lastAogPacketMs = isobus::SystemTiming::get_timestamp_ms();
@@ -590,25 +620,15 @@ void Application::setup_udp_connections()
 			  (static_cast<std::uint32_t>(data[5]) << 24);
 			const std::int32_t value = static_cast<std::int32_t>(rawValue);
 			const auto ddi = static_cast<std::uint16_t>(identifier);
-			const bool rateSetpoint = MyTCServer::is_rate_setpoint_ddi(ddi);
-			constexpr std::uint16_t DDI_RX_STATE = 158; // RateController's prescription request (step 3)
-			const bool rxRequest = (ddi == DDI_RX_STATE);
-			if (!rateSetpoint && !rxRequest)
+			const bool rateControllerDdi = MyTCServer::is_rate_setpoint_ddi(ddi) || (ddi == DDI_RX_STATE);
+			if (!rateControllerDdi)
 			{
-				lastAogPacketMs = isobus::SystemTiming::get_timestamp_ms(); // rate setpoints and 158 come from RateController, not AOG
+				lastAogPacketMs = isobus::SystemTiming::get_timestamp_ms();
 			}
 
-			if (rateSetpoint)
+			if (rateControllerDdi)
 			{
-				// [6] = rate channel 1-5 (RateController's product + 1); without it, channel 1
-				const std::uint8_t channel = (data.size() >= 7) ? data[6] : 1;
-				tcServer->update_rate_setpoint(channel, ddi, value);
-			}
-			else if (rxRequest)
-			{
-				// [DDI 158][0 = VR off, 1 = ask again][channel]
-				const std::uint8_t channel = (data.size() >= 7) ? data[6] : 1;
-				tcServer->update_rate_rx_request(channel, value);
+				// rate setpoints and 158 are RateController's, taken only from its own source (above)
 			}
 			else if (identifier == isobus::DataDescriptionIndex::ActualSpeed)
 			{
@@ -946,6 +966,13 @@ void Application::send_rate_actuals()
 	// PGN 0xF5 to RateController, per announced channel (elements 0 when none match) and once after it loses them:
 	// [channel][actual DDI lo, hi][rate int32][total DDI lo, hi][total int32][elements][flags][288]
 	// flags: bit 0 rate valid, 1 total valid, 2-3 158 as reported, 4 has 158, 5 no reply
+	if (rateControllerEndpoint && isobus::SystemTiming::time_expired_ms(lastRateControllerMs, RATE_CONTROLLER_TIMEOUT_MS))
+	{
+		// RateController has closed (or stopped announcing channels): stop sending to its old port. Its next
+		// 0xF4 sets it again.
+		log("Rate") << "RateController silent for " << RATE_CONTROLLER_TIMEOUT_MS / 1000 << " s, actuals (PGN 0xF5) stopped" << std::endl;
+		rateControllerEndpoint.reset();
+	}
 	if (rateControllerEndpoint && isobus::SystemTiming::time_expired_ms(lastRateActualsMs, 1000))
 	{
 		lastRateActualsMs = isobus::SystemTiming::get_timestamp_ms();

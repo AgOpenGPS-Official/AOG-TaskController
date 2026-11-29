@@ -20,7 +20,23 @@
 #include <arpa/inet.h>
 #include <ifaddrs.h>
 #include <netinet/in.h>
+#else
+#include <mstcpip.h> // SIO_UDP_CONNRESET
 #endif
+
+// Windows reports an ICMP "port unreachable" for an earlier send (e.g. PGN 0xF5 to a RateController that has
+// closed) as WSAECONNRESET on the socket's next receive, logged once a second as "An existing connection was
+// forcibly closed by the remote host". UDP has no connection, so that report is switched off.
+static void disable_udp_connection_reset(boost::asio::ip::udp::socket &socket)
+{
+#if defined(_WIN32)
+	BOOL report = FALSE;
+	DWORD bytesReturned = 0;
+	WSAIoctl(socket.native_handle(), SIO_UDP_CONNRESET, &report, sizeof(report), nullptr, 0, &bytesReturned, nullptr, nullptr);
+#else
+	(void)socket;
+#endif
+}
 
 UdpConnections::UdpConnections(std::shared_ptr<Settings> settings, boost::asio::io_context &ioContext) :
   settings(settings),
@@ -40,6 +56,7 @@ bool UdpConnections::open()
 	udpConnection.set_option(boost::asio::socket_base::broadcast(true));
 	udpConnection.set_option(boost::asio::socket_base::reuse_address(true));
 	udpConnection.non_blocking(true);
+	disable_udp_connection_reset(udpConnection);
 	// Wildcard bind: on Linux a socket bound to the LAN address never receives <subnet>.255 broadcasts or 127.0.0.1 traffic
 	udpConnection.bind(udp::endpoint(boost::asio::ip::address_v4::any(), 8888));
 	localAddress = get_local_address();
