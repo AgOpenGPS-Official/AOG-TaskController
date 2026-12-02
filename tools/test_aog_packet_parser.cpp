@@ -31,7 +31,12 @@ static std::vector<std::uint8_t> make_packet(std::uint8_t pgn, std::vector<std::
 {
 	std::vector<std::uint8_t> bytes = { 0x80, 0x81, 0x7F, pgn, static_cast<std::uint8_t>(data.size()) };
 	bytes.insert(bytes.end(), data.begin(), data.end());
-	bytes.push_back(0x00); // CRC, not checked
+	std::uint8_t crc = 0;
+	for (std::size_t i = 2; i < bytes.size(); ++i)
+	{
+		crc += bytes[i];
+	}
+	bytes.push_back(crc);
 	return bytes;
 }
 
@@ -136,6 +141,63 @@ static void test_empty_packet()
 	check(1 == packets.size() && packets[0].data.empty(), "with empty data");
 }
 
+static void test_bad_crc_after_a_good_packet()
+{
+	std::printf("test_bad_crc_after_a_good_packet\n");
+
+	auto datagram = make_packet(0xF1, { 0x01 });
+	const std::size_t badStart = datagram.size();
+	auto bad = make_packet(0xE5, { 1, 0, 0, 0, 0, 0, 0, 0 });
+	bad.back() ^= 0xFF;
+	datagram.insert(datagram.end(), bad.begin(), bad.end());
+	std::vector<Packet> packets;
+	const auto result = parse(datagram, packets);
+
+	check(aog_packet::ParseStop::BadCrc == result.stop, "stops at the bad CRC");
+	check(badStart == result.offset, "offset is the start of the bad packet");
+	check(1 == packets.size() && 0xF1 == packets[0].pgn, "the good packet before it is delivered");
+}
+
+static void test_agio_subnet_packet_with_fixed_crc()
+{
+	std::printf("test_agio_subnet_packet_with_fixed_crc\n");
+
+	std::vector<std::uint8_t> datagram = { 0x80, 0x81, 0x7F, 0xC9, 0x05, 0xC9, 0xC9, 0xC0, 0xA8, 0x05, 0x47 };
+	std::vector<Packet> packets;
+	const auto result = parse(datagram, packets);
+
+	check(aog_packet::ParseStop::Complete == result.stop, "AgIO's real subnet packet parses completely");
+	check(1 == packets.size() && 0xC9 == packets[0].pgn && 5 == packets[0].data.size(), "PGN 0xC9 is delivered with 5 data bytes");
+}
+
+static void test_fixed_crc_is_only_accepted_on_agio_pgns()
+{
+	std::printf("test_fixed_crc_is_only_accepted_on_agio_pgns\n");
+
+	auto datagram = make_packet(0xE5, { 1, 0, 0, 0, 0, 0, 0, 0 });
+	datagram.back() = 0x47;
+	std::vector<Packet> packets;
+	const auto result = parse(datagram, packets);
+
+	check(aog_packet::ParseStop::BadCrc == result.stop, "0x47 on PGN 0xE5 is a bad CRC");
+	check(packets.empty(), "nothing is delivered");
+}
+
+static void test_short_non_aog_datagram()
+{
+	std::printf("test_short_non_aog_datagram\n");
+
+	std::vector<std::uint8_t> text = { 'h', 'i' };
+	std::vector<Packet> packets;
+	auto result = parse(text, packets);
+	check(aog_packet::ParseStop::UnknownStart == result.stop && 0 == result.offset, "two non-AOG bytes are an unknown start");
+
+	std::vector<std::uint8_t> lone = { 0x80 };
+	result = parse(lone, packets);
+	check(aog_packet::ParseStop::Truncated == result.stop, "a lone 0x80 is truncated");
+	check(packets.empty(), "nothing is delivered");
+}
+
 int main()
 {
 	test_short_packet_is_parsed_on_its_own();
@@ -144,6 +206,10 @@ int main()
 	test_unknown_start_stops_without_delivering_garbage();
 	test_truncated_packet_is_not_delivered();
 	test_empty_packet();
+	test_bad_crc_after_a_good_packet();
+	test_agio_subnet_packet_with_fixed_crc();
+	test_fixed_crc_is_only_accepted_on_agio_pgns();
+	test_short_non_aog_datagram();
 
 	if (0 != failures)
 	{

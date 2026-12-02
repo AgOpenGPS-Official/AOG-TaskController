@@ -10,6 +10,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <numeric>
 #include <span>
 
 namespace aog_packet
@@ -19,19 +20,28 @@ namespace aog_packet
 	inline constexpr std::size_t HEADER_SIZE = 5; ///< Start (2), source, PGN, length
 	inline constexpr std::size_t CRC_SIZE = 1;
 
+	/// AgIO sends hello (0xC8), subnet (0xC9) and scan (0xCA) with this fixed CRC instead of a computed one
+	inline constexpr std::uint8_t AGIO_FIXED_CRC = 0x47;
+
+	/// @brief CRC of a packet: the sum of the bytes from source through the last data byte, modulo 256
+	inline std::uint8_t crc(std::span<const std::uint8_t> bytes)
+	{
+		return static_cast<std::uint8_t>(std::accumulate(bytes.begin(), bytes.end(), 0u));
+	}
+
 	/// @brief Why parsing a datagram stopped before its end
 	enum class ParseStop
 	{
 		Complete, ///< Every byte belonged to a packet
 		UnknownStart, ///< Bytes at the stop offset do not start with 0x80 0x81
-		Truncated ///< A packet header claims more bytes than the datagram holds
+		Truncated, ///< A packet header claims more bytes than the datagram holds
+		BadCrc ///< The packet at the stop offset has a CRC that does not match
 	};
 
 	struct ParseResult
 	{
 		ParseStop stop = ParseStop::Complete;
 		std::size_t offset = 0; ///< Where parsing stopped; equals the datagram size when complete
-		std::size_t packets = 0; ///< Number of packets handed to the callback
 	};
 
 	/**
@@ -47,16 +57,16 @@ namespace aog_packet
 		while (result.offset < datagram.size())
 		{
 			const std::size_t remaining = datagram.size() - result.offset;
-			if (remaining < HEADER_SIZE + CRC_SIZE)
+			const std::uint8_t *packet = datagram.data() + result.offset;
+			if ((START_HIGH != packet[0]) || ((remaining > 1) && (START_LOW != packet[1])))
 			{
-				result.stop = ParseStop::Truncated;
+				result.stop = ParseStop::UnknownStart;
 				return result;
 			}
 
-			const std::uint8_t *packet = datagram.data() + result.offset;
-			if ((START_HIGH != packet[0]) || (START_LOW != packet[1]))
+			if (remaining < HEADER_SIZE + CRC_SIZE)
 			{
-				result.stop = ParseStop::UnknownStart;
+				result.stop = ParseStop::Truncated;
 				return result;
 			}
 
@@ -69,9 +79,17 @@ namespace aog_packet
 				return result;
 			}
 
+			const std::uint8_t received = packet[HEADER_SIZE + length];
+			const std::uint8_t expected = crc(datagram.subspan(result.offset + 2, 3 + length));
+			const bool agioFixedCrc = (AGIO_FIXED_CRC == received) && ((0xC8 == pgn) || (0xC9 == pgn) || (0xCA == pgn));
+			if ((received != expected) && !agioFixedCrc)
+			{
+				result.stop = ParseStop::BadCrc;
+				return result;
+			}
+
 			onPacket(src, pgn, datagram.subspan(result.offset + HEADER_SIZE, length));
 			result.offset += HEADER_SIZE + length + CRC_SIZE;
-			result.packets++;
 		}
 		return result;
 	}

@@ -677,7 +677,6 @@ bool Application::update()
 	// whole chain below (TC server, TECU, speed messages, NMEA2000) shares this one call.
 	warn_if_late("Application::update()", lastUpdateCallMs, 200);
 
-	udpConnections->handle_address_detection();
 	udpConnections->handle_incoming_packets();
 
 	tcServer->request_measurement_commands();
@@ -1468,7 +1467,7 @@ void Application::update_vt_status_strings(bool aogConnected)
 	// (AOG_TC.iop); the VT rejects longer strings with "Invalid string length". Keep every
 	// literal below within its object's declared length.
 	send_vt_string_if_changed(VTWorkingSetStatusLabel, "AOG IP"); // pool length 6
-	send_vt_string_if_changed(VTAogIPStr, udpConnections->get_bound_ip_address());
+	send_vt_string_if_changed(VTAogIPStr, udpConnections->get_local_ip_address());
 	const std::string packetAge = (lastAogPacketMs == 0) ? "never" : (std::to_string(isobus::SystemTiming::get_time_elapsed_ms(lastAogPacketMs) / 1000) + " s");
 	const bool taskRunning = tcServer->get_task_totals_active();
 	auto clients = tcServer->get_clients(); // snapshot copy — see get_clients()'s declaration
