@@ -41,7 +41,8 @@ enum class RxState : std::uint8_t
 	Starting = 1, ///< 287 = 1, 158 = 1 and the setpoint sent; waiting for the implement to report 158 = 1
 	Active = 2, ///< The implement takes RC's rate (158 = 1, or the element has no 158)
 	Refused = 3, ///< The implement turned 158 off, refused it, reports an error, or never replied; only "Ask again" restarts it
-	Fallback = 4 ///< Nothing from RC for RATE_TIMEOUT_MS: its default rate (287 = 2), else handed back (158 = 0)
+	Fallback = 4, ///< Nothing from RC for RATE_TIMEOUT_MS: its default rate (287 = 2), else handed back (158 = 0)
+	Default = 5 ///< RC's OffMap command (0xF2 [158][2], an RC value, not ISO 158 = 2): 158 kept at 1, the live default rate with 287 = 2 (Rx_HandBack_vs_OffMap_Design.md § 7.2)
 };
 
 /// @brief An implement element that takes a rate setpoint, and the rate channel that drives it
@@ -61,6 +62,18 @@ struct RateElement
 	bool pollActual = false; ///< The implement offers no time-interval or on-change trigger: request it every second
 	bool pollTotal = false; ///< As pollActual, for the total
 
+	// working width and area (RC_Isobus_Mode_Design.md § 12b), each on the element or its nearest parent
+	bool hasWidth = false; ///< DDI 67 is declared on the element or a parent
+	std::uint16_t widthElement = 0; ///< The element with DDI 67 Actual Working Width
+	std::int32_t widthValue = 0; ///< Last DDI 67, mm
+	std::uint32_t widthMs = 0; ///< When it arrived, 0 = never
+	bool pollWidth = false; ///< As pollActual, for DDI 67
+	bool hasArea = false; ///< DDI 116 is declared on the element or a parent
+	std::uint16_t areaElement = 0; ///< The element with DDI 116 Total Area
+	std::int32_t areaValue = 0; ///< Last DDI 116, m2
+	std::uint32_t areaMs = 0; ///< When it arrived, 0 = never
+	bool pollArea = false; ///< As pollActual, for DDI 116
+
 	// prescription control (step 3): each DDI on the element or its nearest parent that has it
 	bool has158 = false; ///< DDI 158 Prescription Control State is declared
 	std::uint16_t rxElement = 0; ///< The element that has 158
@@ -71,6 +84,10 @@ struct RateElement
 	bool hasDefault = false; ///< The default rate (DDI 3 / 8 / 13) is known
 	std::int32_t defaultRate = 0; ///< In the rate DDI's unit
 	std::uint16_t defaultElement = 0; ///< The element of a default rate held as process data (requested), 0 = none or a property
+
+	// how the implement presents its rate (the setpoint's DVP), for RateController's units
+	float dvpScale = 0.0f; ///< Shown value = raw x this; 0 = no DVP
+	std::string dvpText; ///< The DVP's unit text (e.g. "US Gal/ac"), at most 32 characters; empty = no DVP
 
 	RxState rxState = RxState::Off;
 	std::int32_t rxReported = -1; ///< 158 as the implement last reported it, -1 = never
@@ -96,6 +113,11 @@ struct RateChannelActuals
 	std::uint8_t elements = 0; ///< Elements matched to the channel
 	std::uint8_t flags = 0; ///< bit 0 rate valid, bit 1 total valid, bits 2-3 158 as reported, bit 4 has 158, bit 5 no reply
 	std::uint8_t mode = 0; ///< 288 as the first element with it reports it, 0 = unknown / not present
+	std::int32_t widthMm = 0; ///< Working width of the channel's implements, mm (flags bit 6)
+	std::int32_t areaM2 = 0; ///< Area of the channel's implements, m2 (flags bit 7)
+	std::int32_t defaultRate = -1; ///< The first element's default rate (DDI 3 / 8 / 13: what it applies without the TC's rate), raw in the setpoint DDI's unit; -1 = not known
+	float dvpScale = 0.0f; ///< The first element's rate DVP scale (shown = raw x scale), 0 = none
+	std::string dvpText; ///< Its unit text, at most 32 characters; empty = none
 };
 
 class ClientState
@@ -144,6 +166,14 @@ public:
 	void set_rate_element_channel(std::size_t index, std::uint8_t channel);
 	/// @brief Stores an actual rate or total the implement reported for one of the rate elements
 	void store_rate_value(std::uint16_t elementNumber, std::uint16_t ddi, std::int32_t value, std::uint32_t nowMs);
+	/// @brief A section's width from the DDOP, mm (for the width fallback)
+	void set_section_width_mm(std::uint8_t section, std::int32_t widthMm);
+	/// @brief The width of the sections reporting on, from the DDOP widths: the width when the implement has no DDI 67
+	std::int32_t get_active_section_width_mm() const;
+	/// @brief Adds width x speed x time to the implement's own area count (used when it has no DDI 116)
+	void add_fallback_area(std::int32_t widthMm, std::int32_t speedMmPerSecond, std::uint32_t nowMs);
+	/// @brief The area counted by add_fallback_area since the implement connected, m2
+	std::int32_t get_fallback_area_m2() const;
 
 private:
 	isobus::DeviceDescriptorObjectPool pool; ///< The device descriptor object pool (DDOP) for the TC
@@ -164,6 +194,9 @@ private:
 	bool usesPerElementControl = false; ///< Legacy mode: use per-element setpoint instead of condensed
 	std::uint16_t perElementSetpointDDI = 0; ///< The DDI to use for per-element setpoints (289 or 141), 0 if not applicable
 	std::vector<RateElement> rateElements; ///< Elements with a settable rate DDI (an element may appear more than once)
+	std::vector<std::int32_t> sectionWidthsMm; ///< Each section's DDOP width, mm, 0 = not given
+	double fallbackAreaM2 = 0.0; ///< Width x speed x time since the implement connected (no DDI 116)
+	std::uint32_t fallbackAreaMs = 0; ///< When the fallback area was last counted, 0 = never
 };
 
 // Create the task controller server object, this will handle all the ISOBUS communication for us
@@ -223,7 +256,9 @@ public:
 	void update_rate_setpoints();
 
 	/// @brief RateController's prescription request for a channel (PGN 0xF2 with DDI 158): 0 = VR off, hand the channel's
-	/// elements back to their own rate; 1 = "Ask again", a fresh request for elements that refused or didn't reply
+	/// elements back to their own rate; 1 = "Ask again", a fresh request for elements that refused or didn't reply;
+	/// 2 = OffMap (an RC command value, not ISO 158 = 2): the elements keep prescription control (158 = 1) on their
+	/// default rate with 287 = 2 (DEFAULT)
 	void update_rate_rx_request(std::uint8_t channel, std::int32_t value);
 
 	/// @brief Returns (and clears) rate alarms since the last call (refused, no reply, fallback), for AOG's hardware message
@@ -243,6 +278,9 @@ public:
 	/// the implement only sends on request.
 	std::vector<RateChannelActuals> get_rate_channel_actuals();
 
+	/// @brief The tractor's ground speed from AOG (PGN 242 DDI 397), mm/s, for the area of implements without DDI 116
+	void set_ground_speed_mm_s(std::int32_t speedMmPerSecond);
+
 private:
 	struct RateChannel
 	{
@@ -253,6 +291,7 @@ private:
 		bool lost = false; ///< Nothing from RC for RATE_TIMEOUT_MS: elements in fallback; waits for RC
 		bool vrOn = false; ///< RC sends setpoints (VR on); false after its DDI 158 = 0 (VR off)
 		bool vrOffLogged = false; ///< "VR off" logged once: RC started with VR off sends no setpoint, only 158 = 0 every second
+		bool offMap = false; ///< RC's last word was OffMap (0xF2 [158][2]); it repeats every second, only the first acts
 		std::uint32_t lastRcMs = 0; ///< When RC last sent anything for the channel (setpoint or DDI 158), 0 = never
 		bool infoReceived = false; ///< Channel info (PGN 0xF4) has arrived at least once
 		std::uint16_t infoDdi = 0; ///< The channel's type from its info, 0 = not in use
@@ -282,7 +321,11 @@ private:
 	/// @brief Hand back to the implement's own rate: 158 = 0 (confirmed), no 0 setpoint; without 158, 0 (stop).
 	/// Caller must hold clientsMutex.
 	void hand_back_rate_element(std::shared_ptr<isobus::ControlFunction> client, RateElement &element, RxState newState);
-	/// @brief Sends element.rxWanted (with 287 and the setpoint for ON) and starts the confirm timer
+	/// @brief RC's OffMap (newState DEFAULT) or RC lost (FALLBACK): the element's default rate with 287 = 2 (158 stays 1;
+	/// re-sent when the implement reports a new default, on_rx_value); without a default rate handed back (158 = 0),
+	/// without 158 either 0. Returns what was done, for the log. Caller must hold clientsMutex.
+	std::string rate_element_to_default(std::shared_ptr<isobus::ControlFunction> client, RateElement &element, RxState newState);
+	/// @brief Sends element.rxWanted (with 287 and the setpoint for ON; DEFAULT: 287 = 2 and the default rate) and starts the confirm timer
 	void send_rx_command(std::shared_ptr<isobus::ControlFunction> client, RateElement &element, const RateChannel *rate);
 	/// @brief Confirms 158 after a command: request after RX_CONFIRM_MS, resend after another, "no reply" after RX_TRIES
 	void update_rx_confirm(std::shared_ptr<isobus::ControlFunction> client, RateElement &element, std::uint32_t now);
@@ -314,6 +357,11 @@ private:
 	std::vector<std::string> pendingRateAlerts; ///< Refused / no reply / fallback, for AOG's alarm hardware message. Guarded by clientsMutex
 	std::array<bool, MAX_RATE_CHANNELS> actualsReported{}; ///< Channel had elements at the last get_rate_channel_actuals. Guarded by clientsMutex
 	static constexpr std::uint32_t RATE_ACTUAL_FRESH_MS = 3000; ///< An element's actual or total older than this isn't used
+	std::int32_t groundSpeedMmPerSecond = 0; ///< From AOG (set_ground_speed_mm_s). Guarded by clientsMutex
+	std::array<std::uint8_t, MAX_RATE_CHANNELS> widthAreaLoggedFlags{}; ///< Flags bits 6-7 at the last width / area log line
+	std::array<std::int32_t, MAX_RATE_CHANNELS> widthLoggedMm{}; ///< Width at the last width / area log line
+	std::array<std::int32_t, MAX_RATE_CHANNELS> areaLoggedM2{}; ///< Area at the last width / area log line
+	std::array<std::uint32_t, MAX_RATE_CHANNELS> widthAreaLoggedMs{}; ///< When the last width / area log line was written
 
 	/// @brief Finds the element's actual rate DDI and a total, and asks the implement to send them. Caller must hold clientsMutex.
 	void subscribe_rate_actuals(std::shared_ptr<isobus::ControlFunction> client, ClientState &state, RateElement &element);

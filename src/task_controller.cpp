@@ -448,7 +448,60 @@ void ClientState::store_rate_value(std::uint16_t elementNumber, std::uint16_t dd
 			element.totalValue = value; // a parent's total is kept by every rate element under it
 			element.totalMs = nowMs;
 		}
+		if (ddi == static_cast<std::uint16_t>(isobus::DataDescriptionIndex::ActualWorkingWidth) && element.hasWidth && element.widthElement == elementNumber)
+		{
+			element.widthValue = value; // a parent's width (the boom) is kept by every rate element under it
+			element.widthMs = nowMs;
+		}
+		if (ddi == static_cast<std::uint16_t>(isobus::DataDescriptionIndex::TotalArea) && element.hasArea && element.areaElement == elementNumber)
+		{
+			element.areaValue = value;
+			element.areaMs = nowMs;
+		}
 	}
+}
+
+void ClientState::set_section_width_mm(std::uint8_t section, std::int32_t widthMm)
+{
+	if (section < numberOfSections)
+	{
+		if (sectionWidthsMm.size() < numberOfSections)
+		{
+			sectionWidthsMm.resize(numberOfSections, 0);
+		}
+		sectionWidthsMm[section] = std::max<std::int32_t>(0, widthMm);
+	}
+}
+
+std::int32_t ClientState::get_active_section_width_mm() const
+{
+	std::int64_t result = 0;
+	for (std::uint8_t i = 0; i < numberOfSections && i < sectionWidthsMm.size(); i++)
+	{
+		if (get_section_actual_state(i) == SectionState::ON)
+		{
+			result += sectionWidthsMm[i];
+		}
+	}
+	return static_cast<std::int32_t>(std::min<std::int64_t>(result, INT32_MAX));
+}
+
+void ClientState::add_fallback_area(std::int32_t widthMm, std::int32_t speedMmPerSecond, std::uint32_t nowMs)
+{
+	if (fallbackAreaMs != 0)
+	{
+		const std::uint32_t elapsedMs = nowMs - fallbackAreaMs;
+		if (elapsedMs <= 5000 && widthMm > 0) // a long gap (no updates) counts nothing
+		{
+			fallbackAreaM2 += (static_cast<double>(widthMm) / 1000.0) * (std::abs(static_cast<double>(speedMmPerSecond)) / 1000.0) * (elapsedMs / 1000.0);
+		}
+	}
+	fallbackAreaMs = std::max<std::uint32_t>(nowMs, 1);
+}
+
+std::int32_t ClientState::get_fallback_area_m2() const
+{
+	return static_cast<std::int32_t>(std::min<double>(fallbackAreaM2, INT32_MAX));
 }
 
 MyTCServer::MyTCServer(std::shared_ptr<isobus::InternalControlFunction> internalControlFunction,
@@ -625,6 +678,11 @@ bool MyTCServer::activate_object_pool(std::shared_ptr<isobus::ControlFunction> p
 		for (std::uint8_t i = 0; i < numberOfSections && i < sectionElementNumbers.size(); i++)
 		{
 			state.set_element_number_for_section(i, sectionElementNumbers[i]);
+			// the DDOP width (DDI 68), for the working width of an implement without DDI 67 (§ 12b)
+			if (i < geometryRows.size() && geometryRows[i].section.width_mm.exists())
+			{
+				state.set_section_width_mm(i, geometryRows[i].section.width_mm.get());
+			}
 		}
 
 		// Scan the DDOP to determine which section control method the device supports
@@ -1029,9 +1087,35 @@ void MyTCServer::request_measurement_commands()
 				if (find_owning_element_number(client.second.get_pool(), *processDataObject, elementNumber))
 				{
 					const std::string designator = element_designator(client.second.get_pool(), elementNumber);
-					client.second.add_rate_element({ processDataObject->get_ddi(), elementNumber, 0, designator });
+					RateElement rateElement{ processDataObject->get_ddi(), elementNumber, 0, designator };
+
+					// the setpoint's presentation (DVP), if declared: the implement's own unit for RateController
+					std::string dvpLog = "no DVP";
+					auto dvpObject = client.second.get_pool().get_object_by_id(processDataObject->get_device_value_presentation_object_id());
+					if (dvpObject && dvpObject->get_object_type() == isobus::task_controller_object::ObjectTypes::DeviceValuePresentation)
+					{
+						auto dvp = std::dynamic_pointer_cast<isobus::task_controller_object::DeviceValuePresentationObject>(dvpObject);
+						if (dvp)
+						{
+							std::string text = dvp->get_designator();
+							while (!text.empty() && (text.back() == ' ' || text.back() == '\0'))
+							{
+								text.pop_back();
+							}
+							if (text.size() > 32)
+							{
+								text.resize(32);
+							}
+							rateElement.dvpScale = dvp->get_scale();
+							rateElement.dvpText = text;
+							std::ostringstream dvpText;
+							dvpText << "DVP \"" << text << "\" x " << rateElement.dvpScale;
+							dvpLog = dvpText.str();
+						}
+					}
+					client.second.add_rate_element(rateElement);
 					log("Rate") << "Rate element " << elementNumber << " \"" << designator << "\": DDI " << processDataObject->get_ddi()
-					            << " (" << entry.to_string() << ")" << std::endl;
+					            << " (" << entry.to_string() << "), " << dvpLog << std::endl;
 				}
 			}
 			for (auto &element : client.second.get_rate_elements_mutable())
@@ -1198,22 +1282,71 @@ std::string MyTCServer::rate_element_text(const RateElement &element)
 	return "Element " + std::to_string(element.elementNumber) + " \"" + element.designator + "\"";
 }
 
+std::string MyTCServer::rate_element_to_default(std::shared_ptr<isobus::ControlFunction> client, RateElement &element, RxState newState)
+{
+	constexpr std::uint16_t DDI_RX_SOURCE = 287;
+	std::string how;
+	// ISO (Rx_HandBack_vs_OffMap_Design.md § 6): 158 stays 1, 287 = 2 labels the setpoint, the implement applies it.
+	// Shares (later): the default x the module's share, so a 0% module gets 287 = 2 and 0.
+	if (element.hasDefault)
+	{
+		how = "default rate " + std::to_string(element.defaultRate);
+		element.rxState = newState;
+		element.noReply = false;
+		element.rxTries = 0;
+		element.rxWanted = 1;
+		if (newState == RxState::Default)
+		{
+			send_rx_command(client, element, nullptr); // 287, 158 = 1 (on again after VR off), the rate; confirmed
+		}
+		else
+		{
+			// RC lost (D1): no 158 command, as before
+			element.rxConfirming = false;
+			if (element.has287)
+			{
+				send_set_value(client, DDI_RX_SOURCE, element.sourceElement, 2); // 2 = Prescription Default
+			}
+			send_set_value(client, element.ddi, element.elementNumber, element.defaultRate);
+		}
+	}
+	else if (element.has158)
+	{
+		hand_back_rate_element(client, element, (newState == RxState::Default) ? RxState::Off : newState);
+		how = "handed back (158 = 0)";
+	}
+	else
+	{
+		element.rxState = newState;
+		element.rxConfirming = false;
+		send_set_value(client, element.ddi, element.elementNumber, 0);
+		how = "stopped (0)";
+	}
+	return how;
+}
+
 void MyTCServer::send_rx_command(std::shared_ptr<isobus::ControlFunction> client, RateElement &element, const RateChannel *rate)
 {
 	constexpr std::uint16_t DDI_RX_STATE = 158; // Prescription Control State
 	constexpr std::uint16_t DDI_RX_SOURCE = 287; // Setpoint Prescription Mode
 	if (element.rxWanted == 1)
 	{
-		// ON in this order (step 3 § 5): 287 = 1 (TC rate), 158 = 1, then the setpoint straight after, without waiting
+		// ON in this order (step 3 § 5): 287 = 1 (TC rate), 158 = 1, then the setpoint straight after, without waiting.
+		// DEFAULT (RC's OffMap): 287 = 2 (Prescription Default) and the default rate instead.
+		const bool onDefault = element.rxState == RxState::Default;
 		if (element.has287)
 		{
-			send_set_value(client, DDI_RX_SOURCE, element.sourceElement, 1);
+			send_set_value(client, DDI_RX_SOURCE, element.sourceElement, onDefault ? 2 : 1);
 		}
 		if (element.has158)
 		{
 			send_set_value(client, DDI_RX_STATE, element.rxElement, 1);
 		}
-		if (rate && rate->ddi == element.ddi && rate->lastReceivedMs != 0)
+		if (onDefault)
+		{
+			send_set_value(client, element.ddi, element.elementNumber, element.defaultRate);
+		}
+		else if (rate && rate->ddi == element.ddi && rate->lastReceivedMs != 0)
 		{
 			send_set_value(client, element.ddi, element.elementNumber, rate->value);
 		}
@@ -1318,8 +1451,16 @@ void MyTCServer::on_rx_value(std::shared_ptr<isobus::ControlFunction> client, Cl
 
 		if (element.defaultElement != 0 && element.defaultElement == elementNumber && ddi == element.ddi + 2) // 1 -> 3, 6 -> 8, 11 -> 13
 		{
+			// live default (Rx_HandBack_vs_OffMap_Design.md § 7.2): an element on its default rate (DEFAULT, FALLBACK) gets the
+			// new one at once; only this element, so another product's setpoint never moves
+			const bool changed = !element.hasDefault || element.defaultRate != value;
 			element.hasDefault = true;
 			element.defaultRate = value;
+			if (changed && (element.rxState == RxState::Default || element.rxState == RxState::Fallback))
+			{
+				log("Rate") << rate_element_text(element) << ": default rate now " << value << ", sent" << std::endl;
+				send_set_value(client, element.ddi, element.elementNumber, value);
+			}
 		}
 
 		if (ddi != DDI_RX_STATE || !element.has158 || element.rxElement != elementNumber)
@@ -1348,7 +1489,12 @@ void MyTCServer::on_rx_value(std::shared_ptr<isobus::ControlFunction> client, Cl
 				// the implement or its operator turned prescription control back on: while RC's VR is on, follow RC's
 				// setpoints again, starting with the current one (setpoints only go to STARTING / ACTIVE elements)
 				const RateChannel &rate = rateChannels[element.channel - 1];
-				if (rate.vrOn && !rate.lost)
+				if (rate.vrOn && !rate.lost && rate.offMap)
+				{
+					log("Rate") << rate_element_text(element) << ": implement turned prescription control on, off the map" << std::endl;
+					rate_element_to_default(client, element, RxState::Default);
+				}
+				else if (rate.vrOn && !rate.lost)
 				{
 					element.rxState = RxState::Active;
 					element.rxWanted = 1;
@@ -1361,10 +1507,10 @@ void MyTCServer::on_rx_value(std::shared_ptr<isobus::ControlFunction> client, Cl
 				}
 			}
 		}
-		else if (element.rxState == RxState::Starting || element.rxState == RxState::Active)
+		else if (element.rxState == RxState::Starting || element.rxState == RxState::Active || element.rxState == RxState::Default)
 		{
 			// 0, 2 or 3 (not installed): the implement or its operator chose this. Never asked again by itself.
-			const bool wasActive = element.rxState == RxState::Active;
+			const bool wasActive = element.rxState != RxState::Starting;
 			element.rxState = RxState::Refused;
 			const std::string what = (value == 2) ? "reports a prescription control error" :
 			  (value == 3) ? "reports prescription control not installed" :
@@ -1456,6 +1602,7 @@ void MyTCServer::find_rx_ddis(std::shared_ptr<isobus::ControlFunction> client, C
 				{
 					element.defaultElement = number;
 					send_request_value(client, defaultDdi, number);
+					onChange(*processData, number); // live: a VT base-rate edit arrives without a DDOP re-upload (§ 7.2)
 				}
 			}
 		}
@@ -1494,6 +1641,7 @@ void MyTCServer::update_rate_rx_request(std::uint8_t channel, std::int32_t value
 		}
 		rate.vrOn = false;
 		rate.vrOffLogged = true;
+		rate.offMap = false;
 		for (auto &client : clients)
 		{
 			for (auto &element : client.second.get_rate_elements_mutable())
@@ -1517,7 +1665,38 @@ void MyTCServer::update_rate_rx_request(std::uint8_t channel, std::int32_t value
 			{
 				if (element.channel == channel && (element.rxState == RxState::Refused || element.noReply))
 				{
-					start_rate_element(client.first, element, rate);
+					if (rate.offMap)
+					{
+						rate_element_to_default(client.first, element, RxState::Default); // off the map: not the last zone rate
+					}
+					else
+					{
+						start_rate_element(client.first, element, rate);
+					}
+				}
+			}
+		}
+	}
+	else if (value == 2)
+	{
+		// RC's OffMap (Rx_HandBack_vs_OffMap_Design.md § 7.2; an RC value, not ISO 158 = 2): 158 stays 1, each element on its
+		// default rate (287 = 2). Not a hand-back, so the implement shows no fault. Sent every
+		// second; only the first acts. REFUSED stays until "Ask again".
+		if (!rate.offMap)
+		{
+			log("Rate") << "Channel " << int(channel) << ": off the map, elements on their default rate (RC OffMap; ISO 158 stays 1, 287 = 2)" << std::endl;
+			rate.offMap = true;
+			rate.vrOn = true;
+			rate.vrOffLogged = false;
+			for (auto &client : clients)
+			{
+				for (auto &element : client.second.get_rate_elements_mutable())
+				{
+					if (element.channel == channel && element.rxState != RxState::Refused && element.rxState != RxState::Default)
+					{
+						const std::string how = rate_element_to_default(client.first, element, RxState::Default);
+						log("Rate") << rate_element_text(element) << ": off the map, " << how << std::endl;
+					}
 				}
 			}
 		}
@@ -1558,6 +1737,11 @@ void MyTCServer::update_rate_setpoint(std::uint8_t channel, std::uint16_t ddi, s
 	{
 		log("Rate") << "Channel " << int(channel) << ": VR on, RateController's rate" << std::endl;
 	}
+	if (rate.offMap)
+	{
+		log("Rate") << "Channel " << int(channel) << ": on the map again, RateController's rate" << std::endl;
+		rate.offMap = false;
+	}
 	const bool typeChanged = !rate.infoReceived && rate.ddi != ddi; // without channel info the setpoints give the type
 	rate.ddi = ddi;
 	rate.value = value;
@@ -1578,13 +1762,14 @@ void MyTCServer::update_rate_setpoint(std::uint8_t channel, std::uint16_t ddi, s
 		rate.lastSentMs = now;
 	}
 
-	// OFF (VR was off, or a new implement / DDOP) and FALLBACK start a fresh request; REFUSED waits for "Ask again"
+	// OFF (VR was off, or a new implement / DDOP), FALLBACK and DEFAULT (back on the map: 287 = 1 again) start a fresh
+	// request; REFUSED waits for "Ask again"
 	for (auto &client : clients)
 	{
 		for (auto &element : client.second.get_rate_elements_mutable())
 		{
 			if (element.channel == channel && element.ddi == ddi &&
-			    (element.rxState == RxState::Off || element.rxState == RxState::Fallback))
+			    (element.rxState == RxState::Off || element.rxState == RxState::Fallback || element.rxState == RxState::Default))
 			{
 				start_rate_element(client.first, element, rate);
 			}
@@ -1621,10 +1806,11 @@ void MyTCServer::update_rate_setpoints()
 		if (isobus::SystemTiming::time_expired_ms(rate.lastRcMs, RATE_TIMEOUT_MS))
 		{
 			// FALLBACK (step 3 D1): nothing from RC (no setpoint, no 158 = 0). Per element on RC's rate: its default
-			// rate with 287 = 2 if the DDOP has one, else hand back (158 = 0); without either, 0 (stop). OFF and
-			// REFUSED stay as they are.
+			// rate with 287 = 2 if the DDOP has one, else hand back (158 = 0); without either, 0 (stop)
+			// (rate_element_to_default). OFF, REFUSED and DEFAULT (already on the default rate) stay as they are.
 			log("Rate") << "Channel " << int(channel) << ": nothing from RateController for " << RATE_TIMEOUT_MS / 1000 << " s, fallback" << std::endl;
 			rate.lost = true;
+			rate.offMap = false; // RC's next OffMap acts again
 			bool alerted = false;
 			for (auto &client : clients)
 			{
@@ -1635,30 +1821,7 @@ void MyTCServer::update_rate_setpoints()
 						continue;
 					}
 
-					std::string how;
-					if (element.hasDefault)
-					{
-						constexpr std::uint16_t DDI_RX_SOURCE = 287;
-						element.rxState = RxState::Fallback;
-						element.rxConfirming = false;
-						if (element.has287)
-						{
-							send_set_value(client.first, DDI_RX_SOURCE, element.sourceElement, 2); // 2 = default rate
-						}
-						send_set_value(client.first, element.ddi, element.elementNumber, element.defaultRate);
-						how = "default rate " + std::to_string(element.defaultRate);
-					}
-					else if (element.has158)
-					{
-						hand_back_rate_element(client.first, element, RxState::Fallback);
-						how = "handed back (158 = 0)";
-					}
-					else
-					{
-						element.rxState = RxState::Fallback;
-						send_set_value(client.first, element.ddi, element.elementNumber, 0);
-						how = "stopped (0)";
-					}
+					const std::string how = rate_element_to_default(client.first, element, RxState::Fallback);
 					log("Rate") << rate_element_text(element) << ": fallback, " << how << std::endl;
 					pendingRateAlerts.push_back(element.designator + ": RC lost, " + how);
 					alerted = true;
@@ -1821,7 +1984,38 @@ void MyTCServer::subscribe_rate_actuals(std::shared_ptr<isobus::ControlFunction>
 		  nullptr;
 	}
 
+	// working width (DDI 67, usually on the boom) and area (DDI 116), each on the element or the nearest parent that
+	// has it (RC_Isobus_Mode_Design.md § 12b); without them the TC uses the sections' widths and counts the area itself
+	auto findUp = [&](std::uint16_t ddi, bool &found, std::uint16_t &foundElement, bool &poll, const char *name) -> std::string {
+		std::string text = std::string("no ") + name + " (TC works it out)";
+		auto search = rateElement;
+		for (int depth = 0; search && !found && depth < 8; depth++)
+		{
+			auto processData = child_process_data(pool, *search, ddi);
+			if (processData)
+			{
+				found = true;
+				foundElement = search->get_element_number();
+				text = std::string(name) + " DDI " + std::to_string(ddi) + " on element " + std::to_string(foundElement) + " " + subscribe(*processData, foundElement, poll);
+			}
+			auto parent = pool.get_object_by_id(search->get_parent_object());
+			search = (parent && parent->get_object_type() == isobus::task_controller_object::ObjectTypes::DeviceElement && parent != search) ?
+			  std::dynamic_pointer_cast<isobus::task_controller_object::DeviceElementObject>(parent) :
+			  nullptr;
+		}
+		return text;
+	};
+	const std::string widthText = findUp(static_cast<std::uint16_t>(isobus::DataDescriptionIndex::ActualWorkingWidth), element.hasWidth, element.widthElement, element.pollWidth, "width");
+	const std::string areaText = findUp(static_cast<std::uint16_t>(isobus::DataDescriptionIndex::TotalArea), element.hasArea, element.areaElement, element.pollArea, "area");
+
 	log("Rate") << "Element " << element.elementNumber << " \"" << element.designator << "\": " << actualText << ", " << totalText << std::endl;
+	log("Rate") << "Element " << element.elementNumber << " \"" << element.designator << "\": " << widthText << ", " << areaText << std::endl;
+}
+
+void MyTCServer::set_ground_speed_mm_s(std::int32_t speedMmPerSecond)
+{
+	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
+	groundSpeedMmPerSecond = speedMmPerSecond;
 }
 
 std::vector<RateChannelActuals> MyTCServer::get_rate_channel_actuals()
@@ -1830,10 +2024,33 @@ std::vector<RateChannelActuals> MyTCServer::get_rate_channel_actuals()
 	const std::uint32_t now = isobus::SystemTiming::get_timestamp_ms();
 	std::vector<RateChannelActuals> result;
 
+	// each implement's own area count (used for elements without DDI 116): its width (DDI 67 if it reports it,
+	// else the DDOP widths of the sections on) x the tractor's speed x time (§ 12b)
+	for (auto &client : clients)
+	{
+		std::int32_t widthMm = client.second.get_active_section_width_mm();
+		for (const auto &element : client.second.get_rate_elements())
+		{
+			if (element.hasWidth && element.widthMs != 0)
+			{
+				widthMm = element.widthValue;
+				break;
+			}
+		}
+		client.second.add_fallback_area(widthMm, groundSpeedMmPerSecond, now);
+	}
+
 	for (std::uint8_t channel = 1; channel <= MAX_RATE_CHANNELS; channel++)
 	{
 		RateChannelActuals actuals;
 		actuals.channel = channel;
+		// width: each width element (or an implement's sections) once, so two bins on one boom count one boom and
+		// implements side by side add up; area: per implement the largest of its elements' areas (its bins cover the
+		// same ground), added up over implements
+		std::vector<std::pair<isobus::ControlFunction *, std::uint32_t>> widthsCounted;
+		std::int64_t widthSum = 0;
+		bool widthSeen = false;
+		std::map<isobus::ControlFunction *, std::int32_t> areaByClient;
 		std::int64_t rateSum = 0;
 		std::uint8_t rateCount = 0;
 		std::int64_t totalSum = 0;
@@ -1872,6 +2089,18 @@ std::vector<RateChannelActuals> MyTCServer::get_rate_channel_actuals()
 					modeSeen = true;
 					actuals.mode = static_cast<std::uint8_t>(std::max<std::int32_t>(0, std::min<std::int32_t>(element.modeReported, 255)));
 				}
+				// the default rate (on our board the operator's VT base rate), from the first element that has one: what
+				// the implement applies when the channel hands back, so RateController can show it with VR off
+				if (element.hasDefault && actuals.defaultRate < 0)
+				{
+					actuals.defaultRate = std::max<std::int32_t>(0, element.defaultRate);
+				}
+				// the rate's unit as the implement presents it (DVP), from the first element that declares one
+				if (actuals.dvpText.empty() && !element.dvpText.empty())
+				{
+					actuals.dvpScale = element.dvpScale;
+					actuals.dvpText = element.dvpText;
+				}
 
 				// values the implement only sends on request
 				if (element.pollActual)
@@ -1881,6 +2110,34 @@ std::vector<RateChannelActuals> MyTCServer::get_rate_channel_actuals()
 				if (element.pollTotal)
 				{
 					send_request_value(client.first, element.totalDdi, element.totalElement);
+				}
+				if (element.hasWidth && element.pollWidth)
+				{
+					send_request_value(client.first, static_cast<std::uint16_t>(isobus::DataDescriptionIndex::ActualWorkingWidth), element.widthElement);
+				}
+				if (element.hasArea && element.pollArea)
+				{
+					send_request_value(client.first, static_cast<std::uint16_t>(isobus::DataDescriptionIndex::TotalArea), element.areaElement);
+				}
+
+				// width and area are states, not rates: valid from the first value while the implement is connected
+				const bool widthReported = element.hasWidth && element.widthMs != 0;
+				const std::pair<isobus::ControlFunction *, std::uint32_t> widthKey(client.first.get(), widthReported ? element.widthElement : 0x10000u);
+				if (std::find(widthsCounted.begin(), widthsCounted.end(), widthKey) == widthsCounted.end())
+				{
+					widthsCounted.push_back(widthKey);
+					widthSum += widthReported ? element.widthValue : client.second.get_active_section_width_mm();
+					widthSeen = true;
+				}
+				const std::int32_t area = (element.hasArea && element.areaMs != 0) ? element.areaValue : client.second.get_fallback_area_m2();
+				auto areaEntry = areaByClient.find(client.first.get());
+				if (areaEntry == areaByClient.end())
+				{
+					areaByClient[client.first.get()] = area;
+				}
+				else
+				{
+					areaEntry->second = std::max(areaEntry->second, area);
 				}
 
 				if (element.actualDdi != 0 && element.actualMs != 0 && !isobus::SystemTiming::time_expired_ms(element.actualMs, RATE_ACTUAL_FRESH_MS))
@@ -1934,6 +2191,44 @@ std::vector<RateChannelActuals> MyTCServer::get_rate_channel_actuals()
 		if (noReply)
 		{
 			actuals.flags |= 0x20;
+		}
+		if (widthSeen)
+		{
+			actuals.widthMm = static_cast<std::int32_t>(std::max<std::int64_t>(0, std::min<std::int64_t>(widthSum, INT32_MAX)));
+			actuals.flags |= 0x40;
+		}
+		if (!areaByClient.empty())
+		{
+			std::int64_t areaSum = 0;
+			for (const auto &entry : areaByClient)
+			{
+				areaSum += std::max<std::int32_t>(0, entry.second);
+			}
+			actuals.areaM2 = static_cast<std::int32_t>(std::min<std::int64_t>(areaSum, INT32_MAX));
+			actuals.flags |= 0x80;
+		}
+
+		// log width / area: when they become valid or are lost, on a width change over 1 %, and at most every 30 s
+		// while the area changes
+		const std::uint8_t widthAreaFlags = actuals.flags & 0xC0;
+		const std::int32_t loggedWidth = widthLoggedMm[channel - 1];
+		const bool widthChanged = std::abs(static_cast<std::int64_t>(actuals.widthMm) - loggedWidth) * 100 > std::max<std::int64_t>(loggedWidth, 100);
+		const bool areaDue = (actuals.areaM2 != areaLoggedM2[channel - 1]) && isobus::SystemTiming::time_expired_ms(widthAreaLoggedMs[channel - 1], 30000);
+		if (widthAreaFlags != widthAreaLoggedFlags[channel - 1] || (widthAreaFlags != 0 && (widthChanged || areaDue)))
+		{
+			if (widthAreaFlags == 0)
+			{
+				log("Rate") << "Channel " << int(channel) << ": no width / area" << std::endl;
+			}
+			else
+			{
+				log("Rate") << "Channel " << int(channel) << ": width " << actuals.widthMm << " mm, area " << std::fixed << std::setprecision(2)
+				            << (actuals.areaM2 / 10000.0) << " ha" << std::defaultfloat << std::endl;
+			}
+			widthAreaLoggedFlags[channel - 1] = widthAreaFlags;
+			widthLoggedMm[channel - 1] = actuals.widthMm;
+			areaLoggedM2[channel - 1] = actuals.areaM2;
+			widthAreaLoggedMs[channel - 1] = now;
 		}
 
 		// every channel RC announced (0xF4 DDI != 0), with elements = 0 when none are matched, so RC can tell
@@ -1997,6 +2292,14 @@ void MyTCServer::match_rate_elements(std::shared_ptr<isobus::ControlFunction> cl
 			if (channel != 0 && rate.vrOn && rate.lastReceivedMs != 0 && !rate.lost && rate.ddi == element.ddi)
 			{
 				start_rate_element(client, live, rate); // the channel's rate at once, as a fresh request
+			}
+			else if (channel != 0 && rate.vrOn && rate.offMap && !rate.lost)
+			{
+				// joins a channel that is off the map: RC's OffMap acts only on the elements already there (only the
+				// first acts), and RC sends its 0xF2 before its 0xF4, so an element matched at start-up off the map
+				// stayed handed back (158 = 0) instead of going to its default rate
+				const std::string how = rate_element_to_default(client, live, RxState::Default);
+				log("Rate") << rate_element_text(live) << ": joins channel " << int(channel) << " off the map, " << how << std::endl;
 			}
 		}
 
