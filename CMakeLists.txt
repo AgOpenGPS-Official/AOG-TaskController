@@ -204,6 +204,15 @@ if(AOG_TC_VALIDATE_IOP)
   add_dependencies(iop_validator test_aog_packet_parser)
   add_test(NAME aog_packet_parser COMMAND test_aog_packet_parser)
 
+  add_executable(test_distance_counter
+                 ${CMAKE_CURRENT_LIST_DIR}/tools/test_distance_counter.cpp)
+  target_compile_features(test_distance_counter PRIVATE cxx_std_20)
+  set_target_properties(test_distance_counter PROPERTIES CXX_EXTENSIONS OFF)
+  target_include_directories(test_distance_counter
+                             PRIVATE ${CMAKE_CURRENT_LIST_DIR}/include)
+  add_dependencies(iop_validator test_distance_counter)
+  add_test(NAME distance_counter COMMAND test_distance_counter)
+
   # element_hierarchy (cached element parents for the section state lookup) unit
   # tests, built with the validation workflow for the same reason.
   add_executable(test_element_hierarchy
