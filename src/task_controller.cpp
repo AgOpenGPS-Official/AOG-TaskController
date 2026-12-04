@@ -184,10 +184,8 @@ std::uint8_t ClientState::get_section_actual_state(std::uint8_t section) const
 {
 	if (section < numberOfSections)
 	{
-		// For legacy per-element devices, sectionActualStates is updated directly
-		// from DDI 141 in on_value_command, so we can return it without the
-		// expensive parent-traversal check (which has thread-safety concerns
-		// when called from the heartbeat on the main thread).
+		// Per-element devices report each section in DDI 141, which on_value_command
+		// stores in sectionActualStates directly, so no parent lookup is needed.
 		if (usesPerElementControl)
 		{
 			return sectionActualStates[section];
