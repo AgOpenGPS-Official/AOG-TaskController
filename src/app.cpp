@@ -628,12 +628,12 @@ void Application::setup_udp_connections()
 			}
 			else if (static_cast<std::uint16_t>(identifier) == 597 /*isobus::DataDescriptionIndex::TotalDistance*/)
 			{
-				lastDistanceMm = (value < 0) ? 0 : static_cast<std::uint32_t>(value);
+				const std::uint32_t distanceMm = distanceCounter.update(value);
 				if (speedMessagesInterface)
 				{
-					speedMessagesInterface->groundBasedSpeedTransmitData.set_machine_distance(lastDistanceMm);
-					speedMessagesInterface->wheelBasedSpeedTransmitData.set_machine_distance(lastDistanceMm);
-					speedMessagesInterface->machineSelectedSpeedTransmitData.set_machine_distance(lastDistanceMm);
+					speedMessagesInterface->groundBasedSpeedTransmitData.set_machine_distance(distanceMm);
+					speedMessagesInterface->wheelBasedSpeedTransmitData.set_machine_distance(distanceMm);
+					speedMessagesInterface->machineSelectedSpeedTransmitData.set_machine_distance(distanceMm);
 				}
 			}
 		}
@@ -1522,13 +1522,13 @@ void Application::update_vt_status_strings(bool aogConnected)
 	send_vt_string_if_changed(VTSectionsFromAOGS, mainImplementStatus.str());
 
 	std::ostringstream distanceText;
-	if (lastDistanceMm < 1000000U)
+	if (distanceCounter.totalMm < 1000000U)
 	{
-		distanceText << std::fixed << std::setprecision(1) << (static_cast<double>(lastDistanceMm) / 1000.0) << " m";
+		distanceText << std::fixed << std::setprecision(1) << (static_cast<double>(distanceCounter.totalMm) / 1000.0) << " m";
 	}
 	else
 	{
-		distanceText << std::fixed << std::setprecision(2) << (static_cast<double>(lastDistanceMm) / 1000000.0) << " km";
+		distanceText << std::fixed << std::setprecision(2) << (static_cast<double>(distanceCounter.totalMm) / 1000000.0) << " km";
 	}
 
 	std::ostringstream mainSystemStatus;
