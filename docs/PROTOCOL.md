@@ -193,7 +193,7 @@ What the implement reports for each RateController rate channel (see `0xF4`), so
 |---|---|---|
 | 0 | Channel | `1`–`5` |
 | 1–2 | Actual rate DDI | `2` volume, `7` mass, `12` count per area (the setpoint DDI + 1) |
-| 3–6 | Rate | `int32`, raw in that DDI's unit: mean of the channel's elements that reported in the last 3 s |
+| 3–6 | Rate | `int32`, raw in that DDI's unit, from the channel's elements that reported in the last 3 s (see "Several elements on one channel") |
 | 7–8 | Total DDI | `351` (mL), `352` (g) or `82` (count); `0` = no total |
 | 9–12 | Total | `int32`: sum of the elements' application totals in that unit (a total on a shared parent element counted once; DDI 80 (L) and 81 (kg) are converted to mL and g) |
 | 13 | Elements | Elements matched to the channel |
@@ -207,7 +207,16 @@ What the implement reports for each RateController rate channel (see `0xF4`), so
 | 33 | DVP text length | `n`, 0–32 |
 | 34… | DVP text | `n` bytes: the DVP's unit text as the implement shows it (e.g. `US Gal/ac`, `Imp Gal/ha`, `kg/ha`), trailing spaces removed. Empty = the implement declares no presentation: use byte 28 (the VT's units) instead |
 
-Older senders sent 16, 24, 28 or 29 bytes; a receiver should accept all of them and read only the fields its length holds.
+The layout is final: 34 + n bytes, nothing after the DVP text. A receiver should check that the length is at least 34 and matches 34 + byte 33.
+
+**Several elements on one channel.** A channel may drive several elements (e.g. two bins on one boom, or two implements). For now:
+- **Rate:** the mean of the elements that reported in the last 3 s.
+- **Total:** the sum (a total on a shared parent element counted once).
+- **158 / no reply / 288:** as in the flags row and byte 15.
+- **Width and area:** see "Width and area" below.
+- **Default rate and DVP:** the first element that declares one.
+
+How the rate, width and area combine is left open until elements can be assigned to channels individually (each with a share of the channel's rate). Those rules may change then, but the frame layout will not.
 
 **Rate DVP.** Read from the implement's DDOP when its rate elements are found, so a change of unit on the implement arrives with its next DDOP upload (on RateController's board: at master off after the operator changes the product's unit). Logged per element (`[Rate] Rate element 20 "Prod1": DDI 1 (…), DVP "US Gal/ac" x 1.06907e-05`, or `no DVP`).
 
