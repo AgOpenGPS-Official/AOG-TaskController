@@ -37,16 +37,6 @@ For a new callback, find where it is registered. A PGN callback runs inline on w
 running `CANNetwork.update()`: the stack update thread once start-up is done. If the library only queues the message and handles it in an `update()` that the
 app calls from main, it runs on main. Read the code, not the comments around it.
 
-## A slow override also stalls the stack update thread
-
-`TaskControllerServer::process_rx_messages()` holds the stack's `messagesMutex` across the whole
-dispatch loop, and `store_rx_message` on the stack update thread waits on the same mutex. So a slow
-override (a file write, a lock wait, a synchronous flush) stalls the stack update thread while a TC
-message is waiting to be queued: frame processing, address claims, TP/ETP and transmit all wait. The
-receive thread keeps reading frames until its queue fills. `activate_object_pool()` can write two files:
-the DDOP as received, and the same pool regenerated. AgIsoStack-plus-plus #867 moves the callbacks
-outside that lock; this applies until the stack pin in `CMakeLists.txt` includes it.
-
 ## What's protected today
 
 - **`MyTCServer::clients` / `uploadedPools` and the section-control fields**: guarded by `MyTCServer::clientsMutex` (recursive,
