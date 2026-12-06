@@ -35,6 +35,9 @@ endif()
 set(BUILD_EXAMPLES OFF)
 set(BUILD_TESTING OFF)
 
+option(AOG_TC_VALIDATE_IOP "Build and register the object pool validator test"
+       ON)
+
 if(NOT DEFINED CAN_DRIVER)
   if(WIN32)
     set(CAN_DRIVER "WindowsPCANBasic")
@@ -46,6 +49,12 @@ if(NOT DEFINED CAN_DRIVER)
   else()
     set(CAN_DRIVER "SocketCAN")
   endif()
+endif()
+
+# The stack adds this driver only when BUILD_TESTING is on, which is forced off
+# above; the virtual implement test needs it.
+if(AOG_TC_VALIDATE_IOP AND NOT "VirtualCAN" IN_LIST CAN_DRIVER)
+  list(APPEND CAN_DRIVER "VirtualCAN")
 endif()
 
 include(FetchContent)
@@ -146,8 +155,6 @@ endif()
 
 install(TARGETS ${PROJECT_NAME} RUNTIME DESTINATION bin COMPONENT applications)
 
-option(AOG_TC_VALIDATE_IOP "Build and register the object pool validator test"
-       ON)
 if(AOG_TC_VALIDATE_IOP)
   # BUILD_TESTING stays off so FetchContent dependencies do not add their suites
   enable_testing()
@@ -225,6 +232,39 @@ if(AOG_TC_VALIDATE_IOP)
                                                        isobus::Utility)
   add_dependencies(iop_validator test_element_hierarchy)
   add_test(NAME element_hierarchy COMMAND test_element_hierarchy)
+
+  # A stack TaskControllerClient connected to MyTCServer over a virtual CAN bus
+  # on a fake clock. One test per pool shape.
+  add_executable(
+    test_tc_virtual_implement
+    ${CMAKE_CURRENT_LIST_DIR}/tools/test_tc_virtual_implement.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/src/task_controller.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/src/settings.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/src/async_log.cpp)
+  target_compile_features(test_tc_virtual_implement PRIVATE cxx_std_20)
+  set_target_properties(test_tc_virtual_implement PROPERTIES CXX_EXTENSIONS OFF)
+  target_include_directories(test_tc_virtual_implement
+                             PRIVATE ${CMAKE_CURRENT_LIST_DIR}/include)
+  target_compile_definitions(
+    test_tc_virtual_implement PUBLIC PROJECT_VERSION="${PROJECT_VERSION}"
+                                     PROJECT_NAME="${PROJECT_NAME}")
+  target_link_libraries(
+    test_tc_virtual_implement
+    PRIVATE isobus::Isobus isobus::HardwareIntegration isobus::Utility
+            Threads::Threads nlohmann_json::nlohmann_json)
+  add_dependencies(iop_validator test_tc_virtual_implement)
+  foreach(case condensed_18)
+    add_test(NAME tc_virtual_implement_${case} COMMAND test_tc_virtual_implement
+                                                       ${case})
+    set_tests_properties(
+      tc_virtual_implement_${case}
+      PROPERTIES
+        TIMEOUT
+        30
+        ENVIRONMENT
+        "XDG_CONFIG_HOME=${CMAKE_CURRENT_BINARY_DIR}/tc_virtual_implement_config"
+    )
+  endforeach()
 
   # PASS_REGULAR_EXPRESSION makes CTest ignore the exit code, which is the part
   # a CI gate actually reads.
