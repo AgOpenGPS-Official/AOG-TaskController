@@ -113,8 +113,8 @@ static std::shared_ptr<isobus::task_controller_object::DeviceElementObject> elem
 
 // The process data object with the given DDI among the element's children, nullptr when there is none.
 static std::shared_ptr<isobus::task_controller_object::DeviceProcessDataObject> child_process_data(isobus::DeviceDescriptorObjectPool &pool,
-                                                                                                     const isobus::task_controller_object::DeviceElementObject &element,
-                                                                                                     std::uint16_t ddi)
+                                                                                                   const isobus::task_controller_object::DeviceElementObject &element,
+                                                                                                   std::uint16_t ddi)
 {
 	std::shared_ptr<isobus::task_controller_object::DeviceProcessDataObject> result;
 	for (std::uint16_t childId : element.get_child_object_ids())
@@ -1512,9 +1512,15 @@ void MyTCServer::on_rx_value(std::shared_ptr<isobus::ControlFunction> client, Cl
 			// 0, 2 or 3 (not installed): the implement or its operator chose this. Never asked again by itself.
 			const bool wasActive = element.rxState != RxState::Starting;
 			element.rxState = RxState::Refused;
-			const std::string what = (value == 2) ? "reports a prescription control error" :
-			  (value == 3) ? "reports prescription control not installed" :
-			  (wasActive ? "turned prescription control off" : "refused prescription control");
+			std::string what = wasActive ? "turned prescription control off" : "refused prescription control";
+			if (value == 2)
+			{
+				what = "reports a prescription control error";
+			}
+			else if (value == 3)
+			{
+				what = "reports prescription control not installed";
+			}
 			log("Rate") << rate_element_text(element) << ": implement " << what << std::endl;
 			pendingRateAlerts.push_back(element.designator + ": " + what);
 		}
@@ -1608,9 +1614,12 @@ void MyTCServer::find_rx_ddis(std::shared_ptr<isobus::ControlFunction> client, C
 		}
 
 		auto parent = pool.get_object_by_id(level->get_parent_object());
-		level = (parent && parent->get_object_type() == isobus::task_controller_object::ObjectTypes::DeviceElement && parent != level) ?
-		  std::dynamic_pointer_cast<isobus::task_controller_object::DeviceElementObject>(parent) :
-		  nullptr;
+		const bool up = parent && parent->get_object_type() == isobus::task_controller_object::ObjectTypes::DeviceElement && parent != level;
+		level = nullptr;
+		if (up)
+		{
+			level = std::dynamic_pointer_cast<isobus::task_controller_object::DeviceElementObject>(parent);
+		}
 	}
 
 	log("Rate") << rate_element_text(element) << ": 158 " << (element.has158 ? "on element " + std::to_string(element.rxElement) : std::string("no"))
@@ -1979,9 +1988,12 @@ void MyTCServer::subscribe_rate_actuals(std::shared_ptr<isobus::ControlFunction>
 
 		// up to the parent element (the device's parent is not an element)
 		auto parent = pool.get_object_by_id(level->get_parent_object());
-		level = (parent && parent->get_object_type() == isobus::task_controller_object::ObjectTypes::DeviceElement && parent != level) ?
-		  std::dynamic_pointer_cast<isobus::task_controller_object::DeviceElementObject>(parent) :
-		  nullptr;
+		const bool up = parent && parent->get_object_type() == isobus::task_controller_object::ObjectTypes::DeviceElement && parent != level;
+		level = nullptr;
+		if (up)
+		{
+			level = std::dynamic_pointer_cast<isobus::task_controller_object::DeviceElementObject>(parent);
+		}
 	}
 
 	// working width (DDI 67, usually on the boom) and area (DDI 116), each on the element or the nearest parent that
@@ -1999,9 +2011,12 @@ void MyTCServer::subscribe_rate_actuals(std::shared_ptr<isobus::ControlFunction>
 				text = std::string(name) + " DDI " + std::to_string(ddi) + " on element " + std::to_string(foundElement) + " " + subscribe(*processData, foundElement, poll);
 			}
 			auto parent = pool.get_object_by_id(search->get_parent_object());
-			search = (parent && parent->get_object_type() == isobus::task_controller_object::ObjectTypes::DeviceElement && parent != search) ?
-			  std::dynamic_pointer_cast<isobus::task_controller_object::DeviceElementObject>(parent) :
-			  nullptr;
+			const bool up = parent && parent->get_object_type() == isobus::task_controller_object::ObjectTypes::DeviceElement && parent != search;
+			search = nullptr;
+			if (up)
+			{
+				search = std::dynamic_pointer_cast<isobus::task_controller_object::DeviceElementObject>(parent);
+			}
 		}
 		return text;
 	};

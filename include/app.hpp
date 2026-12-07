@@ -8,9 +8,9 @@
  */
 #pragma once
 
-#include <boost/asio.hpp>
 #include <array>
 #include <atomic>
+#include <boost/asio.hpp>
 #include <cstdint>
 #include <map>
 #include <memory>
