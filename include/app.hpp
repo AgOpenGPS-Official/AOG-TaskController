@@ -25,6 +25,7 @@
 
 #include "field_registry.hpp"
 #include "guidance_track_context.hpp"
+#include "distance_counter.hpp"
 #include "logging_utils.hpp"
 #include "settings.hpp"
 #include "task_controller.hpp"
@@ -174,7 +175,7 @@ private:
 	std::uint16_t currentFieldIndex = 0;
 	bool hasActiveField = false;
 
-	std::uint32_t lastDistanceMm = 0;
+	DistanceCounter distanceCounter;
 	std::uint32_t lastAogPacketMs = 0;
 
 	/// @brief AOG opened a field: switch section control on, as if AOG's SC button was pressed (if enabled in settings)
@@ -206,6 +207,10 @@ private:
 	bool tecuPlanSettled = false;
 	TecuMessagePlan tecuPlan; ///< What our TECU sends now
 	std::set<std::uint8_t> knownOtherTecuAddresses; ///< To log other TECUs appearing and leaving
+
+	/// Set once AOG sent a field name (PGN 0xF3). From then on only a new field name counts as a field opening:
+	/// a gap in PGN 229 (AOG stalling, lost UDP packets) must not override the operator switching section control off.
+	bool aogSendsFieldName = false;
 
 	static constexpr std::uint32_t SECTION_DEMAND_LOG_INTERVAL_MS = 200;
 	static constexpr std::uint32_t SECTION_DEMAND_TIMEOUT_MS = 2000; ///< AOG sends PGN 229 every frame while a field is open

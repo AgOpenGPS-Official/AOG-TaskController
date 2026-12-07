@@ -156,6 +156,7 @@ private:
 	/// @brief Static PGN-request callback registered for PGN 65033.
 	static bool on_pgn_request(std::uint32_t parameterGroupNumber,
 	                           std::shared_ptr<isobus::ControlFunction> requestingControlFunction,
+	                           std::shared_ptr<isobus::ControlFunction> targetControlFunction,
 	                           bool &acknowledge,
 	                           isobus::AcknowledgementType &acknowledgeType,
 	                           void *parentPointer);
@@ -163,6 +164,7 @@ private:
 	/// @brief Static PGN-request callback registered for PGN 65254 (Time/Date).
 	static bool on_time_date_request(std::uint32_t parameterGroupNumber,
 	                                 std::shared_ptr<isobus::ControlFunction> requestingControlFunction,
+	                                 std::shared_ptr<isobus::ControlFunction> targetControlFunction,
 	                                 bool &acknowledge,
 	                                 isobus::AcknowledgementType &acknowledgeType,
 	                                 void *parentPointer);
