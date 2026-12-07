@@ -458,6 +458,7 @@ void Application::setup_task_controller_server()
 	languageInterface.set_language_code(settings->get_language_code());
 	languageInterface.set_country_code(settings->get_country_code());
 	tcServer->initialize();
+	tcServer->set_section_control_on_connect(settings->is_section_control_on_connect());
 	tcServer->set_task_totals_active(true); // TODO: make this dynamic based on status in AOG
 	tcFunctionalities = std::make_unique<isobus::ControlFunctionFunctionalities>(tcCF);
 	tcFunctionalities->set_functionality_is_supported(
@@ -546,6 +547,27 @@ void Application::setup_tecu_interfaces()
 	}
 }
 
+void Application::on_aog_field_opened(const std::string &how)
+{
+	if (!settings->is_section_control_on_field_open())
+	{
+		return;
+	}
+	if ((0 != lastFieldOpenAppliedMs) && !isobus::SystemTiming::time_expired_ms(lastFieldOpenAppliedMs, FIELD_OPEN_DEDUPLICATE_MS))
+	{
+		return;
+	}
+	lastFieldOpenAppliedMs = isobus::SystemTiming::get_timestamp_ms();
+	if (0 == lastFieldOpenAppliedMs)
+	{
+		lastFieldOpenAppliedMs = 1; // 0 means "never"
+	}
+
+	// Saves pressing AOG's SC button after every field change; same effect as PGN 241 "enabled"
+	log("TC") << "AOG " << how << ": switching section control on, as if AOG's SC button was pressed" << std::endl;
+	tcServer->update_section_control_enabled(true);
+}
+
 void Application::setup_udp_connections()
 {
 	static std::uint8_t xteSid = 0;
@@ -601,6 +623,8 @@ void Application::setup_udp_connections()
 					sectionStates.push_back(data[j] & (1 << i));
 				}
 			}
+			// Older AOG versions do not send the field name, but PGN 229 only flows while a field is open
+			const bool resumed = (0 == lastSectionDemandMs) || isobus::SystemTiming::time_expired_ms(lastSectionDemandMs, SECTION_DEMAND_TIMEOUT_MS);
 			lastSectionDemandMs = lastAogPacketMs;
 			if (sectionStates != sectionDemand)
 			{
@@ -608,6 +632,10 @@ void Application::setup_udp_connections()
 				sectionDemandChangesSinceLog++;
 			}
 			tcServer->update_section_states(sectionStates);
+			if (resumed && !aogSendsFieldName)
+			{
+				on_aog_field_opened("started sending section states (PGN 229)");
+			}
 		}
 		else if (pgn == 0xF1 && !data.empty()) // 241 - Section Control
 		{
@@ -615,6 +643,26 @@ void Application::setup_udp_connections()
 			std::uint8_t sectionControlState = data[0];
 			log() << "Received request from AOG to change section control state to " << (sectionControlState == 1 ? "enabled" : "disabled") << std::endl;
 			tcServer->update_section_control_enabled(sectionControlState == 1);
+		}
+		else if (pgn == 0xF3) // 243 - Field name, empty when the field is closed
+		{
+			lastAogPacketMs = isobus::SystemTiming::get_timestamp_ms();
+			const std::string fieldName(data.begin(), data.end());
+			aogSendsFieldName = true;
+			if (fieldName.empty())
+			{
+				if (!openFieldName.empty())
+				{
+					log("Field") << "AOG closed field '" << openFieldName << "'" << std::endl;
+					openFieldName.clear();
+				}
+			}
+			else if (fieldName != openFieldName)
+			{
+				openFieldName = fieldName;
+				log("Field") << "AOG opened field '" << fieldName << "'" << std::endl;
+				on_aog_field_opened("opened field '" + fieldName + "'");
+			}
 		}
 		else if (pgn == 0xF2 && data.size() >= 6) // Process Data
 		{
@@ -680,12 +728,12 @@ void Application::setup_udp_connections()
 			}
 			else if (static_cast<std::uint16_t>(identifier) == 597 /*isobus::DataDescriptionIndex::TotalDistance*/)
 			{
-				lastDistanceMm = (value < 0) ? 0 : static_cast<std::uint32_t>(value);
+				const std::uint32_t distanceMm = distanceCounter.update(value);
 				if (speedMessagesInterface)
 				{
-					speedMessagesInterface->groundBasedSpeedTransmitData.set_machine_distance(lastDistanceMm);
-					speedMessagesInterface->wheelBasedSpeedTransmitData.set_machine_distance(lastDistanceMm);
-					speedMessagesInterface->machineSelectedSpeedTransmitData.set_machine_distance(lastDistanceMm);
+					speedMessagesInterface->groundBasedSpeedTransmitData.set_machine_distance(distanceMm);
+					speedMessagesInterface->wheelBasedSpeedTransmitData.set_machine_distance(distanceMm);
+					speedMessagesInterface->machineSelectedSpeedTransmitData.set_machine_distance(distanceMm);
 				}
 			}
 		}
@@ -729,7 +777,6 @@ bool Application::update()
 	// whole chain below (TC server, TECU, speed messages, NMEA2000) shares this one call.
 	warn_if_late("Application::update()", lastUpdateCallMs, 200);
 
-	udpConnections->handle_address_detection();
 	udpConnections->handle_incoming_packets();
 
 	tcServer->request_measurement_commands();
@@ -806,6 +853,12 @@ bool Application::update()
 		{
 			if (implementSnapshots.find(name) == implementSnapshots.end())
 			{
+				if (implement.sections > 64)
+				{
+					// Leads with the limit: the 60-byte banner cap cuts the end, and the name can be long.
+					send_hardware_message("Only 64 of " + std::to_string(implement.sections) + " sections switch: " + implement.displayName, 20, HW_MSG_ALERT);
+					continue;
+				}
 				std::ostringstream message;
 				message << "Implement: " << implement.displayName << " (" << static_cast<int>(implement.sections) << " sections";
 				if (!implement.widthText.empty())
@@ -1245,7 +1298,7 @@ void Application::setup_vt_client()
 	// reuse an unscaled pool stored by an older build with the same IOP bytes.
 	auto poolVersionData = vtObjectPool;
 	const std::string scalingCacheSalt =
-	  "scaled:" + std::to_string(ISO_MASK_SIZE) + ":" + std::to_string(ISO_DESIGNATOR_HEIGHT) + ":v1";
+	  "scaled:" + std::to_string(ISO_MASK_SIZE) + ":" + std::to_string(ISO_DESIGNATOR_HEIGHT) + ":v2";
 	poolVersionData.insert(poolVersionData.end(), scalingCacheSalt.begin(), scalingCacheSalt.end());
 	const std::string poolHash = isobus::IOPFileInterface::hash_object_pool_to_version(poolVersionData);
 	vtClient->set_object_pool(0, vtObjectPool.data(), static_cast<std::uint32_t>(vtObjectPool.size()), poolHash);
@@ -1533,7 +1586,7 @@ void Application::update_vt_status_strings(bool aogConnected)
 	// (AOG_TC.iop); the VT rejects longer strings with "Invalid string length". Keep every
 	// literal below within its object's declared length.
 	send_vt_string_if_changed(VTWorkingSetStatusLabel, "AOG IP"); // pool length 6
-	send_vt_string_if_changed(VTAogIPStr, udpConnections->get_bound_ip_address());
+	send_vt_string_if_changed(VTAogIPStr, udpConnections->get_local_ip_address());
 	const std::string packetAge = (lastAogPacketMs == 0) ? "never" : (std::to_string(isobus::SystemTiming::get_time_elapsed_ms(lastAogPacketMs) / 1000) + " s");
 	const bool taskRunning = tcServer->get_task_totals_active();
 	auto clients = tcServer->get_clients(); // snapshot copy — see get_clients()'s declaration
@@ -1588,13 +1641,13 @@ void Application::update_vt_status_strings(bool aogConnected)
 	send_vt_string_if_changed(VTSectionsFromAOGS, mainImplementStatus.str());
 
 	std::ostringstream distanceText;
-	if (lastDistanceMm < 1000000U)
+	if (distanceCounter.totalMm < 1000000U)
 	{
-		distanceText << std::fixed << std::setprecision(1) << (static_cast<double>(lastDistanceMm) / 1000.0) << " m";
+		distanceText << std::fixed << std::setprecision(1) << (static_cast<double>(distanceCounter.totalMm) / 1000.0) << " m";
 	}
 	else
 	{
-		distanceText << std::fixed << std::setprecision(2) << (static_cast<double>(lastDistanceMm) / 1000000.0) << " km";
+		distanceText << std::fixed << std::setprecision(2) << (static_cast<double>(distanceCounter.totalMm) / 1000000.0) << " km";
 	}
 
 	std::ostringstream mainSystemStatus;

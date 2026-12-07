@@ -382,6 +382,7 @@ bool TractorFacilities::send_facilities_response(bool isPowerUp)
 bool TractorFacilities::on_pgn_request(
   std::uint32_t parameterGroupNumber,
   std::shared_ptr<isobus::ControlFunction> requestingControlFunction,
+  std::shared_ptr<isobus::ControlFunction> /*targetControlFunction*/,
   bool &acknowledge,
   isobus::AcknowledgementType & /*acknowledgeType*/,
   void *parentPointer)

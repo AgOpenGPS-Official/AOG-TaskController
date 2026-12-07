@@ -22,6 +22,7 @@
 #include "isobus/isobus/isobus_virtual_terminal_client_update_helper.hpp"
 #include "isobus/isobus/nmea2000_message_interface.hpp"
 
+#include "distance_counter.hpp"
 #include "logging_utils.hpp"
 #include "settings.hpp"
 #include "task_controller.hpp"
@@ -119,10 +120,21 @@ private:
 	std::uint8_t gnssFixQuality = 0; ///< AOG fix quality (NMEA 2000 GNSS Method): 0=invalid, 1=GPS, 2=DGPS, 3=PPS, 4=RTK Fix, 5=Float, 6=Estimated, 7=Manual, 8=Simulated
 	std::uint32_t lastGnssQualityMs = 0; ///< Timestamp of last PGN 0xD6 fix-quality update (0 = never received)
 	static constexpr std::uint32_t GNSS_QUALITY_TIMEOUT_MS = 2000; ///< No PGN 0xD6 for this long = fix quality unknown
-	std::uint32_t lastDistanceMm = 0;
+	DistanceCounter distanceCounter;
 	std::uint32_t lastAogPacketMs = 0;
 
 	bool tractorFacilitiesSentOnPowerUp = false;
+
+	/// @brief AOG opened a field: switch section control on, as if AOG's SC button was pressed (if enabled in settings)
+	/// @param how What showed the field opening, for the log
+	void on_aog_field_opened(const std::string &how);
+	/// The field name (PGN 0xF3) and PGN 229 resuming both report one field opening; act on it once
+	static constexpr std::uint32_t FIELD_OPEN_DEDUPLICATE_MS = 5000;
+	std::uint32_t lastFieldOpenAppliedMs = 0; ///< When on_aog_field_opened() last switched section control on, 0 = never
+	/// Set once AOG sent a field name (PGN 0xF3). From then on only a new field name counts as a field opening:
+	/// a gap in PGN 229 (AOG stalling, lost UDP packets) must not override the operator switching section control off.
+	bool aogSendsFieldName = false;
+	std::string openFieldName; ///< Last field name AOG reported, empty while no field is open
 
 	static constexpr std::uint32_t SECTION_DEMAND_LOG_INTERVAL_MS = 200;
 	static constexpr std::uint32_t SECTION_DEMAND_TIMEOUT_MS = 2000; ///< AOG sends PGN 229 every frame while a field is open
