@@ -742,10 +742,6 @@ bool MyTCServer::store_device_descriptor_object_pool(std::shared_ptr<isobus::Con
 {
 	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
 	log("TC Server") << "Client " << partnerCF->get_NAME().get_full_name() << " requesting object pool transfer of " << binaryPool.size() << " bytes" << std::endl;
-	if (uploadedPools.find(partnerCF) == uploadedPools.end())
-	{
-		uploadedPools[partnerCF] = std::queue<std::vector<std::uint8_t>>();
-	}
 	uploadedPools[partnerCF].push(binaryPool);
 	return true;
 }
