@@ -650,9 +650,9 @@ void MyTCServer::identify_task_controller(std::uint8_t tcNumber)
 void MyTCServer::on_client_timeout(std::shared_ptr<isobus::ControlFunction> partner)
 {
 	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
-	// Cleanup the client state
 	log("TC Server") << "Client " << partner->get_NAME().get_full_name() << " has timed out!" << std::endl;
 	clients.erase(partner);
+	uploadedPools.erase(partner);
 }
 
 void MyTCServer::on_client_version_received(std::shared_ptr<isobus::ControlFunction> clientControlFunction, std::uint8_t version)
@@ -742,10 +742,6 @@ bool MyTCServer::store_device_descriptor_object_pool(std::shared_ptr<isobus::Con
 {
 	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
 	log("TC Server") << "Client " << partnerCF->get_NAME().get_full_name() << " requesting object pool transfer of " << binaryPool.size() << " bytes" << std::endl;
-	if (uploadedPools.find(partnerCF) == uploadedPools.end())
-	{
-		uploadedPools[partnerCF] = std::queue<std::vector<std::uint8_t>>();
-	}
 	uploadedPools[partnerCF].push(binaryPool);
 	return true;
 }
