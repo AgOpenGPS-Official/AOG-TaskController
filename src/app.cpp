@@ -740,6 +740,12 @@ bool Application::update()
 		{
 			if (implementSnapshots.find(name) == implementSnapshots.end())
 			{
+				if (implement.sections > 64)
+				{
+					// Leads with the limit: the 60-byte banner cap cuts the end, and the name can be long.
+					send_hardware_message("Only 64 of " + std::to_string(implement.sections) + " sections switch: " + implement.displayName, 20, HW_MSG_ALERT);
+					continue;
+				}
 				std::ostringstream message;
 				message << "Implement: " << implement.displayName << " (" << static_cast<int>(implement.sections) << " sections";
 				if (!implement.widthText.empty())
