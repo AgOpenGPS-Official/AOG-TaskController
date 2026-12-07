@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include "element_hierarchy.hpp"
 #include "isobus/isobus/isobus_data_dictionary.hpp"
 #include "isobus/isobus/isobus_device_descriptor_object_pool.hpp"
 #include "isobus/isobus/isobus_standard_data_description_indices.hpp"
@@ -17,6 +18,7 @@
 #include <cstdint>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <queue>
 
 constexpr std::uint8_t NUMBER_SECTIONS_PER_CONDENSED_MESSAGE = 16;
@@ -55,10 +57,16 @@ public:
 	isobus::DeviceDescriptorObjectPool &get_pool();
 	bool are_measurement_commands_sent() const;
 	void mark_measurement_commands_sent();
+	/// @brief Schedules the TC's section control state to be applied to this client at the given time.
+	void schedule_initial_section_control(std::uint32_t dueMs);
+	/// @brief Returns true (once) when the scheduled initial section control state is due.
+	bool take_due_initial_section_control(std::uint32_t nowMs);
 	std::uint16_t get_element_number_for_ddi(isobus::DataDescriptionIndex ddi) const;
 	void set_element_number_for_ddi(isobus::DataDescriptionIndex ddi, std::uint16_t elementNumber);
 	bool has_element_number_for_ddi(isobus::DataDescriptionIndex ddi) const;
-	bool is_element_or_parent_off(std::uint16_t elementNumber) const; ///< Recursively checks if element or any parent is off
+	bool is_element_or_parent_off(std::uint16_t elementNumber) const; ///< Checks if the element or any of its parents is off
+	/// @brief Caches each element's parent from the pool. Call once the pool is deserialized.
+	void build_element_hierarchy();
 	// Element work state management these act like master / override for actual sections
 	void set_element_work_state(std::uint16_t elementNumber, bool isWorking);
 	bool try_get_element_work_state(std::uint16_t elementNumber, bool &isWorking) const;
@@ -71,6 +79,7 @@ public:
 private:
 	isobus::DeviceDescriptorObjectPool pool; ///< The device descriptor object pool (DDOP) for the TC
 	bool areMeasurementCommandsSent = false; ///< Whether or not the measurement commands have been sent
+	std::optional<std::uint32_t> initialSectionControlDueMs; ///< When to apply the TC's section control state after connect
 	std::map<isobus::DataDescriptionIndex, std::uint16_t> ddiToElementNumber; ///< Mapping of DDI to element number // TODO: better way to do this?
 
 	std::uint8_t numberOfSections;
@@ -81,6 +90,7 @@ private:
 	bool setpointWorkState = false; ///< The overall work state desired (DDI 289)
 	bool actualWorkState = false; ///< The overall work state actual
 	std::map<std::uint16_t, bool> elementWorkStates; ///< Work state per element (element number -> is working)
+	element_hierarchy::ParentMap elementParents; ///< Parent of each element, built once at pool activation
 	bool isSectionControlEnabled = false; ///< Stores auto vs manual mode setting
 	bool usesPerElementControl = false; ///< Legacy mode: use per-element setpoint instead of condensed
 	std::uint16_t perElementSetpointDDI = 0; ///< The DDI to use for per-element setpoints (289 or 141), 0 if not applicable
@@ -112,12 +122,7 @@ public:
 	                      std::uint8_t &errorCodes) override;
 	bool store_device_descriptor_object_pool(std::shared_ptr<isobus::ControlFunction> partnerCF, const std::vector<std::uint8_t> &binaryPool, bool appendToPool) override;
 
-	/// @brief Returns a snapshot copy of the client map, not a live reference.
-	/// See the concurrency note on clientsMutex below for why: the isobus stack
-	/// invokes the TaskControllerServer overrides above from its own background
-	/// thread, concurrently with whichever thread calls this. A returned reference
-	/// could be mutated (even reallocated, on insert/erase) out from under a caller
-	/// mid-iteration — a returned copy can't.
+	/// @brief Returns a copy of the client map, so the result stays valid after clientsMutex is released.
 	std::map<std::shared_ptr<isobus::ControlFunction>, ClientState> get_clients();
 	void request_measurement_commands();
 	void update_section_states(std::vector<bool> &sectionStates);
@@ -130,6 +135,11 @@ public:
 	/// every SECTION_SETPOINT_REFRESH_MS while in automatic, and treats a missing demand as all off.
 	void update_section_setpoints();
 
+	/// @brief Sets whether implements are switched to section control when they connect (settings: sectionControlOnConnect).
+	/// @details When on, section control starts enabled for implements that connect before AOG asks for a state.
+	/// When off, nothing is sent on connect, as before; AOG's SC button still switches every connected client.
+	void set_section_control_on_connect(bool enabled);
+
 	/// @brief Sends GNSS quality (DDI 514) to every client that declares that DDI.
 	/// @param quality NMEA 2000 GNSS Method: 0=No GNSS, 1=GNSS, 2=DGNSS, 3=Precise, 4=RTK Fixed, 5=RTK Float, 6=Estimated, 7=Manual, 8=Simulated
 	void send_gnss_quality(std::uint8_t quality);
@@ -138,36 +148,33 @@ private:
 	/// @brief Copies AOG's section demand into a client's section setpoints
 	/// @returns A bit per condensed block (bit 0 = sections 1-16) whose setpoint changed
 	std::uint16_t apply_section_demand(ClientState &state);
+	/// @brief Sends every condensed setpoint block and DDI 289, even when unchanged (ISO 11783-10 F.3.5.3 b)
 	void send_all_section_setpoint_states(std::shared_ptr<isobus::ControlFunction> client);
 	void send_section_setpoint_states(std::shared_ptr<isobus::ControlFunction> client, std::uint8_t ddiOffset, bool forceWorkState = false);
 	void send_section_control_state(std::shared_ptr<isobus::ControlFunction> client, bool enabled);
+	/// @brief Sets the local auto/manual flag and commands DDI 160 if the client supports it. Caller must hold clientsMutex.
+	void apply_section_control_state(std::shared_ptr<isobus::ControlFunction> client, ClientState &state, bool enabled);
 	bool is_ddi_settable(std::shared_ptr<isobus::ControlFunction> client, std::uint16_t ddi);
 
 	std::map<std::shared_ptr<isobus::ControlFunction>, ClientState> clients;
 	std::map<std::shared_ptr<isobus::ControlFunction>, std::queue<std::vector<std::uint8_t>>> uploadedPools;
+	bool desiredSectionControlEnabled = false; ///< Applied to implements when they connect; follows AOG's ISOBUS SC button. Guarded by clientsMutex
+	bool sectionControlOnConnect = false; ///< Whether desiredSectionControlEnabled is applied on connect at all. Guarded by clientsMutex
 
 	static constexpr std::uint32_t SECTION_SETPOINT_REFRESH_MS = 2000; ///< Resend interval while in automatic
 	static constexpr std::uint32_t SECTION_DEMAND_TIMEOUT_MS = 2000; ///< AOG sends PGN 229 every frame while a field is open
-	std::vector<bool> aogSectionDemand; ///< Last section states from AOG (PGN 229); all off when none is received
-	std::uint32_t lastSectionDemandMs = 0; ///< When AOG's section demand was last received, 0 = never
-	bool sectionDemandReceived = false; ///< Whether AOG's section demand is currently arriving
+	std::vector<bool> aogSectionDemand; ///< Last section states from AOG (PGN 229). Guarded by clientsMutex
+	std::uint32_t lastSectionDemandMs = 0; ///< When AOG's section demand was last received, 0 = never. Guarded by clientsMutex
+	bool sectionDemandReceived = false; ///< Whether AOG's section demand is currently arriving. Guarded by clientsMutex
 
-	/// @brief Guards clients and uploadedPools.
+	/// @brief Guards clients, uploadedPools and the section-control fields above.
 	///
-	/// CONCURRENCY: the isobus/AgIsoStack stack runs its own background thread
-	/// (CANHardwareInterface's updateThread) that calls CANNetworkManager::update(),
-	/// which is what actually invokes every TaskControllerServer override in this
-	/// class (activate_object_pool, on_value_command, ...) — NOT the thread that
-	/// runs Application::update(). Meanwhile Application::update() (and the methods
-	/// it calls: request_measurement_commands, update_section_states/_control_enabled,
-	/// get_clients) reads/writes the SAME maps from the main thread. Without this
-	/// lock, that's a concurrent std::map read + insert/erase — undefined behavior,
-	/// seen in practice as the TC silently crashing (no exception, no log line)
-	/// whenever a new control function appeared on the bus. See docs/CONCURRENCY.md
-	/// before touching clients/uploadedPools or adding a new callback here: every
-	/// entry point the isobus stack can call into must take this lock
-	/// (std::recursive_mutex — some of these methods call each other, e.g.
-	/// update_section_states -> send_section_setpoint_states), and get_clients()
-	/// must keep returning a copy, not a reference (see its declaration above).
+	/// Today only the main thread takes it: the stack thread only queues TC
+	/// messages, and every override above runs inside tcServer->update(), which
+	/// Application::update() calls. It stays for a host that calls these methods
+	/// from another thread; it does not cover the inherited TaskControllerServer
+	/// methods or objects shared through the pools. Recursive because these
+	/// methods call each other (update_section_states ->
+	/// send_section_setpoint_states). See docs/CONCURRENCY.md.
 	mutable std::recursive_mutex clientsMutex;
 };
