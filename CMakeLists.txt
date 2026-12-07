@@ -35,6 +35,9 @@ endif()
 set(BUILD_EXAMPLES OFF)
 set(BUILD_TESTING OFF)
 
+option(AOG_TC_VALIDATE_IOP "Build and register the object pool validator test"
+       ON)
+
 if(NOT DEFINED CAN_DRIVER)
   if(WIN32)
     set(CAN_DRIVER "WindowsPCANBasic")
@@ -46,6 +49,12 @@ if(NOT DEFINED CAN_DRIVER)
   else()
     set(CAN_DRIVER "SocketCAN")
   endif()
+endif()
+
+# The stack adds this driver only when BUILD_TESTING is on, which is forced off
+# above; the virtual implement test needs it.
+if(AOG_TC_VALIDATE_IOP AND NOT "VirtualCAN" IN_LIST CAN_DRIVER)
+  list(APPEND CAN_DRIVER "VirtualCAN")
 endif()
 
 include(FetchContent)
@@ -62,7 +71,7 @@ FetchContent_MakeAvailable(Boost)
 FetchContent_Declare(
   isobus
   GIT_REPOSITORY https://github.com/Open-Agriculture/AgIsoStack-plus-plus.git
-  GIT_TAG c0e1ebb06a2ad9d5bf86c98b3d028ab8fa350130
+  GIT_TAG d059951157348f3d7a43ed552906d88095298fa4
   DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
 FetchContent_MakeAvailable(isobus)
 
@@ -146,8 +155,6 @@ endif()
 
 install(TARGETS ${PROJECT_NAME} RUNTIME DESTINATION bin COMPONENT applications)
 
-option(AOG_TC_VALIDATE_IOP "Build and register the object pool validator test"
-       ON)
 if(AOG_TC_VALIDATE_IOP)
   # BUILD_TESTING stays off so FetchContent dependencies do not add their suites
   enable_testing()
@@ -211,6 +218,73 @@ if(AOG_TC_VALIDATE_IOP)
   add_test(NAME section_control_method
            COMMAND test_section_control
                    "${CMAKE_CURRENT_LIST_DIR}/tools/testdata/implements")
+
+  # AOG UDP datagram parsing; the parser is header-only.
+  add_executable(test_aog_packet_parser
+                 ${CMAKE_CURRENT_LIST_DIR}/tools/test_aog_packet_parser.cpp)
+  target_compile_features(test_aog_packet_parser PRIVATE cxx_std_20)
+  set_target_properties(test_aog_packet_parser PROPERTIES CXX_EXTENSIONS OFF)
+  target_include_directories(test_aog_packet_parser
+                             PRIVATE ${CMAKE_CURRENT_LIST_DIR}/include)
+  add_dependencies(iop_validator test_aog_packet_parser)
+  add_test(NAME aog_packet_parser COMMAND test_aog_packet_parser)
+
+  add_executable(test_distance_counter
+                 ${CMAKE_CURRENT_LIST_DIR}/tools/test_distance_counter.cpp)
+  target_compile_features(test_distance_counter PRIVATE cxx_std_20)
+  set_target_properties(test_distance_counter PROPERTIES CXX_EXTENSIONS OFF)
+  target_include_directories(test_distance_counter
+                             PRIVATE ${CMAKE_CURRENT_LIST_DIR}/include)
+  add_dependencies(iop_validator test_distance_counter)
+  add_test(NAME distance_counter COMMAND test_distance_counter)
+
+  # element_hierarchy (cached element parents for the section state lookup) unit
+  # tests, built with the validation workflow for the same reason.
+  add_executable(test_element_hierarchy
+                 ${CMAKE_CURRENT_LIST_DIR}/tools/test_element_hierarchy.cpp)
+  target_compile_features(test_element_hierarchy PRIVATE cxx_std_20)
+  set_target_properties(test_element_hierarchy PROPERTIES CXX_EXTENSIONS OFF)
+  target_include_directories(test_element_hierarchy
+                             PRIVATE ${CMAKE_CURRENT_LIST_DIR}/include)
+  target_link_libraries(test_element_hierarchy PRIVATE isobus::Isobus
+                                                       isobus::Utility)
+  add_dependencies(iop_validator test_element_hierarchy)
+  add_test(NAME element_hierarchy COMMAND test_element_hierarchy)
+
+  # A stack TaskControllerClient connected to MyTCServer over a virtual CAN bus
+  # on a fake clock. One test per pool shape.
+  add_executable(
+    test_tc_virtual_implement
+    ${CMAKE_CURRENT_LIST_DIR}/tools/test_tc_virtual_implement.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/src/task_controller.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/src/section_control_method.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/src/settings.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/src/async_log.cpp)
+  target_compile_features(test_tc_virtual_implement PRIVATE cxx_std_20)
+  set_target_properties(test_tc_virtual_implement PROPERTIES CXX_EXTENSIONS OFF)
+  target_include_directories(test_tc_virtual_implement
+                             PRIVATE ${CMAKE_CURRENT_LIST_DIR}/include)
+  target_compile_definitions(
+    test_tc_virtual_implement PUBLIC PROJECT_VERSION="${PROJECT_VERSION}"
+                                     PROJECT_NAME="${PROJECT_NAME}")
+  target_link_libraries(
+    test_tc_virtual_implement
+    PRIVATE isobus::Isobus isobus::HardwareIntegration isobus::Utility
+            Threads::Threads nlohmann_json::nlohmann_json)
+  add_dependencies(iop_validator test_tc_virtual_implement)
+  foreach(case condensed_18 condensed_no_289_no_160 legacy_161
+               legacy_161_not_settable per_element_141 no_sections)
+    add_test(NAME tc_virtual_implement_${case} COMMAND test_tc_virtual_implement
+                                                       ${case})
+    set_tests_properties(
+      tc_virtual_implement_${case}
+      PROPERTIES
+        TIMEOUT
+        30
+        ENVIRONMENT
+        "XDG_CONFIG_HOME=${CMAKE_CURRENT_BINARY_DIR}/tc_virtual_implement_config"
+    )
+  endforeach()
 
   # PASS_REGULAR_EXPRESSION makes CTest ignore the exit code, which is the part
   # a CI gate actually reads.
