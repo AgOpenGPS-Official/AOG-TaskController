@@ -50,7 +50,7 @@ Every packet — both directions — uses the same frame:
 
 Total wire size is `N + 6` bytes. The maximum payload is currently 250 bytes (limited by the TC's 512-byte receive buffer). Most PGNs are ≤10 bytes; the outlier is `0xD6` (GPS/IMU data, see §2.5), which needs at least 39 bytes today.
 
-**Checksum**: the TC currently does **not** validate inbound checksums (the verification code is present but commented out in `udp_connections.cpp`). Clients **should still compute and include a correct checksum** so that future TC versions, or third-party listeners, can validate.
+**Checksum**: the TC validates inbound checksums. A packet whose checksum does not match is dropped together with the rest of its datagram. It is logged only if the sender is loopback or on the subnet; from any other sender it is dropped without a log line. The one exception is AgIO's fixed `0x47` on PGNs `0xC8`, `0xC9` and `0xCA`, which AgIO never recomputes.
 
 ### 2.2 Source addresses
 
@@ -58,7 +58,7 @@ Source byte identifies the logical sender of a frame. The conventions used today
 
 | Source | Logical sender |
 |---|---|
-| `0x7C` (124) | **AOG's GPS/IMU submodule** — sends PGN `0xD6` only (see §2.5). |
+| `0x7C` (124) | **GPS data from AgIO's NMEA parser** — sends PGN `0xD6` only (see §2.5). Not a separate device: AgIO builds this frame from the receiver's NMEA sentences. |
 | `0x7F` (127) | **AgIO / AgValonia** (the GUI/host application) |
 | `0x80` (128) | **AOG-TaskController** itself |
 
@@ -66,29 +66,24 @@ Other addresses appear on the ISOBUS side but are not used in UDP frames.
 
 ### 2.3 Ports and binding
 
-The TC opens two UDP sockets:
+The TC opens one UDP socket, bound to `0.0.0.0:8888`. It receives AgIO's subnet broadcasts (`<subnet>.255`), traffic sent to `127.0.0.1` (AgOpenWeb) and the subnet-detection PGN. `SO_REUSEADDR` is set.
 
-| Socket | Bind | Purpose |
-|---|---|---|
-| Main | `<LAN-IP>:8888` | All operational traffic to/from AgIO/AgValonia |
-| Address detection | `0.0.0.0:8888` | Listens for the subnet-detection PGN so AgIO can tell the TC what subnet to use |
-
-Both sockets have `SO_REUSEADDR` set (needed on Linux so the same port can host the specific-IP bind and the wildcard bind simultaneously).
+Packets are accepted only from loopback or from senders inside the configured /24 subnet, except `0xC9` (subnet detection), which is accepted from anyone because AgIO sends it from outside the TC's current subnet. The first valid packet from a sender that is not trusted is logged, once per sender until the next subnet change.
 
 The TC sends to **`<subnet>.255:9999`** as a broadcast. The "subnet" is configured via `settings.json` and can be overridden at runtime by the subnet-detection PGN.
 
 ### 2.4 NIC selection
 
-On startup the TC enumerates network interfaces and picks the first IPv4 address whose first three octets match `settings.subnet`:
+On startup, and after each subnet-detection PGN, the TC enumerates network interfaces and picks the first IPv4 address whose first three octets match `settings.subnet`:
 
 - **Linux/macOS**: via `getifaddrs(3)`.
 - **Windows**: via the hostname-based Boost.Asio resolver.
 
-If no NIC matches, the TC falls back to loopback (`127.0.0.1`) — useful for local testing but means broadcast to LAN won't work.
+The matched address is only what the TC shows as its IP; the socket itself listens on all interfaces. If no NIC matches, the TC shows loopback (`127.0.0.1`). Sends always go to `<subnet>.255:9999`, built from the configured subnet even when no NIC matches it; the OS picks the source address.
 
 ### 2.5 PGNs inbound (client → TC)
 
-All PGNs sent **by AgIO/AgValonia to the TC** use source `0x7F`, except `0xD6` (GPS/IMU data), which comes from AOG's GPS submodule at source `0x7C`.
+All PGNs sent **by AgIO/AgValonia to the TC** use source `0x7F`, except `0xD6` (GPS/IMU data), which AgIO's NMEA parser sends with source `0x7C`.
 
 | PGN | Name | Length | Payload |
 |---|---|---|---|
@@ -105,13 +100,23 @@ All PGNs sent **by AgIO/AgValonia to the TC** use source `0x7F`, except `0xD6` (
 
 Tells the TC which `/24` subnet AgIO/AgValonia lives on. The first two payload bytes are `0xC9 0xC9` (a magic to disambiguate from other PGNs that share the source). The next three bytes are the first three octets of AgIO's IP.
 
-On receipt the TC sets `settings.subnet = [IP0, IP1, IP2]`, closes the main socket, re-runs NIC enumeration, and rebinds. Useful for plug-and-play scenarios where the host may move between subnets.
+On receipt the TC sets and saves `settings.subnet = [IP0, IP1, IP2]` and re-runs NIC enumeration for the address shown in the UI. The socket stays bound to `0.0.0.0`, so nothing is rebound. Useful for plug-and-play scenarios where the host may move between subnets.
 
 #### `0xD6` — GPS/IMU data
 
-Sent from AOG's GPS submodule, source `0x7C` (not `0x7F`). The TC only reads byte 38: AOG's fix-quality code (`0`=invalid, `1`=GPS, `2`=DGPS, `3`=PPS, `4`=RTK Fixed, `5`=RTK Float, `6`=Estimated, `7`=Manual, `8`=Simulated — the NMEA 2000 GNSS Method values DDI 514 uses). Values `0`–`8` are forwarded unchanged to implements as DDI 514 (GNSSQuality) — see §5.2.
+Built by AgIO's NMEA parser from the GPS receiver's NMEA sentences (serial and UDP input both go through it), source `0x7C` (not `0x7F`). No hardware sends this PGN directly.
 
-Two fallback cases both resolve to `1` (weakest real GNSS fix), not `0` (No GNSS): AOG reporting a value above `8` (not a defined GNSS Method), and no fresh `0xD6` (AOG doesn't always send this PGN at all — e.g. Simulator mode — and if none has arrived within 2 s the last value is treated as stale). `0` is deliberately avoided as a fallback because some implements gate TRACK/section control on GNSS quality being non-zero.
+AgIO always sends it to AOG over loopback, but only sends it to the module network on 8888 when the AgIO profile setting `setUDP_isSendNMEAToUDP` is on. That setting defaults to off and has had no UI since Feb 2024, so on a default AgIO install the TC never receives `0xD6`. This is tracked upstream in [AgOpenGPS#1231](https://github.com/AgOpenGPS-Official/AgOpenGPS/issues/1231).
+
+The TC only reads byte 38: the fix-quality code (`0`=invalid, `1`=GPS, `2`=DGPS, `3`=PPS, `4`=RTK Fixed, `5`=RTK Float, `6`=Estimated, `7`=Manual, `8`=Simulated — the NMEA 2000 GNSS Method values DDI 514 uses). Values `0`–`8` are forwarded unchanged to implements as DDI 514 (GNSSQuality) — see §5.2.
+
+Fallbacks when there is no usable fix-quality value:
+
+| Case | Sent as DDI 514 | Why |
+|---|---|---|
+| AgIO reports a value above `8` | `1` | Not a defined GNSS Method; treated as the weakest real GNSS fix. |
+| No `0xD6` received since the TC started | `1` | The default AgIO setup doesn't forward it to 8888 (see above), and Simulator mode doesn't produce it at all. `0` is avoided here because some implements gate TRACK/section control on GNSS quality being non-zero. |
+| `0xD6` was received, but none in the last 2 s | `0` | The NMEA stream itself stopped (e.g. the receiver was unplugged), so the TC no longer claims a fix. This also happens when switching from a real receiver to Simulator mode mid-session, until the TC is restarted. |
 
 #### `0xE5` — Section states
 
@@ -136,6 +141,8 @@ Unknown DDIs are silently ignored (PGN 0xF2 is the generic process-data channel 
 #### `0xF3` — Field name
 
 The whole payload is the open field's name as raw UTF-8 — no length prefix, no offset — up to 248 bytes (longer names are truncated). An empty payload means the field was closed, which also invalidates the current track context.
+
+A new field name also switches section control on, as if AOG's SC button was pressed, when the `sectionControlOnFieldOpen` setting is on (see the settings table in `readme.md`).
 
 The TC maps each field name to a persistent 16-bit index, stored one `index,name` line per field in `field_registry.csv` next to `settings.json`. The index is folded into the upper 16 bits of DDI 508 (see `0xF4`), so a track's reference line ID stays unique across fields.
 
@@ -287,7 +294,7 @@ Common NAME fields: Industry Group `2` (Agricultural), Device Class `0`, Manufac
 | `0xFEE8` (PGN 65256 Speed/Direction) | 100 ms | TECU | Ground/Wheel/Machine-selected speed + machine direction, J1939 format. Only when TECU enabled. |
 | `0xFC8E` (Control Function Functionalities) | At claim + periodic | TECU | Announces Class 1 BasicTractorECUServer (no options). |
 | NMEA2000 COG/SOG | Periodic | TECU | Optional course/speed over ground. |
-| GNSS Quality (DDI 514, via `0xCB00` Process Data) | 250 ms | TC | AOG's GPS fix quality (PGN `0xD6`, see §2.5), sent to each client whose DDOP declares DDI 514 as settable. Falls back to `1` when no fresh fix quality is available. |
+| GNSS Quality (DDI 514, via `0xCB00` Process Data) | 250 ms | TC | GPS fix quality from AgIO (PGN `0xD6`, see §2.5), sent to each client whose DDOP declares DDI 514 as settable. Falls back to `1` if `0xD6` has never arrived, and to `0` once it stops arriving (see §2.5). |
 | Guidance track data (DDI 507-513, via `0xCB00` Process Data) | 250 ms, while AOG has a valid track | TC | Track number, adjacent tracks, reference line, swath width and line deviation from AOG's PGN `0xF4`/`0xF2`, sent to each client whose DDOP declares them as settable. See §5.4.1. |
 
 The TC also receives all ISOBUS Process Data (PGN 0xCB00) and Section Control commands from connected implements.
@@ -470,15 +477,15 @@ public static class TaskControllerFrame
 nc -ul 9999 | xxd | head
 
 # Send a subnet-detect packet with socat:
-printf '\x80\x81\x7f\xc9\x05\xc9\xc9\xc0\xa8\x05\x4e' | socat - UDP-DATAGRAM:192.168.5.255:8888,broadcast
+printf '\x80\x81\x7f\xc9\x05\xc9\xc9\xc0\xa8\x05\x4c' | socat - UDP-DATAGRAM:192.168.5.255:8888,broadcast
 ```
 
-(The CRC byte `0x4e` is `0x7F + 0xC9 + 0x05 + 0xC9 + 0xC9 + 0xC0 + 0xA8 + 0x05` mod 256.)
+(The CRC byte `0x4c` is `0x7F + 0xC9 + 0x05 + 0xC9 + 0xC9 + 0xC0 + 0xA8 + 0x05` = `0x44C`, mod 256.)
 
 ---
 
 ## 7. Future direction
 
-- The CRC verification path is in `udp_connections.cpp` but commented out. Clients are encouraged to send a correct checksum even though it is not enforced today.
+- The CRC is checked: a packet with a wrong CRC is dropped with the rest of its datagram, except AgIO's fixed `0x47` on `0xC8`/`0xC9`/`0xCA` (see §2.1).
 - New DDIs are routinely added to PGN `0xF2`. The set in §2.5 is a snapshot — check `src/app.cpp` for the current dispatcher.
 - macOS builds are not in CI yet, but the source compiles cleanly on macOS (with `CAN_DRIVER=MacCANPCAN`) and the config paths follow Apple conventions.

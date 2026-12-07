@@ -2,6 +2,10 @@
 
 This is an experimental project to control sections of an ISOBUS implement using AgOpenGPS. It is based on the [AgIsoStack++](https://github.com/Open-Agriculture/AgIsoStack-plus-plus) library.
 
+AOG-TaskController joins the ISOBUS as its own device and takes over the Task Controller role. You turn off the terminal's built-in TC (section control) in the terminal's own settings. The terminal stays on the bus as the VT, so the implement's operator screens keep working as before.
+
+![ISOBUS + AgOpenGPS: replacing the TC](resources/isobus_agopen_tc_en.svg)
+
 ## Documentation
 
 - [docs/LINUX_DAEMON.md](docs/LINUX_DAEMON.md) — running AOG-TaskController as a headless Linux service (Raspberry Pi, x86 SBCs, generic Linux). Install, systemd, CAN setup, troubleshooting.
@@ -11,11 +15,12 @@ This is an experimental project to control sections of an ISOBUS implement using
 
 After installing the desired release of AOG-TaskController, you can run it directly through AgOpenGPS itself:
 
-1. Open AgIO.
-2. Go to the `Settings` tab.
-3. Click on the `ISOBUS` tab.
-4. Select the CAN adapter and channel you want to use.
-5. Click on the `connect` button.
+1. Turn off the Task Controller (section control) on your ISOBUS terminal, so the implement connects to AOG-TaskController instead. Where this setting is depends on the terminal.
+2. Open AgIO.
+3. Go to the `Settings` tab.
+4. Click on the `ISOBUS` tab.
+5. Select the CAN adapter and channel you want to use.
+6. Click on the `connect` button.
 
 ![how-to](resources/agopengps-howto.png)
 
@@ -59,6 +64,8 @@ AOG-TaskController reads its configuration from a `settings.json` file located i
 | `nmeaSendEnabled` | `bool` | `true` | Enables cyclic NMEA2000 COG/SOG transmission. Requires `tecuEnabled`. |
 | `aogHeartbeatEnabled` | `bool` | `true` | Sends the 100 ms zero-section heartbeat when no implement is connected. Disable for AgOpenGPS versions before v6.8.2 beta 5. |
 | `vtEnabled` | `bool` | `true` | Enables the ISOBUS Virtual Terminal UI. |
+| `sectionControlOnConnect` | `bool` | `true` | Switches section control on 2 s after an implement connects, as if AOG's SC button was pressed. |
+| `sectionControlOnFieldOpen` | `bool` | `true` | Switches section control on when AOG opens a field (a new field name, PGN 0xF3; with AOG versions that do not send the field name, section states, PGN 229, starting after a gap of more than 2 s), as if AOG's SC button was pressed. |
 | `tcVersion` | `integer` | `3` | Task Controller version code, from `0` through `4`; `3` is Second Edition Draft. |
 | `languageCode` | `string` | `"en"` | Two-character language code advertised on ISOBUS. |
 | `countryCode` | `string` | `"US"` | Two-character country code advertised on ISOBUS. |

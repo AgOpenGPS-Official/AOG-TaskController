@@ -22,6 +22,7 @@
 #include "isobus/isobus/isobus_virtual_terminal_client_update_helper.hpp"
 #include "isobus/isobus/nmea2000_message_interface.hpp"
 
+#include "distance_counter.hpp"
 #include "field_registry.hpp"
 #include "guidance_track_context.hpp"
 #include "logging_utils.hpp"
@@ -54,7 +55,20 @@ private:
 		std::string widthText;
 	};
 
+	struct WorkingWithoutDemand
+	{
+		std::uint32_t sinceMs = 0;
+		bool warned = false;
+	};
+
 	void send_task_controller_status_message();
+
+	/// @brief Logs AOG's section demand (PGN 229) when it changed, at most every SECTION_DEMAND_LOG_INTERVAL_MS
+	void log_section_demand();
+	/// @brief Logs when PGN 229 starts and stops, and warns when an implement in automatic is working
+	/// while AOG asks for no sections — e.g. AOG's own section Auto button is off after a field change
+	void check_section_demand();
+	static std::string describe_section_demand(const std::vector<bool> &demand, std::uint8_t numberOfSections);
 
 	bool setup_can_hardware();
 	bool setup_control_functions();
@@ -96,7 +110,6 @@ private:
 	std::unique_ptr<isobus::VirtualTerminalClientUpdateHelper> vtUpdateHelper;
 	std::vector<std::uint8_t> vtObjectPool;
 	bool vtClientStarted = false;
-	bool canHardwareStarted = false; ///< CANHardwareInterface::start() succeeded, so stop() has a thread to stop
 	bool vtConfigSynced = false;
 	bool vtWasConnected = false;
 	bool vtConnectionWarningLogged = false;
@@ -131,8 +144,29 @@ private:
 	std::uint16_t currentFieldIndex = 0;
 	bool hasActiveField = false;
 
-	std::uint32_t lastDistanceMm = 0;
+	DistanceCounter distanceCounter;
 	std::uint32_t lastAogPacketMs = 0;
+
+	/// @brief AOG opened a field: switch section control on, as if AOG's SC button was pressed (if enabled in settings)
+	/// @param how What showed the field opening, for the log
+	void on_aog_field_opened(const std::string &how);
+	/// The field name (PGN 0xF3) and PGN 229 resuming both report one field opening; act on it once
+	static constexpr std::uint32_t FIELD_OPEN_DEDUPLICATE_MS = 5000;
+	std::uint32_t lastFieldOpenAppliedMs = 0; ///< When on_aog_field_opened() last switched section control on, 0 = never
+	/// Set once AOG sent a field name (PGN 0xF3). From then on only a new field name counts as a field opening:
+	/// a gap in PGN 229 (AOG stalling, lost UDP packets) must not override the operator switching section control off.
+	bool aogSendsFieldName = false;
+
+	static constexpr std::uint32_t SECTION_DEMAND_LOG_INTERVAL_MS = 200;
+	static constexpr std::uint32_t SECTION_DEMAND_TIMEOUT_MS = 2000; ///< AOG sends PGN 229 every frame while a field is open
+	static constexpr std::uint32_t WORKING_WITHOUT_DEMAND_WARNING_MS = 10000;
+	std::vector<bool> sectionDemand; ///< Last section states from AOG (PGN 229)
+	std::vector<bool> loggedSectionDemand; ///< The section demand last written to the log
+	std::uint32_t sectionDemandChangesSinceLog = 0;
+	std::uint32_t lastSectionDemandMs = 0; ///< When PGN 229 was last received, 0 = never
+	std::uint32_t lastSectionDemandLogMs = 0;
+	bool sectionDemandArriving = false;
+	std::map<std::uint64_t, WorkingWithoutDemand> workingWithoutDemand; ///< Per client NAME
 	std::uint32_t vtDisconnectedSinceMs = 0;
 	std::uint32_t lastVtStatusUpdateMs = 0;
 	std::uint32_t lastVtSectionUpdateMs = 0;
