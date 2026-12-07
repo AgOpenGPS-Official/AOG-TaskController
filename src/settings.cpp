@@ -71,6 +71,8 @@ bool Settings::load()
 	aogHeartbeatEnabled = loadBoolean("aogHeartbeatEnabled", DEFAULT_AOG_HEARTBEAT_ENABLED);
 	vtEnabled = loadBoolean("vtEnabled", DEFAULT_VT_ENABLED);
 	groupOverlappingSections = loadBoolean("groupOverlappingSections", DEFAULT_GROUP_OVERLAPPING_SECTIONS);
+	sectionControlOnConnect = loadBoolean("sectionControlOnConnect", DEFAULT_SECTION_CONTROL_ON_CONNECT);
+	sectionControlOnFieldOpen = loadBoolean("sectionControlOnFieldOpen", DEFAULT_SECTION_CONTROL_ON_FIELD_OPEN);
 
 	if (data.contains("tcVersion"))
 	{
@@ -145,6 +147,8 @@ bool Settings::save() const
 	data["aogHeartbeatEnabled"] = aogHeartbeatEnabled;
 	data["vtEnabled"] = vtEnabled;
 	data["groupOverlappingSections"] = groupOverlappingSections;
+	data["sectionControlOnConnect"] = sectionControlOnConnect;
+	data["sectionControlOnFieldOpen"] = sectionControlOnFieldOpen;
 	data["tcVersion"] = tcVersion;
 	data["languageCode"] = languageCode;
 	data["countryCode"] = countryCode;
@@ -272,6 +276,28 @@ bool Settings::is_group_overlapping_sections() const
 bool Settings::set_group_overlapping_sections(bool enabled, bool save)
 {
 	return set_boolean(groupOverlappingSections, enabled, save);
+}
+
+bool Settings::is_section_control_on_connect() const
+{
+	std::scoped_lock lock(settingsMutex);
+	return sectionControlOnConnect;
+}
+
+bool Settings::set_section_control_on_connect(bool enabled, bool save)
+{
+	return set_boolean(sectionControlOnConnect, enabled, save);
+}
+
+bool Settings::is_section_control_on_field_open() const
+{
+	std::scoped_lock lock(settingsMutex);
+	return sectionControlOnFieldOpen;
+}
+
+bool Settings::set_section_control_on_field_open(bool enabled, bool save)
+{
+	return set_boolean(sectionControlOnFieldOpen, enabled, save);
 }
 
 bool Settings::is_aog_heartbeat_enabled() const
