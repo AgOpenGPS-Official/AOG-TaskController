@@ -1,7 +1,7 @@
 /**
  * @brief ISO 11783-7 Tractor Facilities (PGN 65033) implementation.
  *
- * @see ISO 11783-7:2009, B.24.3 (PGN 65033) and B.24.2 (PGN 65032).
+ * @see ISO 11783-7:2009, B.24.3 (PGN 65033) and B.24.4 (PGN 65032).
  */
 
 #include "tractor_facilities.hpp"
@@ -256,13 +256,21 @@ TractorFacilities::TractorFacilities(
 
 TractorFacilities::~TractorFacilities()
 {
+	shutdown();
+}
+
+void TractorFacilities::shutdown()
+{
+	active = false;
 	if (!initialized)
 	{
 		return;
 	}
+	initialized = false;
 	// The request protocol calls on_pgn_request() under its own lock, so after this returns it no longer
 	// runs. The stack may still call on_required_facilities() once after removal (it iterates a copy of
-	// the global callbacks), which is harmless: that callback only logs and never touches this object.
+	// the global callbacks): that call sees active == false and returns, as long as the object is still
+	// alive. The owner keeps a shut-down instance until the next one is retired (Application::teardown_tecu).
 	if (auto pgnRequestProtocol = tecuCF ? tecuCF->get_pgn_request_protocol().lock() : nullptr)
 	{
 		pgnRequestProtocol->remove_pgn_request_callback(PGN_TRACTOR_FACILITIES, &TractorFacilities::on_pgn_request, this);
@@ -327,10 +335,17 @@ std::array<std::uint8_t, 8> TractorFacilities::build_payload() const
 	// exists on the bus.
 	f.timeDate = timeDateActive;
 
+	// Machine selected speed (PGN 61474 / 0xF022, ISO 11783-7 B.28.1) is
+	// broadcast only when the SpeedMessagesInterface was constructed with
+	// machine-selected-speed sending enabled; the interface then holds a
+	// sender control function for that message.
+	f.selectedSpeed = (speedMessagesInterface != nullptr) &&
+	  (speedMessagesInterface->machineSelectedSpeedTransmitData.get_sender_control_function() != nullptr);
+
 	// Everything else stays 0: we have no engine data, hitch feedback,
 	// PTO, auxiliary valves, lighting, language storage (PGN 65039),
-	// selected speed (PGN 65265), or NMEA 2000
-	// position forwarding over Fast Packet.
+	// selected speed control (we do not accept PGN 64835 commands), or
+	// NMEA 2000 position forwarding over Fast Packet.
 
 	return encode_facilities(f);
 }
@@ -362,16 +377,16 @@ bool TractorFacilities::initialize()
 	          << static_cast<int>(tecuCF->get_address()) << ")." << std::endl;
 
 	// Register a global receive handler for PGN 65032 (Required Tractor
-	// Facilities) – diagnostic logging only.
+	// Facilities). Each one is answered with PGN 65033.
 	isobus::CANNetworkManager::CANNetwork.add_global_parameter_group_number_callback(
 	  PGN_REQUIRED_TRACTOR_FACILITIES, &TractorFacilities::on_required_facilities, this);
-	std::cout << "[" << get_timestamp() << "] [TractorFacilities] Registered PGN 65032 diagnostic listener." << std::endl;
+	std::cout << "[" << get_timestamp() << "] [TractorFacilities] Registered PGN 65032 listener." << std::endl;
 
 	initialized = true;
 	return true;
 }
 
-bool TractorFacilities::send_facilities_response(bool isPowerUp)
+bool TractorFacilities::send_facilities_response(ResponseReason reason)
 {
 	if (!tecuCF || !tecuCF->get_address_valid())
 	{
@@ -380,7 +395,8 @@ bool TractorFacilities::send_facilities_response(bool isPowerUp)
 
 	auto payload = build_payload();
 	bool sent = isobus::CANNetworkManager::CANNetwork.send_can_message(
-	  PGN_TRACTOR_FACILITIES, payload.data(), payload.size(), tecuCF);
+	  PGN_TRACTOR_FACILITIES, payload.data(), payload.size(), tecuCF, nullptr,
+	  isobus::CANIdentifier::CANPriority::Priority3); // ISO 11783-7 B.24.3 default priority
 
 	if (sent)
 	{
@@ -392,8 +408,17 @@ bool TractorFacilities::send_facilities_response(bool isPowerUp)
 				hex << ' ';
 			hex << "0x" << static_cast<int>(payload[i]);
 		}
-		std::cout << "[" << get_timestamp() << "] [TractorFacilities] Sent PGN 65033 ("
-		          << (isPowerUp ? "power-up" : "requested") << "): [" << hex.str() << "]" << std::endl;
+		const char *reasonText = "power-up";
+		if (reason == ResponseReason::Requested)
+		{
+			reasonText = "requested";
+		}
+		else if (reason == ResponseReason::RequiredFacilities)
+		{
+			reasonText = "required facilities";
+		}
+		std::cout << "[" << get_timestamp() << "] [TractorFacilities] Sent PGN 65033 (" << reasonText << "): ["
+		          << hex.str() << "]" << std::endl;
 	}
 	else
 	{
@@ -409,6 +434,7 @@ bool TractorFacilities::send_facilities_response(bool isPowerUp)
 bool TractorFacilities::on_pgn_request(
   std::uint32_t parameterGroupNumber,
   std::shared_ptr<isobus::ControlFunction> requestingControlFunction,
+  std::shared_ptr<isobus::ControlFunction> /*targetControlFunction*/,
   bool &acknowledge,
   isobus::AcknowledgementType & /*acknowledgeType*/,
   void *parentPointer)
@@ -443,7 +469,7 @@ bool TractorFacilities::on_pgn_request(
 		          << static_cast<int>(sa) << ", advertising facilities: [" << hex.str() << "]" << std::endl;
 	}
 
-	return self->send_facilities_response(false);
+	return self->send_facilities_response(ResponseReason::Requested);
 }
 
 void TractorFacilities::on_required_facilities(
@@ -451,6 +477,11 @@ void TractorFacilities::on_required_facilities(
   void *parentPointer)
 {
 	if (!parentPointer)
+	{
+		return;
+	}
+	auto *self = static_cast<TractorFacilities *>(parentPointer);
+	if (!self->active)
 	{
 		return;
 	}
@@ -464,8 +495,8 @@ void TractorFacilities::on_required_facilities(
 	auto sourceCF = message.get_source_control_function();
 	std::uint8_t sa = sourceCF ? sourceCF->get_address() : 0xFF;
 
-	// Decode and log — diagnostic only, do not change our
-	// response based on what the implement asks for.
+	// Log what the implement asks for. The response below always reports the
+	// installed facilities, never the requested ones (ISO 11783-9, 4.4.2.1).
 	std::array<std::uint8_t, 8> raw{};
 	for (std::size_t i = 0; i < 8 && i < data.size(); ++i)
 	{
@@ -484,4 +515,18 @@ void TractorFacilities::on_required_facilities(
 	}
 	isobus::CANStackLogger::debug("[TractorFacilities] PGN 65032 from SA " + std::to_string(static_cast<int>(sa)) +
 	                              ": required facilities [" + hex.str() + "]");
+
+	// ISO 11783-9, 4.4.2.1: the TECU answers with one tractor facility
+	// response, also when several implements send PGN 65032.
+	const std::uint32_t now = isobus::SystemTiming::get_timestamp_ms();
+	if (self->requiredFacilitiesAnswered &&
+	    !isobus::SystemTiming::time_expired_ms(self->lastRequiredFacilitiesResponseMs, REQUIRED_FACILITIES_RESPONSE_WINDOW_MS))
+	{
+		return;
+	}
+	if (self->send_facilities_response(ResponseReason::RequiredFacilities))
+	{
+		self->lastRequiredFacilitiesResponseMs = now;
+		self->requiredFacilitiesAnswered = true;
+	}
 }
