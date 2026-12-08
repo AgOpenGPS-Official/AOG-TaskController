@@ -88,8 +88,8 @@ rules rebuild the real capture byte for byte.
 | File | Sections | Geometry | Section control | Connector | Source | Note |
 |---|---|---|---|---|---|---|
 | `AGISOSTACK_EXAMPLE_SEEDER_6sec.ddop` | 6 | static | DDI290 | 9 | synthetic (AgIsoStack example) | Not a real machine. Full static geometry. |
-| `KUHN_ESPRO_2sec_DDI141_en.ddop` | 2 | process-data | DDI141 | 2 | #10 | Same machine as the hu file, English strings. |
-| `KUHN_ESPRO_2sec_DDI141_hu.ddop` | 2 | process-data | DDI141 | 2 | #10 | Non-ASCII strings (hu). Geometry only as process data. |
+| `KUHN_ESPRO_2sec_DDI141_en.ddop` | 2 | process-data | none | 2 | #10 | Same machine as the hu file, English strings. Per-section DDI 141 is not settable, so the TC cannot control it. |
+| `KUHN_ESPRO_2sec_DDI141_hu.ddop` | 2 | process-data | none | 2 | #10 | Non-ASCII strings (hu). Geometry only as process data. Per-section DDI 141 is not settable, so the TC cannot control it. |
 | `KUHN_ESPRO_2sec_DDI290_hu.ddop` | 2 | process-data | DDI290 | 2 | ddops.zip 2026-09-04 (#10 machine) | Newer capture of the same machine, condensed setpoint DDI 290 instead of 141. |
 | `SKY_EASYDRILL_E2_1sec.ddop` | 1 | process-data | DDI290 | - | ddops.zip (no issue) | Single section, geometry only as process data. |
 
@@ -103,10 +103,10 @@ rules rebuild the real capture byte for byte.
 
 | File | Sections | Geometry | Section control | Connector | Source | Note |
 |---|---|---|---|---|---|---|
-| `JD_6000M_TRACTOR.ddop` | 0 | none | DDI141 | 1 3 4 5 6 7 8 | DDOP editor collection (woifi_tractor_en.ddop) | No sections. |
+| `JD_6000M_TRACTOR.ddop` | 0 | none | none | 1 3 4 5 6 7 8 | DDOP editor collection (woifi_tractor_en.ddop) | No sections. |
 | `JD_6R150_TRACTOR.ddop` | 0 | none | none | 1 3 | #31, #93 | No sections. Must never register as an implement. |
 | `JD_6R150_TRACTOR_minimal.ddop` | 0 | none | none | - | #93 | Reduced pool (no connectors, no booms). |
-| `JD_6R175_6000RW_TRACTOR.ddop` | 0 | none | DDI141 | 1 3 4 5 6 7 8 | #34 | No sections, 8 connectors of mixed types. |
+| `JD_6R175_6000RW_TRACTOR.ddop` | 0 | none | none | 1 3 4 5 6 7 8 | #34 | No sections, 8 connectors of mixed types. |
 
 ### unsorted
 
