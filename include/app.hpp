@@ -12,6 +12,8 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -82,6 +84,9 @@ private:
 
 	void setup_vt_client();
 	void update_vt_client();
+	void process_vt_events();
+	void handle_vt_soft_key(std::uint16_t objectID);
+	void handle_vt_numeric_value(std::uint16_t objectID, std::uint32_t value);
 	void try_start_vt_client();
 	void handle_vt_disconnected();
 	void log_vt_capabilities_once();
@@ -116,6 +121,11 @@ private:
 	bool vtWasConnected = false;
 	bool vtConnectionWarningLogged = false;
 	bool vtCapabilitiesLogged = false;
+	/// The VT listeners run on the stack update thread, so they only store the event and main handles it.
+	/// Only the latest of each is kept, so a burst of events can't push out a config edit.
+	std::mutex vtEventsMutex;
+	std::optional<std::uint16_t> pendingVtSoftKey;
+	std::map<std::uint16_t, std::uint32_t> pendingVtValues; ///< Latest value per config object
 	std::uint8_t nmea2000SequenceIdentifier = 0;
 	std::uint32_t lastJ1939SpeedTransmit = 0;
 	std::uint32_t lastTCStatusTransmit = 0;
