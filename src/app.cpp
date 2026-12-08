@@ -263,14 +263,10 @@ bool Application::setup_can_hardware()
 		log("TC Discovery") << "Could not request address claims, TCs already on the bus may be missed" << std::endl;
 	}
 
-	// Start CAN network and allow a brief update window to observe bus CFs
-	const std::uint32_t busDiscoveryWindowMs = discoverTcNumbers ? 1500 : 100;
-	auto busDiscoveryWindowStart = isobus::SystemTiming::get_timestamp_ms();
-	while (isobus::SystemTiming::get_time_elapsed_ms(busDiscoveryWindowStart) < busDiscoveryWindowMs)
-	{
-		isobus::CANNetworkManager::CANNetwork.update();
-		std::this_thread::sleep_for(std::chrono::milliseconds(10));
-	}
+	// start() runs CANNetwork.update() on the stack's own thread; calling it from here as well would run it on two
+	// threads at once. Waiting is enough for that thread to see the control functions already on the bus, and,
+	// with automatic TC numbers, the address claims answering the request above.
+	std::this_thread::sleep_for(std::chrono::milliseconds(discoverTcNumbers ? 1500 : 100));
 
 	if (discoverTcNumbers)
 	{
@@ -332,7 +328,6 @@ bool Application::setup_control_functions()
 
 	while (isobus::SystemTiming::get_time_elapsed_ms(tcClaimWaitStart) < MAX_ADDRESS_CLAIM_WAIT_MS)
 	{
-		isobus::CANNetworkManager::CANNetwork.update();
 		if (tcCF->get_address_valid())
 		{
 			tcAddressClaimed = true;
@@ -357,13 +352,7 @@ bool Application::setup_control_functions()
 	{
 		auto remainingDelay = MINIMUM_ADDRESS_CLAIM_DELAY_MS - tcClaimElapsedMs;
 		log("Init") << "Waiting " << remainingDelay << "ms after address claim (J1939-81 250ms rule)..." << std::endl;
-		// Process CAN messages during the delay to prevent timeouts
-		auto delayStart = isobus::SystemTiming::get_timestamp_ms();
-		while (isobus::SystemTiming::get_time_elapsed_ms(delayStart) < remainingDelay)
-		{
-			isobus::CANNetworkManager::CANNetwork.update();
-			std::this_thread::sleep_for(std::chrono::milliseconds(10));
-		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(remainingDelay));
 	}
 
 	// Create TECU control function
@@ -377,13 +366,11 @@ bool Application::setup_control_functions()
 		// Wait for TECU address claim with minimum 250ms delay per J1939-81 section 4.4.4.1
 		log("Init") << "Tractor ECU control function created, waiting for address claim..." << std::endl;
 
-		// Update the network manager to process TECU CF claiming
 		int tecuClaimAttempts = 0;
 		const int MAX_TECU_CLAIM_ATTEMPTS = 50; // 5 seconds max
 		while (!tecuCF->get_address_valid() && tecuClaimAttempts < MAX_TECU_CLAIM_ATTEMPTS)
 		{
 			std::this_thread::sleep_for(std::chrono::milliseconds(100));
-			isobus::CANNetworkManager::CANNetwork.update();
 			tecuClaimAttempts++;
 		}
 
@@ -400,13 +387,7 @@ bool Application::setup_control_functions()
 			{
 				auto remainingDelay = MINIMUM_ADDRESS_CLAIM_DELAY_MS - tecuClaimElapsedMs;
 				log("Init") << "Waiting " << remainingDelay << "ms after TECU address claim (J1939-81 250ms rule)..." << std::endl;
-				// Process CAN messages during the delay to prevent timeouts
-				auto delayStart = isobus::SystemTiming::get_timestamp_ms();
-				while (isobus::SystemTiming::get_time_elapsed_ms(delayStart) < remainingDelay)
-				{
-					isobus::CANNetworkManager::CANNetwork.update();
-					std::this_thread::sleep_for(std::chrono::milliseconds(10));
-				}
+				std::this_thread::sleep_for(std::chrono::milliseconds(remainingDelay));
 			}
 		}
 		else
@@ -460,6 +441,7 @@ void Application::setup_task_controller_server()
 	languageInterface.set_language_code(settings->get_language_code());
 	languageInterface.set_country_code(settings->get_country_code());
 	tcServer->initialize();
+	tcServer->set_section_control_on_connect(settings->is_section_control_on_connect());
 	tcServer->set_task_totals_active(true); // TODO: make this dynamic based on status in AOG
 	tcFunctionalities = std::make_unique<isobus::ControlFunctionFunctionalities>(tcCF);
 	tcFunctionalities->set_functionality_is_supported(
@@ -525,6 +507,27 @@ void Application::setup_tecu_interfaces()
 	}
 }
 
+void Application::on_aog_field_opened(const std::string &how)
+{
+	if (!settings->is_section_control_on_field_open())
+	{
+		return;
+	}
+	if ((0 != lastFieldOpenAppliedMs) && !isobus::SystemTiming::time_expired_ms(lastFieldOpenAppliedMs, FIELD_OPEN_DEDUPLICATE_MS))
+	{
+		return;
+	}
+	lastFieldOpenAppliedMs = isobus::SystemTiming::get_timestamp_ms();
+	if (0 == lastFieldOpenAppliedMs)
+	{
+		lastFieldOpenAppliedMs = 1; // 0 means "never"
+	}
+
+	// Saves pressing AOG's SC button after every field change; same effect as PGN 241 "enabled"
+	log("TC") << "AOG " << how << ": switching section control on, as if AOG's SC button was pressed" << std::endl;
+	tcServer->update_section_control_enabled(true);
+}
+
 void Application::setup_udp_connections()
 {
 	static std::uint8_t xteSid = 0;
@@ -580,6 +583,8 @@ void Application::setup_udp_connections()
 					sectionStates.push_back(data[j] & (1 << i));
 				}
 			}
+			// Older AOG versions do not send the field name, but PGN 229 only flows while a field is open
+			const bool resumed = (0 == lastSectionDemandMs) || isobus::SystemTiming::time_expired_ms(lastSectionDemandMs, SECTION_DEMAND_TIMEOUT_MS);
 			lastSectionDemandMs = lastAogPacketMs;
 			if (sectionStates != sectionDemand)
 			{
@@ -587,6 +592,10 @@ void Application::setup_udp_connections()
 				sectionDemandChangesSinceLog++;
 			}
 			tcServer->update_section_states(sectionStates);
+			if (resumed && !aogSendsFieldName)
+			{
+				on_aog_field_opened("started sending section states (PGN 229)");
+			}
 		}
 		else if (pgn == 0xF1 && !data.empty()) // 241 - Section Control
 		{
@@ -594,6 +603,26 @@ void Application::setup_udp_connections()
 			std::uint8_t sectionControlState = data[0];
 			log() << "Received request from AOG to change section control state to " << (sectionControlState == 1 ? "enabled" : "disabled") << std::endl;
 			tcServer->update_section_control_enabled(sectionControlState == 1);
+		}
+		else if (pgn == 0xF3) // 243 - Field name, empty when the field is closed
+		{
+			lastAogPacketMs = isobus::SystemTiming::get_timestamp_ms();
+			const std::string fieldName(data.begin(), data.end());
+			aogSendsFieldName = true;
+			if (fieldName.empty())
+			{
+				if (!openFieldName.empty())
+				{
+					log("Field") << "AOG closed field '" << openFieldName << "'" << std::endl;
+					openFieldName.clear();
+				}
+			}
+			else if (fieldName != openFieldName)
+			{
+				openFieldName = fieldName;
+				log("Field") << "AOG opened field '" << fieldName << "'" << std::endl;
+				on_aog_field_opened("opened field '" + fieldName + "'");
+			}
 		}
 		else if (pgn == 0xF2 && data.size() >= 6) // Process Data
 		{
@@ -659,12 +688,12 @@ void Application::setup_udp_connections()
 			}
 			else if (static_cast<std::uint16_t>(identifier) == 597 /*isobus::DataDescriptionIndex::TotalDistance*/)
 			{
-				lastDistanceMm = (value < 0) ? 0 : static_cast<std::uint32_t>(value);
+				const std::uint32_t distanceMm = distanceCounter.update(value);
 				if (speedMessagesInterface)
 				{
-					speedMessagesInterface->groundBasedSpeedTransmitData.set_machine_distance(lastDistanceMm);
-					speedMessagesInterface->wheelBasedSpeedTransmitData.set_machine_distance(lastDistanceMm);
-					speedMessagesInterface->machineSelectedSpeedTransmitData.set_machine_distance(lastDistanceMm);
+					speedMessagesInterface->groundBasedSpeedTransmitData.set_machine_distance(distanceMm);
+					speedMessagesInterface->wheelBasedSpeedTransmitData.set_machine_distance(distanceMm);
+					speedMessagesInterface->machineSelectedSpeedTransmitData.set_machine_distance(distanceMm);
 				}
 			}
 		}
@@ -708,7 +737,6 @@ bool Application::update()
 	// whole chain below (TC server, TECU, speed messages, NMEA2000) shares this one call.
 	warn_if_late("Application::update()", lastUpdateCallMs, 200);
 
-	udpConnections->handle_address_detection();
 	udpConnections->handle_incoming_packets();
 
 	tcServer->request_measurement_commands();
@@ -772,6 +800,12 @@ bool Application::update()
 		{
 			if (implementSnapshots.find(name) == implementSnapshots.end())
 			{
+				if (implement.sections > 64)
+				{
+					// Leads with the limit: the 60-byte banner cap cuts the end, and the name can be long.
+					send_hardware_message("Only 64 of " + std::to_string(implement.sections) + " sections switch: " + implement.displayName, 20, HW_MSG_ALERT);
+					continue;
+				}
 				std::ostringstream message;
 				message << "Implement: " << implement.displayName << " (" << static_cast<int>(implement.sections) << " sections";
 				if (!implement.widthText.empty())
@@ -1211,44 +1245,17 @@ void Application::setup_vt_client()
 	// reuse an unscaled pool stored by an older build with the same IOP bytes.
 	auto poolVersionData = vtObjectPool;
 	const std::string scalingCacheSalt =
-	  "scaled:" + std::to_string(ISO_MASK_SIZE) + ":" + std::to_string(ISO_DESIGNATOR_HEIGHT) + ":v1";
+	  "scaled:" + std::to_string(ISO_MASK_SIZE) + ":" + std::to_string(ISO_DESIGNATOR_HEIGHT) + ":v2";
 	poolVersionData.insert(poolVersionData.end(), scalingCacheSalt.begin(), scalingCacheSalt.end());
 	const std::string poolHash = isobus::IOPFileInterface::hash_object_pool_to_version(poolVersionData);
 	vtClient->set_object_pool(0, vtObjectPool.data(), static_cast<std::uint32_t>(vtObjectPool.size()), poolHash);
 	vtClient->set_object_pool_scaling(0, ISO_MASK_SIZE, ISO_DESIGNATOR_HEIGHT);
 
 	vtClient->get_vt_soft_key_event_dispatcher().add_listener([this](const isobus::VirtualTerminalClient::VTKeyEvent &event) {
-		if (event.keyEvent != isobus::VirtualTerminalClient::KeyActivationCode::ButtonPressedOrLatched)
+		if (event.keyEvent == isobus::VirtualTerminalClient::KeyActivationCode::ButtonPressedOrLatched)
 		{
-			return;
-		}
-
-		std::uint16_t targetMask = 0xFFFF;
-		switch (event.objectID)
-		{
-			case NavStatus:
-				targetMask = DataMask_1000;
-				break;
-			case NavNetwork:
-				targetMask = DataMask_Network;
-				break;
-			case NavImplement:
-				targetMask = DataMask_Implement;
-				break;
-			case NavDiagnostics:
-				targetMask = DataMask_Diagnostics;
-				break;
-			case NavConfig:
-				targetMask = DataMask_Config;
-				break;
-			default:
-				break;
-		}
-
-		if (targetMask != 0xFFFF)
-		{
-			vtClient->send_change_active_mask(WorkingSet_0, targetMask);
-			log("VT") << "Navigating to mask " << targetMask << std::endl;
+			const std::lock_guard<std::mutex> lock(vtEventsMutex);
+			pendingVtSoftKey = event.objectID;
 		}
 	});
 	vtClient->get_vt_button_event_dispatcher().add_listener([](const isobus::VirtualTerminalClient::VTKeyEvent &event) {
@@ -1261,53 +1268,10 @@ void Application::setup_vt_client()
 	vtUpdateHelper->add_tracked_numeric_value(ConfigTecuEnabled, settings->is_tecu_enabled());
 
 	vtClient->get_vt_change_numeric_value_event_dispatcher().add_listener([this](const isobus::VirtualTerminalClient::VTChangeNumericValueEvent &event) {
-		const std::uint16_t objectID = event.objectID;
-		const std::uint32_t value = event.value;
-		const bool enabled = (value != 0);
-		bool handled = true;
-		bool saved = true;
-		switch (objectID)
+		if (event.objectID == ConfigNmeaSend || event.objectID == ConfigTecuEnabled)
 		{
-			case ConfigNmeaSend:
-				if (nmea2000MessageInterface)
-				{
-					saved = settings->set_nmea_send_enabled(enabled);
-					if (saved)
-					{
-						nmea2000MessageInterface->set_enable_sending_cog_sog_cyclically(enabled);
-					}
-				}
-				else
-				{
-					saved = false;
-				}
-				break;
-			case ConfigTecuEnabled:
-				saved = settings->set_tecu_enabled(enabled);
-				break;
-			default:
-				handled = false;
-				break;
-		}
-		if (handled)
-		{
-			log("VT") << (saved ? "Saved" : "Failed to save") << " configuration object " << objectID << " = " << enabled << std::endl;
-		}
-		if (handled && !saved)
-		{
-			bool storedValue = false;
-			switch (objectID)
-			{
-				case ConfigNmeaSend:
-					storedValue = settings->is_nmea_send_enabled();
-					break;
-				case ConfigTecuEnabled:
-					storedValue = settings->is_tecu_enabled();
-					break;
-				default:
-					break;
-			}
-			vtClient->send_change_numeric_value(objectID, storedValue ? 1U : 0U);
+			const std::lock_guard<std::mutex> lock(vtEventsMutex);
+			pendingVtValues[event.objectID] = event.value;
 		}
 	});
 	vtUpdateHelper->initialize();
@@ -1452,6 +1416,7 @@ void Application::update_vt_client()
 	}
 
 	vtClient->update();
+	process_vt_events();
 
 	if (!vtClient->get_is_connected())
 	{
@@ -1491,6 +1456,107 @@ void Application::update_vt_client()
 	update_vt_status_strings(aogConnected);
 }
 
+void Application::process_vt_events()
+{
+	std::optional<std::uint16_t> softKey;
+	std::map<std::uint16_t, std::uint32_t> values;
+	{
+		const std::lock_guard<std::mutex> lock(vtEventsMutex);
+		softKey.swap(pendingVtSoftKey);
+		values.swap(pendingVtValues);
+	}
+	for (const auto &[objectID, value] : values)
+	{
+		handle_vt_numeric_value(objectID, value);
+	}
+	// Queued VT commands survive a reconnect, so a press from before a VT timeout would change the mask in the next session
+	if (softKey && vtClient->get_is_connected())
+	{
+		handle_vt_soft_key(*softKey);
+	}
+}
+
+void Application::handle_vt_soft_key(std::uint16_t objectID)
+{
+	std::uint16_t targetMask = 0xFFFF;
+	switch (objectID)
+	{
+		case NavStatus:
+			targetMask = DataMask_1000;
+			break;
+		case NavNetwork:
+			targetMask = DataMask_Network;
+			break;
+		case NavImplement:
+			targetMask = DataMask_Implement;
+			break;
+		case NavDiagnostics:
+			targetMask = DataMask_Diagnostics;
+			break;
+		case NavConfig:
+			targetMask = DataMask_Config;
+			break;
+		default:
+			break;
+	}
+
+	if (targetMask != 0xFFFF)
+	{
+		vtClient->send_change_active_mask(WorkingSet_0, targetMask);
+		log("VT") << "Navigating to mask " << targetMask << std::endl;
+	}
+}
+
+void Application::handle_vt_numeric_value(std::uint16_t objectID, std::uint32_t value)
+{
+	const bool enabled = (value != 0);
+	bool handled = true;
+	bool saved = true;
+	switch (objectID)
+	{
+		case ConfigNmeaSend:
+			if (nmea2000MessageInterface)
+			{
+				saved = settings->set_nmea_send_enabled(enabled);
+				if (saved)
+				{
+					nmea2000MessageInterface->set_enable_sending_cog_sog_cyclically(enabled);
+				}
+			}
+			else
+			{
+				saved = false;
+			}
+			break;
+		case ConfigTecuEnabled:
+			saved = settings->set_tecu_enabled(enabled);
+			break;
+		default:
+			handled = false;
+			break;
+	}
+	if (handled)
+	{
+		log("VT") << (saved ? "Saved" : "Failed to save") << " configuration object " << objectID << " = " << enabled << std::endl;
+	}
+	if (handled && !saved)
+	{
+		bool storedValue = false;
+		switch (objectID)
+		{
+			case ConfigNmeaSend:
+				storedValue = settings->is_nmea_send_enabled();
+				break;
+			case ConfigTecuEnabled:
+				storedValue = settings->is_tecu_enabled();
+				break;
+			default:
+				break;
+		}
+		vtClient->send_change_numeric_value(objectID, storedValue ? 1U : 0U);
+	}
+}
+
 void Application::update_vt_status_strings(bool aogConnected)
 {
 	lastVtStatusUpdateMs = isobus::SystemTiming::get_timestamp_ms();
@@ -1499,7 +1565,7 @@ void Application::update_vt_status_strings(bool aogConnected)
 	// (AOG_TC.iop); the VT rejects longer strings with "Invalid string length". Keep every
 	// literal below within its object's declared length.
 	send_vt_string_if_changed(VTWorkingSetStatusLabel, "AOG IP"); // pool length 6
-	send_vt_string_if_changed(VTAogIPStr, udpConnections->get_bound_ip_address());
+	send_vt_string_if_changed(VTAogIPStr, udpConnections->get_local_ip_address());
 	const std::string packetAge = (lastAogPacketMs == 0) ? "never" : (std::to_string(isobus::SystemTiming::get_time_elapsed_ms(lastAogPacketMs) / 1000) + " s");
 	const bool taskRunning = tcServer->get_task_totals_active();
 	auto clients = tcServer->get_clients(); // snapshot copy — see get_clients()'s declaration
@@ -1554,13 +1620,13 @@ void Application::update_vt_status_strings(bool aogConnected)
 	send_vt_string_if_changed(VTSectionsFromAOGS, mainImplementStatus.str());
 
 	std::ostringstream distanceText;
-	if (lastDistanceMm < 1000000U)
+	if (distanceCounter.totalMm < 1000000U)
 	{
-		distanceText << std::fixed << std::setprecision(1) << (static_cast<double>(lastDistanceMm) / 1000.0) << " m";
+		distanceText << std::fixed << std::setprecision(1) << (static_cast<double>(distanceCounter.totalMm) / 1000.0) << " m";
 	}
 	else
 	{
-		distanceText << std::fixed << std::setprecision(2) << (static_cast<double>(lastDistanceMm) / 1000000.0) << " km";
+		distanceText << std::fixed << std::setprecision(2) << (static_cast<double>(distanceCounter.totalMm) / 1000000.0) << " km";
 	}
 
 	std::ostringstream mainSystemStatus;
