@@ -204,13 +204,9 @@ bool Application::setup_can_hardware()
 
 	isobus::CANNetworkManager::CANNetwork.get_configuration().set_number_of_packets_per_cts_message(255);
 
-	// Start CAN network and allow a brief update window to observe bus CFs
-	auto busDiscoveryWindowStart = isobus::SystemTiming::get_timestamp_ms();
-	while (isobus::SystemTiming::get_time_elapsed_ms(busDiscoveryWindowStart) < 100)
-	{
-		isobus::CANNetworkManager::CANNetwork.update();
-		std::this_thread::sleep_for(std::chrono::milliseconds(10));
-	}
+	// start() runs CANNetwork.update() on the stack's own thread; calling it from here as well would run it on two
+	// threads at once. Waiting is enough for that thread to see the control functions already on the bus.
+	std::this_thread::sleep_for(std::chrono::milliseconds(100));
 
 	return true;
 }
@@ -253,7 +249,6 @@ bool Application::setup_control_functions()
 
 	while (isobus::SystemTiming::get_time_elapsed_ms(tcClaimWaitStart) < MAX_ADDRESS_CLAIM_WAIT_MS)
 	{
-		isobus::CANNetworkManager::CANNetwork.update();
 		if (tcCF->get_address_valid())
 		{
 			tcAddressClaimed = true;
@@ -278,13 +273,7 @@ bool Application::setup_control_functions()
 	{
 		auto remainingDelay = MINIMUM_ADDRESS_CLAIM_DELAY_MS - tcClaimElapsedMs;
 		log("Init") << "Waiting " << remainingDelay << "ms after address claim (J1939-81 250ms rule)..." << std::endl;
-		// Process CAN messages during the delay to prevent timeouts
-		auto delayStart = isobus::SystemTiming::get_timestamp_ms();
-		while (isobus::SystemTiming::get_time_elapsed_ms(delayStart) < remainingDelay)
-		{
-			isobus::CANNetworkManager::CANNetwork.update();
-			std::this_thread::sleep_for(std::chrono::milliseconds(10));
-		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(remainingDelay));
 	}
 
 	// Create TECU control function
@@ -298,13 +287,11 @@ bool Application::setup_control_functions()
 		// Wait for TECU address claim with minimum 250ms delay per J1939-81 section 4.4.4.1
 		log("Init") << "Tractor ECU control function created, waiting for address claim..." << std::endl;
 
-		// Update the network manager to process TECU CF claiming
 		int tecuClaimAttempts = 0;
 		const int MAX_TECU_CLAIM_ATTEMPTS = 50; // 5 seconds max
 		while (!tecuCF->get_address_valid() && tecuClaimAttempts < MAX_TECU_CLAIM_ATTEMPTS)
 		{
 			std::this_thread::sleep_for(std::chrono::milliseconds(100));
-			isobus::CANNetworkManager::CANNetwork.update();
 			tecuClaimAttempts++;
 		}
 
@@ -321,13 +308,7 @@ bool Application::setup_control_functions()
 			{
 				auto remainingDelay = MINIMUM_ADDRESS_CLAIM_DELAY_MS - tecuClaimElapsedMs;
 				log("Init") << "Waiting " << remainingDelay << "ms after TECU address claim (J1939-81 250ms rule)..." << std::endl;
-				// Process CAN messages during the delay to prevent timeouts
-				auto delayStart = isobus::SystemTiming::get_timestamp_ms();
-				while (isobus::SystemTiming::get_time_elapsed_ms(delayStart) < remainingDelay)
-				{
-					isobus::CANNetworkManager::CANNetwork.update();
-					std::this_thread::sleep_for(std::chrono::milliseconds(10));
-				}
+				std::this_thread::sleep_for(std::chrono::milliseconds(remainingDelay));
 			}
 		}
 		else
