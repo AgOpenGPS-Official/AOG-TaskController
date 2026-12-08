@@ -21,6 +21,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <numeric>
 #include <sstream>
 
 /// Delay between pool activation and applying the initial section control state, so the implement
@@ -540,7 +541,7 @@ bool MyTCServer::activate_object_pool(std::shared_ptr<isobus::ControlFunction> p
 	while (!uploadedPools[partnerCF].empty())
 	{
 		auto binaryPool = uploadedPools[partnerCF].front();
-		uploadedPools[partnerCF].pop();
+		uploadedPools[partnerCF].pop_front();
 		receivedPool.insert(receivedPool.end(), binaryPool.begin(), binaryPool.end());
 		receivedChunkSizes.push_back(binaryPool.size());
 		deserialized = state.get_pool().deserialize_binary_object_pool(binaryPool.data(), static_cast<std::uint32_t>(binaryPool.size()), partnerCF->get_NAME());
@@ -781,9 +782,9 @@ bool MyTCServer::get_is_stored_device_descriptor_object_pool_by_localization_lab
 	return false;
 }
 
-bool MyTCServer::get_is_enough_memory_available(std::uint32_t)
+bool MyTCServer::get_is_enough_memory_available(std::uint32_t numberBytesRequired)
 {
-	return true;
+	return numberBytesRequired <= MAX_POOL_BYTES;
 }
 
 void MyTCServer::identify_task_controller(std::uint8_t tcNumber)
@@ -939,7 +940,15 @@ bool MyTCServer::store_device_descriptor_object_pool(std::shared_ptr<isobus::Con
 {
 	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
 	log("TC Server") << "Client " << partnerCF->get_NAME().get_full_name() << " requesting object pool transfer of " << binaryPool.size() << " bytes" << std::endl;
-	uploadedPools[partnerCF].push(binaryPool);
+	auto &chunks = uploadedPools[partnerCF];
+	const std::size_t queuedBytes = std::accumulate(chunks.begin(), chunks.end(), binaryPool.size(), [](std::size_t sum, const auto &chunk) { return sum + chunk.size(); });
+	if (queuedBytes > MAX_POOL_BYTES)
+	{
+		log("TC Server") << "Client " << partnerCF->get_NAME().get_full_name() << " uploaded more than " << MAX_POOL_BYTES << " bytes without activating, dropping its upload" << std::endl;
+		uploadedPools.erase(partnerCF);
+		return false;
+	}
+	chunks.push_back(binaryPool);
 	return true;
 }
 
