@@ -9,7 +9,7 @@ by guessing, and a wrong guess has already sent work in the wrong direction once
 | Thread | Started by | Runs |
 |---|---|---|
 | **main** | the loop in `main.cpp` | `Application::update()`: the UDP socket, `tcServer->update()` and so every `MyTCServer` override, TECU / speed / NMEA `update()`, `vtClient->update()`, application-scheduled sends, VT strings |
-| **stack update** | `CANHardwareInterface::start()` in `Application::setup_can_hardware()` | `CANNetworkManager::CANNetwork.update()`: address claims, TP/ETP, transmitting queued frames, and (once start-up is done) every PGN callback, called inline as each frame is processed |
+| **stack update** | `CANHardwareInterface::start()` in `Application::setup_can_hardware()` | `CANNetworkManager::CANNetwork.update()`: address claims, TP/ETP, transmitting queued frames, and every PGN callback, called inline as each frame is processed |
 | **stack receive** | `CANHardwareInterface`, one per CAN channel | Reads frames from the driver into a bounded queue and wakes the update thread |
 | **log writer** | the first `log()` call (`async_log.cpp`) | Writes queued log lines to `std::cout` (and the `--log2file` copy) |
 
@@ -28,14 +28,14 @@ listeners.
   callback and calls the soft-key, button and numeric-value dispatchers inline, so the three
   listeners in `setup_vt_client()` run there, as the frame is processed.
 - **Raw PGN callbacks** (`add_global_parameter_group_number_callback`,
-  `add_any_control_function_parameter_group_number_callback`): whichever thread is running
-  `CANNetwork.update()`. That is the stack update thread, and main too during start-up (see the
-  known gaps below).
+  `add_any_control_function_parameter_group_number_callback`): the stack update thread, the only
+  thread that calls `CANNetwork.update()`. The start-up wait loops only sleep and poll
+  `get_address_valid()`; do not call `CANNetwork.update()` from main.
 - **AOG UDP packets: main.** `handle_incoming_packets()` runs inside `Application::update()`.
 
-For a new callback, find where it is registered. A PGN callback runs inline on whichever thread is
-running `CANNetwork.update()`: the stack update thread once start-up is done. If the library only queues the message and handles it in an `update()` that the
-app calls from main, it runs on main. Read the code, not the comments around it.
+For a new callback, find where it is registered. A PGN callback runs inline on the stack update
+thread. If the library only queues the message and handles it in an `update()` that the app calls
+from main, it runs on main. Read the code, not the comments around it.
 
 ## What's protected today
 
@@ -63,9 +63,6 @@ app calls from main, it runs on main. Read the code, not the comments around it.
   messages to their lists on the stack update thread, and main prunes those lists in `update()`.
   `ControlFunctionFunctionalities` sets transmit flags from request callbacks while main processes
   them in `update()`. None of these is locked.
-- **Start-up runs `CANNetwork.update()` on two threads.** `setup_can_hardware()` starts the hardware
-  interface, then it and `setup_control_functions()` call `CANNetwork.update()` in their wait loops
-  while the stack update thread is already running it.
 
 ## Also worth knowing: `get_object_by_index()` can return null
 
