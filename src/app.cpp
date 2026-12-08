@@ -204,13 +204,9 @@ bool Application::setup_can_hardware()
 
 	isobus::CANNetworkManager::CANNetwork.get_configuration().set_number_of_packets_per_cts_message(255);
 
-	// Start CAN network and allow a brief update window to observe bus CFs
-	auto busDiscoveryWindowStart = isobus::SystemTiming::get_timestamp_ms();
-	while (isobus::SystemTiming::get_time_elapsed_ms(busDiscoveryWindowStart) < 100)
-	{
-		isobus::CANNetworkManager::CANNetwork.update();
-		std::this_thread::sleep_for(std::chrono::milliseconds(10));
-	}
+	// start() runs CANNetwork.update() on the stack's own thread; calling it from here as well would run it on two
+	// threads at once. Waiting is enough for that thread to see the control functions already on the bus.
+	std::this_thread::sleep_for(std::chrono::milliseconds(100));
 
 	return true;
 }
@@ -253,7 +249,6 @@ bool Application::setup_control_functions()
 
 	while (isobus::SystemTiming::get_time_elapsed_ms(tcClaimWaitStart) < MAX_ADDRESS_CLAIM_WAIT_MS)
 	{
-		isobus::CANNetworkManager::CANNetwork.update();
 		if (tcCF->get_address_valid())
 		{
 			tcAddressClaimed = true;
@@ -278,13 +273,7 @@ bool Application::setup_control_functions()
 	{
 		auto remainingDelay = MINIMUM_ADDRESS_CLAIM_DELAY_MS - tcClaimElapsedMs;
 		log("Init") << "Waiting " << remainingDelay << "ms after address claim (J1939-81 250ms rule)..." << std::endl;
-		// Process CAN messages during the delay to prevent timeouts
-		auto delayStart = isobus::SystemTiming::get_timestamp_ms();
-		while (isobus::SystemTiming::get_time_elapsed_ms(delayStart) < remainingDelay)
-		{
-			isobus::CANNetworkManager::CANNetwork.update();
-			std::this_thread::sleep_for(std::chrono::milliseconds(10));
-		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(remainingDelay));
 	}
 
 	// Create TECU control function
@@ -298,13 +287,11 @@ bool Application::setup_control_functions()
 		// Wait for TECU address claim with minimum 250ms delay per J1939-81 section 4.4.4.1
 		log("Init") << "Tractor ECU control function created, waiting for address claim..." << std::endl;
 
-		// Update the network manager to process TECU CF claiming
 		int tecuClaimAttempts = 0;
 		const int MAX_TECU_CLAIM_ATTEMPTS = 50; // 5 seconds max
 		while (!tecuCF->get_address_valid() && tecuClaimAttempts < MAX_TECU_CLAIM_ATTEMPTS)
 		{
 			std::this_thread::sleep_for(std::chrono::milliseconds(100));
-			isobus::CANNetworkManager::CANNetwork.update();
 			tecuClaimAttempts++;
 		}
 
@@ -321,13 +308,7 @@ bool Application::setup_control_functions()
 			{
 				auto remainingDelay = MINIMUM_ADDRESS_CLAIM_DELAY_MS - tecuClaimElapsedMs;
 				log("Init") << "Waiting " << remainingDelay << "ms after TECU address claim (J1939-81 250ms rule)..." << std::endl;
-				// Process CAN messages during the delay to prevent timeouts
-				auto delayStart = isobus::SystemTiming::get_timestamp_ms();
-				while (isobus::SystemTiming::get_time_elapsed_ms(delayStart) < remainingDelay)
-				{
-					isobus::CANNetworkManager::CANNetwork.update();
-					std::this_thread::sleep_for(std::chrono::milliseconds(10));
-				}
+				std::this_thread::sleep_for(std::chrono::milliseconds(remainingDelay));
 			}
 		}
 		else
@@ -1198,37 +1179,10 @@ void Application::setup_vt_client()
 	vtClient->set_object_pool_scaling(0, ISO_MASK_SIZE, ISO_DESIGNATOR_HEIGHT);
 
 	vtClient->get_vt_soft_key_event_dispatcher().add_listener([this](const isobus::VirtualTerminalClient::VTKeyEvent &event) {
-		if (event.keyEvent != isobus::VirtualTerminalClient::KeyActivationCode::ButtonPressedOrLatched)
+		if (event.keyEvent == isobus::VirtualTerminalClient::KeyActivationCode::ButtonPressedOrLatched)
 		{
-			return;
-		}
-
-		std::uint16_t targetMask = 0xFFFF;
-		switch (event.objectID)
-		{
-			case NavStatus:
-				targetMask = DataMask_1000;
-				break;
-			case NavNetwork:
-				targetMask = DataMask_Network;
-				break;
-			case NavImplement:
-				targetMask = DataMask_Implement;
-				break;
-			case NavDiagnostics:
-				targetMask = DataMask_Diagnostics;
-				break;
-			case NavConfig:
-				targetMask = DataMask_Config;
-				break;
-			default:
-				break;
-		}
-
-		if (targetMask != 0xFFFF)
-		{
-			vtClient->send_change_active_mask(WorkingSet_0, targetMask);
-			log("VT") << "Navigating to mask " << targetMask << std::endl;
+			const std::lock_guard<std::mutex> lock(vtEventsMutex);
+			pendingVtSoftKey = event.objectID;
 		}
 	});
 	vtClient->get_vt_button_event_dispatcher().add_listener([](const isobus::VirtualTerminalClient::VTKeyEvent &event) {
@@ -1241,53 +1195,10 @@ void Application::setup_vt_client()
 	vtUpdateHelper->add_tracked_numeric_value(ConfigTecuEnabled, settings->is_tecu_enabled());
 
 	vtClient->get_vt_change_numeric_value_event_dispatcher().add_listener([this](const isobus::VirtualTerminalClient::VTChangeNumericValueEvent &event) {
-		const std::uint16_t objectID = event.objectID;
-		const std::uint32_t value = event.value;
-		const bool enabled = (value != 0);
-		bool handled = true;
-		bool saved = true;
-		switch (objectID)
+		if (event.objectID == ConfigNmeaSend || event.objectID == ConfigTecuEnabled)
 		{
-			case ConfigNmeaSend:
-				if (nmea2000MessageInterface)
-				{
-					saved = settings->set_nmea_send_enabled(enabled);
-					if (saved)
-					{
-						nmea2000MessageInterface->set_enable_sending_cog_sog_cyclically(enabled);
-					}
-				}
-				else
-				{
-					saved = false;
-				}
-				break;
-			case ConfigTecuEnabled:
-				saved = settings->set_tecu_enabled(enabled);
-				break;
-			default:
-				handled = false;
-				break;
-		}
-		if (handled)
-		{
-			log("VT") << (saved ? "Saved" : "Failed to save") << " configuration object " << objectID << " = " << enabled << std::endl;
-		}
-		if (handled && !saved)
-		{
-			bool storedValue = false;
-			switch (objectID)
-			{
-				case ConfigNmeaSend:
-					storedValue = settings->is_nmea_send_enabled();
-					break;
-				case ConfigTecuEnabled:
-					storedValue = settings->is_tecu_enabled();
-					break;
-				default:
-					break;
-			}
-			vtClient->send_change_numeric_value(objectID, storedValue ? 1U : 0U);
+			const std::lock_guard<std::mutex> lock(vtEventsMutex);
+			pendingVtValues[event.objectID] = event.value;
 		}
 	});
 	vtUpdateHelper->initialize();
@@ -1432,6 +1343,7 @@ void Application::update_vt_client()
 	}
 
 	vtClient->update();
+	process_vt_events();
 
 	if (!vtClient->get_is_connected())
 	{
@@ -1469,6 +1381,107 @@ void Application::update_vt_client()
 		return;
 	}
 	update_vt_status_strings(aogConnected);
+}
+
+void Application::process_vt_events()
+{
+	std::optional<std::uint16_t> softKey;
+	std::map<std::uint16_t, std::uint32_t> values;
+	{
+		const std::lock_guard<std::mutex> lock(vtEventsMutex);
+		softKey.swap(pendingVtSoftKey);
+		values.swap(pendingVtValues);
+	}
+	for (const auto &[objectID, value] : values)
+	{
+		handle_vt_numeric_value(objectID, value);
+	}
+	// Queued VT commands survive a reconnect, so a press from before a VT timeout would change the mask in the next session
+	if (softKey && vtClient->get_is_connected())
+	{
+		handle_vt_soft_key(*softKey);
+	}
+}
+
+void Application::handle_vt_soft_key(std::uint16_t objectID)
+{
+	std::uint16_t targetMask = 0xFFFF;
+	switch (objectID)
+	{
+		case NavStatus:
+			targetMask = DataMask_1000;
+			break;
+		case NavNetwork:
+			targetMask = DataMask_Network;
+			break;
+		case NavImplement:
+			targetMask = DataMask_Implement;
+			break;
+		case NavDiagnostics:
+			targetMask = DataMask_Diagnostics;
+			break;
+		case NavConfig:
+			targetMask = DataMask_Config;
+			break;
+		default:
+			break;
+	}
+
+	if (targetMask != 0xFFFF)
+	{
+		vtClient->send_change_active_mask(WorkingSet_0, targetMask);
+		log("VT") << "Navigating to mask " << targetMask << std::endl;
+	}
+}
+
+void Application::handle_vt_numeric_value(std::uint16_t objectID, std::uint32_t value)
+{
+	const bool enabled = (value != 0);
+	bool handled = true;
+	bool saved = true;
+	switch (objectID)
+	{
+		case ConfigNmeaSend:
+			if (nmea2000MessageInterface)
+			{
+				saved = settings->set_nmea_send_enabled(enabled);
+				if (saved)
+				{
+					nmea2000MessageInterface->set_enable_sending_cog_sog_cyclically(enabled);
+				}
+			}
+			else
+			{
+				saved = false;
+			}
+			break;
+		case ConfigTecuEnabled:
+			saved = settings->set_tecu_enabled(enabled);
+			break;
+		default:
+			handled = false;
+			break;
+	}
+	if (handled)
+	{
+		log("VT") << (saved ? "Saved" : "Failed to save") << " configuration object " << objectID << " = " << enabled << std::endl;
+	}
+	if (handled && !saved)
+	{
+		bool storedValue = false;
+		switch (objectID)
+		{
+			case ConfigNmeaSend:
+				storedValue = settings->is_nmea_send_enabled();
+				break;
+			case ConfigTecuEnabled:
+				storedValue = settings->is_tecu_enabled();
+				break;
+			default:
+				break;
+		}
+		vtClient->send_change_numeric_value(objectID, storedValue ? 1U : 0U);
+	}
 }
 
 void Application::update_vt_status_strings(bool aogConnected)
