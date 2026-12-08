@@ -366,19 +366,16 @@ int main(int argc, char **argv)
 	}
 
 	// The stack client never re-uploads after a server-side timeout, so the hooks are called the way the stack server would.
-	// The pool before the timeout has one more section: the parser keeps the first object with a given ID, so a
+	// The stale pool has one more section: the parser keeps the first object with a given ID, so a
 	// leftover chunk would show up as that extra section.
-	{
-		const auto partnerCF = tc.get_clients().begin()->first;
-		PoolCase before = *c;
-		before.sections++;
-		std::vector<std::uint8_t> stalePool;
-		std::vector<std::uint8_t> newPool;
-		build_pool(before, clientNAME)->generate_binary_object_pool(stalePool);
-		build_pool(*c, clientNAME)->generate_binary_object_pool(newPool);
-		tc.store_device_descriptor_object_pool(partnerCF, stalePool, false);
-		tc.on_client_timeout(partnerCF);
-		tc.store_device_descriptor_object_pool(partnerCF, newPool, false);
+	const auto partnerCF = tc.get_clients().begin()->first;
+	PoolCase before = *c;
+	before.sections++;
+	std::vector<std::uint8_t> stalePool;
+	std::vector<std::uint8_t> newPool;
+	build_pool(before, clientNAME)->generate_binary_object_pool(stalePool);
+	build_pool(*c, clientNAME)->generate_binary_object_pool(newPool);
+	auto expect_sections_after_activation = [&](const char *phase) {
 		isobus::TaskControllerServer::ObjectPoolActivationError activationError;
 		isobus::TaskControllerServer::ObjectPoolErrorCodes poolError;
 		std::uint16_t parentObject = 0;
@@ -387,10 +384,27 @@ int main(int argc, char **argv)
 		const auto sections = activated ? tc.get_clients().at(partnerCF).get_number_of_sections() : -1;
 		if (sections != c->sections)
 		{
-			std::cerr << "FAIL at phase 're-upload after timeout': expected " << int(c->sections) << " sections, got " << sections << std::endl;
+			std::cerr << "FAIL at phase '" << phase << "': expected " << int(c->sections) << " sections, got " << sections << std::endl;
 			++failures;
 		}
+	};
+
+	tc.store_device_descriptor_object_pool(partnerCF, stalePool, false);
+	tc.on_client_timeout(partnerCF);
+	tc.store_device_descriptor_object_pool(partnerCF, newPool, false);
+	expect_sections_after_activation("re-upload after timeout");
+
+	const std::vector<std::uint8_t> overCap(MyTCServer::MAX_POOL_BYTES - stalePool.size() + 1);
+	if (tc.get_is_enough_memory_available(MyTCServer::MAX_POOL_BYTES + 1) ||
+	    !tc.get_is_enough_memory_available(static_cast<std::uint32_t>(newPool.size())) ||
+	    !tc.store_device_descriptor_object_pool(partnerCF, stalePool, false) ||
+	    tc.store_device_descriptor_object_pool(partnerCF, overCap, false))
+	{
+		std::cerr << "FAIL at phase 'upload over the cap': it was not refused" << std::endl;
+		++failures;
 	}
+	tc.store_device_descriptor_object_pool(partnerCF, newPool, false);
+	expect_sections_after_activation("upload after a refused one");
 
 	if (0 != failures)
 	{
