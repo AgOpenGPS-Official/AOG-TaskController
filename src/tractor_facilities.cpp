@@ -335,15 +335,15 @@ bool TractorFacilities::initialize()
 	          << static_cast<int>(tecuCF->get_address()) << ")." << std::endl;
 
 	// Register a global receive handler for PGN 65032 (Required Tractor
-	// Facilities) – diagnostic logging only.
+	// Facilities). Each one is answered with PGN 65033.
 	isobus::CANNetworkManager::CANNetwork.add_global_parameter_group_number_callback(
 	  PGN_REQUIRED_TRACTOR_FACILITIES, &TractorFacilities::on_required_facilities, this);
-	std::cout << "[" << get_timestamp() << "] [TractorFacilities] Registered PGN 65032 diagnostic listener." << std::endl;
+	std::cout << "[" << get_timestamp() << "] [TractorFacilities] Registered PGN 65032 listener." << std::endl;
 
 	return true;
 }
 
-bool TractorFacilities::send_facilities_response(bool isPowerUp)
+bool TractorFacilities::send_facilities_response(ResponseReason reason)
 {
 	if (!tecuCF || !tecuCF->get_address_valid())
 	{
@@ -365,8 +365,17 @@ bool TractorFacilities::send_facilities_response(bool isPowerUp)
 				hex << ' ';
 			hex << "0x" << static_cast<int>(payload[i]);
 		}
-		std::cout << "[" << get_timestamp() << "] [TractorFacilities] Sent PGN 65033 ("
-		          << (isPowerUp ? "power-up" : "requested") << "): [" << hex.str() << "]" << std::endl;
+		const char *reasonText = "power-up";
+		if (reason == ResponseReason::Requested)
+		{
+			reasonText = "requested";
+		}
+		else if (reason == ResponseReason::RequiredFacilities)
+		{
+			reasonText = "required facilities";
+		}
+		std::cout << "[" << get_timestamp() << "] [TractorFacilities] Sent PGN 65033 (" << reasonText << "): ["
+		          << hex.str() << "]" << std::endl;
 	}
 	else
 	{
@@ -417,7 +426,7 @@ bool TractorFacilities::on_pgn_request(
 		          << static_cast<int>(sa) << ", advertising facilities: [" << hex.str() << "]" << std::endl;
 	}
 
-	return self->send_facilities_response(false);
+	return self->send_facilities_response(ResponseReason::Requested);
 }
 
 void TractorFacilities::on_required_facilities(
@@ -428,6 +437,7 @@ void TractorFacilities::on_required_facilities(
 	{
 		return;
 	}
+	auto *self = static_cast<TractorFacilities *>(parentPointer);
 
 	const auto &data = message.get_data();
 	if (data.size() < 8)
@@ -438,8 +448,8 @@ void TractorFacilities::on_required_facilities(
 	auto sourceCF = message.get_source_control_function();
 	std::uint8_t sa = sourceCF ? sourceCF->get_address() : 0xFF;
 
-	// Decode and log — diagnostic only, do not change our
-	// response based on what the implement asks for.
+	// Log what the implement asks for. The response below always reports the
+	// installed facilities, never the requested ones (ISO 11783-9, 4.4.2.1).
 	std::array<std::uint8_t, 8> raw{};
 	for (std::size_t i = 0; i < 8 && i < data.size(); ++i)
 	{
@@ -458,4 +468,18 @@ void TractorFacilities::on_required_facilities(
 	}
 	isobus::CANStackLogger::debug("[TractorFacilities] PGN 65032 from SA " + std::to_string(static_cast<int>(sa)) +
 	                              ": required facilities [" + hex.str() + "]");
+
+	// ISO 11783-9, 4.4.2.1: the TECU answers with one tractor facility
+	// response, also when several implements send PGN 65032.
+	const std::uint32_t now = isobus::SystemTiming::get_timestamp_ms();
+	if (self->requiredFacilitiesAnswered &&
+	    !isobus::SystemTiming::time_expired_ms(self->lastRequiredFacilitiesResponseMs, REQUIRED_FACILITIES_RESPONSE_WINDOW_MS))
+	{
+		return;
+	}
+	if (self->send_facilities_response(ResponseReason::RequiredFacilities))
+	{
+		self->lastRequiredFacilitiesResponseMs = now;
+		self->requiredFacilitiesAnswered = true;
+	}
 }

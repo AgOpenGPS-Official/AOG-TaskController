@@ -94,7 +94,7 @@ std::array<std::uint8_t, 8> encode_facilities(const Facilities &f);
 Facilities decode_facilities(const std::array<std::uint8_t, 8> &payload);
 
 /// @brief Implements ISO 11783-7 Tractor Facilities response (PGN 65033)
-/// and Required Tractor Facilities diagnostic logging (PGN 65032).
+/// and the response to Required Tractor Facilities (PGN 65032).
 class TractorFacilities
 {
 public:
@@ -109,10 +109,21 @@ public:
 	///        address claim has completed.
 	bool initialize();
 
-	/// @brief Broadcast PGN 65033 once, either as the unsolicited power-up
-	///        transmission or in response to a PGN 65033 request.
-	/// @param isPowerUp Only affects the wording of the confirmation log line.
-	bool send_facilities_response(bool isPowerUp = true);
+	/// @brief What caused a PGN 65033 transmission; only affects the log line.
+	enum class ResponseReason
+	{
+		PowerUp, ///< Unsolicited transmission at power-up
+		Requested, ///< PGN request (PGN 59904) for 65033
+		RequiredFacilities ///< An implement sent PGN 65032
+	};
+
+	/// @brief Broadcast PGN 65033 once.
+	/// @param reason Only affects the wording of the confirmation log line.
+	bool send_facilities_response(ResponseReason reason = ResponseReason::PowerUp);
+
+	/// @brief Window in which PGN 65032 messages from several implements are
+	///        answered with a single PGN 65033 (ISO 11783-9, 4.4.2.1).
+	static constexpr std::uint32_t REQUIRED_FACILITIES_RESPONSE_WINDOW_MS = 250;
 
 	/// @brief Provide a pointer to the speed messages interface so the
 	///        payload builder can check which speed PGNs are actively
@@ -139,8 +150,10 @@ private:
 	                           void *parentPointer);
 
 	/// @brief Static global-PGN callback for PGN 65032 (Required Tractor
-	///        Facilities). Diagnostic only — logs the request unconditionally
-	///        (not gated by log level) and never changes our response.
+	///        Facilities). Logs the request at debug level and answers with one
+	///        PGN 65033 (ISO 11783-9, 4.4.2.1). Requests that arrive within
+	///        REQUIRED_FACILITIES_RESPONSE_WINDOW_MS of the last answer share it.
+	///        The payload always reports installed facilities, not the request.
 	static void on_required_facilities(const isobus::CANMessage &message, void *parentPointer);
 
 	std::shared_ptr<isobus::InternalControlFunction> tecuCF;
@@ -156,4 +169,10 @@ private:
 	/// Source addresses for which we have already logged an info-level
 	/// "request received" line, to avoid per-message spam.
 	std::set<std::uint8_t> loggedRequesters;
+
+	/// Timestamp (SystemTiming ms) of the last PGN 65033 sent in answer to
+	/// PGN 65032; 0 means none yet.
+	std::atomic<std::uint32_t> lastRequiredFacilitiesResponseMs{ 0 };
+	/// Whether any PGN 65032 answer has been sent yet.
+	std::atomic<bool> requiredFacilitiesAnswered{ false };
 };
