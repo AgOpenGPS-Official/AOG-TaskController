@@ -43,6 +43,9 @@ namespace
 		auto operator<=>(const Command &) const = default;
 	};
 
+	void force_off_scenario(MyTCServer &tc, isobus::TaskControllerClient &client);
+	void all_off_scenario(MyTCServer &tc, isobus::TaskControllerClient &client);
+
 	struct PoolCase
 	{
 		const char *name;
@@ -53,6 +56,7 @@ namespace
 		std::set<Command> enable;
 		std::set<Command> pattern;
 		std::set<Command> disable;
+		void (*scenario)(MyTCServer &, isobus::TaskControllerClient &) = nullptr;
 	};
 
 	// Condensed work state values hold 2 bits per section, section 1 in the lowest bits: 0 off, 1 on, 3 not installed.
@@ -88,6 +92,8 @@ namespace
 		  .pattern = { { 2, 141, 1 }, { 3, 141, 0 }, { 4, 141, 1 }, { 1, 289, 1 } },
 		  .disable = { { 1, 160, 0 } } },
 		{ .name = "no_sections", .sections = 0, .boomSettable = { 160, 289 } },
+		{ .name = "force_off", .sections = 18, .boomSettable = { 160, 289, 290, 291 }, .scenario = force_off_scenario },
+		{ .name = "all_off", .sections = 18, .boomSettable = { 160, 289, 290, 291 }, .scenario = all_off_scenario },
 	};
 
 	constexpr std::uint16_t DEVICE_ELEMENT_ID = 1;
@@ -248,6 +254,101 @@ namespace
 		}
 		return false;
 	}
+
+	int report_result(const char *name)
+	{
+		if (0 != failures)
+		{
+			std::cerr << failures << " phase(s) failed" << std::endl;
+			return 1;
+		}
+		std::cout << "PASS " << name << std::endl;
+		return 0;
+	}
+
+	const std::set<Command> ALL_ON = { { 1, 290, 0x55555555 }, { 1, 289, 1 }, { 1, 291, 0xFFFFFFF5 } };
+	const std::set<Command> ALL_OFF = { { 1, 290, 0x00000000 }, { 1, 289, 0 }, { 1, 291, 0xFFFFFFF0 } };
+
+	void force_off_scenario(MyTCServer &tc, isobus::TaskControllerClient &client)
+	{
+		const std::vector<bool> allOn(64, true);
+		auto demand_all_on = [&]() {
+			auto copy = allOn;
+			tc.update_section_states(copy);
+			pump(tc, client, 100);
+		};
+
+		tc.update_section_control_enabled(true);
+		pump(tc, client, 1000);
+		take_commands();
+
+		demand_all_on();
+		check("demand all on", ALL_ON);
+
+		tc.toggle_section_forced_off(2);
+		pump(tc, client, 100);
+		check("section 3 forced off", { { 1, 290, 0x55555545 } });
+
+		demand_all_on();
+		check("demand again with section 3 forced off", {});
+
+		tc.toggle_section_forced_off(2);
+		pump(tc, client, 100);
+		check("section 3 released", { { 1, 290, 0x55555555 } });
+
+		pump(tc, client, 2100);
+		take_commands();
+		tc.toggle_section_forced_off(5);
+		pump(tc, client, 100);
+		check("stale demand turns everything off", ALL_OFF);
+		tc.toggle_section_forced_off(5);
+		pump(tc, client, 100);
+		check("release with stale demand", {});
+
+		tc.toggle_section_forced_off(2);
+		demand_all_on();
+		take_commands();
+		tc.update_section_control_enabled(false);
+		pump(tc, client, 100);
+		take_commands();
+		tc.update_section_control_enabled(true);
+		pump(tc, client, 100);
+		check("re-enable with section 3 forced off", { { 1, 160, 1 }, { 1, 290, 0x55555545 }, { 1, 289, 1 }, { 1, 291, 0xFFFFFFF5 } });
+
+		if (0x4 != tc.get_forced_off_sections())
+		{
+			std::cerr << "FAIL at phase 'forced-off mask': got 0x" << std::hex << tc.get_forced_off_sections() << std::dec << std::endl;
+			++failures;
+		}
+	}
+
+	void all_off_scenario(MyTCServer &tc, isobus::TaskControllerClient &client)
+	{
+		std::vector<bool> allOn(64, true);
+
+		tc.update_section_control_enabled(true);
+		pump(tc, client, 1000);
+		take_commands();
+
+		tc.update_section_states(allOn);
+		pump(tc, client, 100);
+		check("demand all on", ALL_ON);
+
+		tc.turn_all_sections_off();
+		pump(tc, client, 100);
+		check("all off", ALL_OFF);
+
+		tc.update_section_states(allOn);
+		pump(tc, client, 100);
+		check("demand all on again", ALL_ON);
+
+		tc.update_section_control_enabled(false);
+		pump(tc, client, 100);
+		take_commands();
+		tc.turn_all_sections_off();
+		pump(tc, client, 100);
+		check("all off while manual", {});
+	}
 } // namespace
 
 int main(int argc, char **argv)
@@ -333,6 +434,12 @@ int main(int argc, char **argv)
 	pump(tc, client, 2000);
 	check("connect", {});
 
+	if (nullptr != c->scenario)
+	{
+		c->scenario(tc, client);
+		return report_result(c->name);
+	}
+
 	tc.update_section_control_enabled(true);
 	pump(tc, client, 1000);
 	check("enable", c->enable);
@@ -406,11 +513,5 @@ int main(int argc, char **argv)
 	tc.store_device_descriptor_object_pool(partnerCF, newPool, false);
 	expect_sections_after_activation("upload after a refused one");
 
-	if (0 != failures)
-	{
-		std::cerr << failures << " phase(s) failed" << std::endl;
-		return 1;
-	}
-	std::cout << "PASS " << c->name << std::endl;
-	return 0;
+	return report_result(c->name);
 }

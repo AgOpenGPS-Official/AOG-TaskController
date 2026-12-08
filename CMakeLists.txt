@@ -254,7 +254,8 @@ if(AOG_TC_VALIDATE_IOP)
             Threads::Threads nlohmann_json::nlohmann_json)
   add_dependencies(iop_validator test_tc_virtual_implement)
   foreach(case condensed_18 condensed_no_289_no_160 legacy_161
-               legacy_161_not_settable per_element_141 no_sections)
+               legacy_161_not_settable per_element_141 no_sections force_off
+               all_off)
     add_test(NAME tc_virtual_implement_${case} COMMAND test_tc_virtual_implement
                                                        ${case})
     set_tests_properties(
