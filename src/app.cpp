@@ -1173,37 +1173,10 @@ void Application::setup_vt_client()
 	vtClient->set_object_pool_scaling(0, ISO_MASK_SIZE, ISO_DESIGNATOR_HEIGHT);
 
 	vtClient->get_vt_soft_key_event_dispatcher().add_listener([this](const isobus::VirtualTerminalClient::VTKeyEvent &event) {
-		if (event.keyEvent != isobus::VirtualTerminalClient::KeyActivationCode::ButtonPressedOrLatched)
+		if (event.keyEvent == isobus::VirtualTerminalClient::KeyActivationCode::ButtonPressedOrLatched)
 		{
-			return;
-		}
-
-		std::uint16_t targetMask = 0xFFFF;
-		switch (event.objectID)
-		{
-			case NavStatus:
-				targetMask = DataMask_1000;
-				break;
-			case NavNetwork:
-				targetMask = DataMask_Network;
-				break;
-			case NavImplement:
-				targetMask = DataMask_Implement;
-				break;
-			case NavDiagnostics:
-				targetMask = DataMask_Diagnostics;
-				break;
-			case NavConfig:
-				targetMask = DataMask_Config;
-				break;
-			default:
-				break;
-		}
-
-		if (targetMask != 0xFFFF)
-		{
-			vtClient->send_change_active_mask(WorkingSet_0, targetMask);
-			log("VT") << "Navigating to mask " << targetMask << std::endl;
+			const std::lock_guard<std::mutex> lock(vtEventsMutex);
+			pendingVtSoftKey = event.objectID;
 		}
 	});
 	vtClient->get_vt_button_event_dispatcher().add_listener([](const isobus::VirtualTerminalClient::VTKeyEvent &event) {
@@ -1216,53 +1189,10 @@ void Application::setup_vt_client()
 	vtUpdateHelper->add_tracked_numeric_value(ConfigTecuEnabled, settings->is_tecu_enabled());
 
 	vtClient->get_vt_change_numeric_value_event_dispatcher().add_listener([this](const isobus::VirtualTerminalClient::VTChangeNumericValueEvent &event) {
-		const std::uint16_t objectID = event.objectID;
-		const std::uint32_t value = event.value;
-		const bool enabled = (value != 0);
-		bool handled = true;
-		bool saved = true;
-		switch (objectID)
+		if (event.objectID == ConfigNmeaSend || event.objectID == ConfigTecuEnabled)
 		{
-			case ConfigNmeaSend:
-				if (nmea2000MessageInterface)
-				{
-					saved = settings->set_nmea_send_enabled(enabled);
-					if (saved)
-					{
-						nmea2000MessageInterface->set_enable_sending_cog_sog_cyclically(enabled);
-					}
-				}
-				else
-				{
-					saved = false;
-				}
-				break;
-			case ConfigTecuEnabled:
-				saved = settings->set_tecu_enabled(enabled);
-				break;
-			default:
-				handled = false;
-				break;
-		}
-		if (handled)
-		{
-			log("VT") << (saved ? "Saved" : "Failed to save") << " configuration object " << objectID << " = " << enabled << std::endl;
-		}
-		if (handled && !saved)
-		{
-			bool storedValue = false;
-			switch (objectID)
-			{
-				case ConfigNmeaSend:
-					storedValue = settings->is_nmea_send_enabled();
-					break;
-				case ConfigTecuEnabled:
-					storedValue = settings->is_tecu_enabled();
-					break;
-				default:
-					break;
-			}
-			vtClient->send_change_numeric_value(objectID, storedValue ? 1U : 0U);
+			const std::lock_guard<std::mutex> lock(vtEventsMutex);
+			pendingVtValues[event.objectID] = event.value;
 		}
 	});
 	vtUpdateHelper->initialize();
@@ -1407,6 +1337,7 @@ void Application::update_vt_client()
 	}
 
 	vtClient->update();
+	process_vt_events();
 
 	if (!vtClient->get_is_connected())
 	{
@@ -1444,6 +1375,107 @@ void Application::update_vt_client()
 		return;
 	}
 	update_vt_status_strings(aogConnected);
+}
+
+void Application::process_vt_events()
+{
+	std::optional<std::uint16_t> softKey;
+	std::map<std::uint16_t, std::uint32_t> values;
+	{
+		const std::lock_guard<std::mutex> lock(vtEventsMutex);
+		softKey.swap(pendingVtSoftKey);
+		values.swap(pendingVtValues);
+	}
+	for (const auto &[objectID, value] : values)
+	{
+		handle_vt_numeric_value(objectID, value);
+	}
+	// Queued VT commands survive a reconnect, so a press from before a VT timeout would change the mask in the next session
+	if (softKey && vtClient->get_is_connected())
+	{
+		handle_vt_soft_key(*softKey);
+	}
+}
+
+void Application::handle_vt_soft_key(std::uint16_t objectID)
+{
+	std::uint16_t targetMask = 0xFFFF;
+	switch (objectID)
+	{
+		case NavStatus:
+			targetMask = DataMask_1000;
+			break;
+		case NavNetwork:
+			targetMask = DataMask_Network;
+			break;
+		case NavImplement:
+			targetMask = DataMask_Implement;
+			break;
+		case NavDiagnostics:
+			targetMask = DataMask_Diagnostics;
+			break;
+		case NavConfig:
+			targetMask = DataMask_Config;
+			break;
+		default:
+			break;
+	}
+
+	if (targetMask != 0xFFFF)
+	{
+		vtClient->send_change_active_mask(WorkingSet_0, targetMask);
+		log("VT") << "Navigating to mask " << targetMask << std::endl;
+	}
+}
+
+void Application::handle_vt_numeric_value(std::uint16_t objectID, std::uint32_t value)
+{
+	const bool enabled = (value != 0);
+	bool handled = true;
+	bool saved = true;
+	switch (objectID)
+	{
+		case ConfigNmeaSend:
+			if (nmea2000MessageInterface)
+			{
+				saved = settings->set_nmea_send_enabled(enabled);
+				if (saved)
+				{
+					nmea2000MessageInterface->set_enable_sending_cog_sog_cyclically(enabled);
+				}
+			}
+			else
+			{
+				saved = false;
+			}
+			break;
+		case ConfigTecuEnabled:
+			saved = settings->set_tecu_enabled(enabled);
+			break;
+		default:
+			handled = false;
+			break;
+	}
+	if (handled)
+	{
+		log("VT") << (saved ? "Saved" : "Failed to save") << " configuration object " << objectID << " = " << enabled << std::endl;
+	}
+	if (handled && !saved)
+	{
+		bool storedValue = false;
+		switch (objectID)
+		{
+			case ConfigNmeaSend:
+				storedValue = settings->is_nmea_send_enabled();
+				break;
+			case ConfigTecuEnabled:
+				storedValue = settings->is_tecu_enabled();
+				break;
+			default:
+				break;
+		}
+		vtClient->send_change_numeric_value(objectID, storedValue ? 1U : 0U);
+	}
 }
 
 void Application::update_vt_status_strings(bool aogConnected)
