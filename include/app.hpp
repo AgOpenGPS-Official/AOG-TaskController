@@ -23,9 +23,9 @@
 #include "isobus/isobus/isobus_virtual_terminal_client_update_helper.hpp"
 #include "isobus/isobus/nmea2000_message_interface.hpp"
 
+#include "distance_counter.hpp"
 #include "field_registry.hpp"
 #include "guidance_track_context.hpp"
-#include "distance_counter.hpp"
 #include "logging_utils.hpp"
 #include "settings.hpp"
 #include "task_controller.hpp"
