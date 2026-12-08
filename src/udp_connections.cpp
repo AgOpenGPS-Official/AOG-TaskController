@@ -8,8 +8,12 @@
  */
 
 #include "udp_connections.hpp"
+#include <algorithm>
 #include <cassert>
+#include <iomanip>
 #include <iostream>
+#include <sstream>
+#include "aog_packet_parser.hpp"
 #include "logging_utils.hpp"
 
 #if !defined(_WIN32)
@@ -20,11 +24,11 @@
 
 UdpConnections::UdpConnections(std::shared_ptr<Settings> settings, boost::asio::io_context &ioContext) :
   settings(settings),
-  udpConnection(ioContext),
-  udpConnectionAddressDetection(ioContext)
+  udpConnection(ioContext)
 {
 	assert(settings && "Settings must not be null");
 }
+
 void UdpConnections::set_packet_handler(PacketCallback packetCallback)
 {
 	this->packetCallback = packetCallback;
@@ -32,20 +36,13 @@ void UdpConnections::set_packet_handler(PacketCallback packetCallback)
 
 bool UdpConnections::open()
 {
-	// Set up the UDP server
 	udpConnection.open(udp::v4());
 	udpConnection.set_option(boost::asio::socket_base::broadcast(true));
 	udpConnection.set_option(boost::asio::socket_base::reuse_address(true));
 	udpConnection.non_blocking(true);
-	udpConnection.bind(get_local_endpoint());
-
-	// Set up another UDP server for Address Detection
-	udpConnectionAddressDetection.open(udp::v4());
-	udpConnectionAddressDetection.set_option(boost::asio::socket_base::broadcast(true));
-	udpConnectionAddressDetection.set_option(boost::asio::socket_base::reuse_address(true));
-	udpConnectionAddressDetection.non_blocking(true);
-	udp::endpoint local_any_endpoint(boost::asio::ip::address_v4::any(), 8888); // Bind to 0.0.0.0 to receive packets on all interfaces
-	udpConnectionAddressDetection.bind(local_any_endpoint);
+	// Wildcard bind: on Linux a socket bound to the LAN address never receives <subnet>.255 broadcasts or 127.0.0.1 traffic
+	udpConnection.bind(udp::endpoint(boost::asio::ip::address_v4::any(), 8888));
+	localAddress = get_local_address();
 
 	return true;
 }
@@ -53,23 +50,150 @@ bool UdpConnections::open()
 void UdpConnections::close()
 {
 	udpConnection.close();
-	udpConnectionAddressDetection.close();
 }
 
-std::string UdpConnections::get_bound_ip_address() const
+namespace
 {
-	boost::system::error_code errorCode;
-	const auto endpoint = udpConnection.local_endpoint(errorCode);
-	if (errorCode)
+	/// Bytes of a datagram shown in the log when it is not (only) AOG packets
+	constexpr std::size_t MAX_LOGGED_DATAGRAM_BYTES = 64;
+
+	/// @brief Hex dump with a "|" where parsing stopped, then the printable characters (others as ".")
+	std::string describe_datagram(std::span<std::uint8_t> datagram, std::size_t stopOffset)
+	{
+		const std::size_t count = std::min(datagram.size(), MAX_LOGGED_DATAGRAM_BYTES);
+		std::ostringstream hex;
+		std::string text;
+		hex << std::hex << std::setfill('0');
+		for (std::size_t i = 0; i < count; i++)
+		{
+			hex << ((i == stopOffset) ? ((0 == i) ? "| " : " | ") : ((0 == i) ? "" : " ")) << std::setw(2) << static_cast<int>(datagram[i]);
+			text += ((datagram[i] >= 0x20) && (datagram[i] < 0x7F)) ? static_cast<char>(datagram[i]) : '.';
+		}
+		if (count < datagram.size())
+		{
+			hex << " ...";
+		}
+		return hex.str() + "  \"" + text + "\"";
+	}
+
+	void log_parse_stop(const udp::endpoint &sender, std::span<std::uint8_t> datagram, const aog_packet::ParseResult &result)
+	{
+		if (aog_packet::ParseStop::Complete == result.stop)
+		{
+			return;
+		}
+
+		const char *reason = "Unknown start of message";
+		if (aog_packet::ParseStop::Truncated == result.stop)
+		{
+			reason = "Truncated AOG packet";
+		}
+		else if (aog_packet::ParseStop::BadCrc == result.stop)
+		{
+			reason = "Bad CRC in AOG packet";
+		}
+
+		const std::size_t dropped = datagram.size() - result.offset;
+		log() << reason << " from " << sender.address().to_string() << ":" << sender.port()
+		      << " (dropped " << dropped << " of " << datagram.size() << " bytes): "
+		      << describe_datagram(datagram, result.offset) << std::endl;
+	}
+}
+
+void UdpConnections::handle_incoming_packets()
+{
+	static std::array<std::uint8_t, MAX_PACKET_SIZE> rxBuffer;
+
+	for (std::size_t i = 0; i < MAX_DATAGRAMS_PER_UPDATE; i++)
+	{
+		boost::system::error_code error_code;
+		udp::endpoint sender_endpoint;
+		const std::size_t bytesReceived = udpConnection.receive_from(boost::asio::buffer(rxBuffer), sender_endpoint, 0, error_code);
+
+		if (error_code == boost::asio::error::would_block)
+		{
+			return;
+		}
+		if (error_code)
+		{
+			log() << "Error while receiving data: " << error_code.message() << std::endl;
+			return;
+		}
+
+		const auto senderAddress = sender_endpoint.address().to_v4();
+		const std::span<std::uint8_t> datagram(rxBuffer.data(), bytesReceived);
+		const auto result = aog_packet::parse_datagram(datagram, [&](std::uint8_t src, std::uint8_t pgn, std::span<std::uint8_t> data) {
+			// 0xC9 is taken from any sender: AgIO broadcasts it from every NIC, so it often comes from outside the current subnet
+			if (0xC9 == pgn)
+			{
+				handle_subnet_packet(src, data);
+			}
+			else if (is_trusted_sender(senderAddress))
+			{
+				if (packetCallback)
+				{
+					packetCallback(src, pgn, data);
+				}
+			}
+			else if (ignoredSenders.insert(senderAddress).second)
+			{
+				log() << "Ignoring AOG packets from " << senderAddress.to_string() << ": not loopback and not on the subnet "
+				      << settings->get_subnet_string() << std::endl;
+			}
+		});
+		// Parse errors from senders we ignore would only be LAN noise
+		if (is_trusted_sender(senderAddress))
+		{
+			log_parse_stop(sender_endpoint, datagram, result);
+		}
+	}
+}
+
+bool UdpConnections::send(std::uint8_t src, std::uint8_t pgn, std::span<std::uint8_t> data)
+{
+	std::array<std::uint8_t, 512> txBuffer;
+	std::size_t index = 0;
+
+	txBuffer[index++] = aog_packet::START_HIGH;
+	txBuffer[index++] = aog_packet::START_LOW;
+	txBuffer[index++] = src;
+	txBuffer[index++] = pgn;
+	txBuffer[index++] = data.size();
+	std::copy(data.begin(), data.end(), txBuffer.begin() + index);
+	index += data.size();
+
+	txBuffer[index] = aog_packet::crc({ txBuffer.data() + 2, index - 2 });
+
+	const auto subnet = settings->get_subnet();
+	const boost::asio::ip::address_v4 broadcast_address = boost::asio::ip::make_address_v4(std::to_string(subnet[0]) + "." +
+	                                                                                       std::to_string(subnet[1]) + "." +
+	                                                                                       std::to_string(subnet[2]) + ".255");
+
+	const udp::endpoint broadcast_endpoint(broadcast_address, 9999);
+	try
+	{
+		udpConnection.send_to(boost::asio::buffer(txBuffer, index + 1), broadcast_endpoint);
+	}
+	catch (const boost::system::system_error &)
+	{
+		// Probably wrong subnet, ignore
+		return false;
+	}
+	return true;
+}
+
+std::string UdpConnections::get_local_ip_address() const
+{
+	if (!udpConnection.is_open())
 	{
 		return "not available";
 	}
-	return endpoint.address().to_string();
+	return localAddress.to_string();
 }
 
-udp::endpoint UdpConnections::get_local_endpoint() const
+boost::asio::ip::address_v4 UdpConnections::get_local_address() const
 {
-	auto subnet = settings->get_subnet();
+	const auto subnet = settings->get_subnet();
 
 #if !defined(_WIN32)
 	// On POSIX, enumerate live interfaces via getifaddrs(3). The hostname-based
@@ -100,10 +224,9 @@ udp::endpoint UdpConnections::get_local_endpoint() const
 				};
 				if (std::equal(subnet.begin(), subnet.begin() + 3, octets.begin()))
 				{
-					auto addr = boost::asio::ip::make_address_v4(buf);
 					std::cout << "Found local endpoint address " << buf << ", which matches the subnet " << settings->get_subnet_string() << std::endl;
 					freeifaddrs(ifaList);
-					return udp::endpoint(addr, 8888);
+					return boost::asio::ip::make_address_v4(buf);
 				}
 			}
 			freeifaddrs(ifaList);
@@ -129,7 +252,7 @@ udp::endpoint UdpConnections::get_local_endpoint() const
 				if (std::equal(subnet.begin(), subnet.begin() + 3, octets.begin()))
 				{
 					std::cout << "Found local endpoint address " << addr.to_string() << ", which matches the subnet " << settings->get_subnet_string() << std::endl;
-					return udp::endpoint(addr, 8888);
+					return addr.to_v4();
 				}
 			}
 		}
@@ -140,205 +263,31 @@ udp::endpoint UdpConnections::get_local_endpoint() const
 	}
 
 	std::cout << "No suitable IP address found that matches the subnet " << settings->get_subnet_string() << ", using loopback address.\n";
-	return udp::endpoint(boost::asio::ip::address_v4::loopback(), 8888);
+	return boost::asio::ip::address_v4::loopback();
 }
 
-std::uint8_t UdpConnections::calculate_crc(std::span<std::uint8_t> data)
+bool UdpConnections::is_trusted_sender(const boost::asio::ip::address_v4 &address) const
 {
-	int result = 0;
-	for (uint8_t i = 0; i < data.size(); i++)
-	{
-		result += data[i];
-	}
-	return static_cast<std::uint8_t>(result & 0xFF);
+	const auto subnet = settings->get_subnet();
+	const auto octets = address.to_bytes();
+	return address.is_loopback() || std::equal(subnet.begin(), subnet.begin() + 3, octets.begin());
 }
 
-void UdpConnections::handle_incoming_packets()
+void UdpConnections::handle_subnet_packet(std::uint8_t src, std::span<std::uint8_t> data)
 {
-	static std::array<std::uint8_t, 512> rxBuffer;
-	static std::size_t rxIndex = 0;
-
-	// Peek to see if we have any data
-	boost::system::error_code error_code;
-	udp::endpoint sender_endpoint;
-	size_t bytesReceived = udpConnection.receive_from(boost::asio::buffer(rxBuffer.data() + rxIndex, sizeof(rxBuffer) - rxIndex), sender_endpoint, 0, error_code);
-
-	if (error_code == boost::asio::error::would_block)
+	// AgIO (source 0x7F) sends 0xC9 0xC9 IP0 IP1 IP2
+	if ((0x7F != src) || (5 != data.size()) || (0xC9 != data[0]) || (0xC9 != data[1]))
 	{
-		// No data available
+		return;
 	}
-	else if (!error_code)
+
+	const std::array<std::uint8_t, 3> subnet = { data[2], data[3], data[4] };
+	if (!settings->set_subnet(subnet))
 	{
-		rxIndex += bytesReceived;
-		std::uint8_t index = 0;
-
-		while (rxIndex >= 8)
-		{
-			std::uint16_t start = (rxBuffer[index++] << 8) | rxBuffer[index++];
-			if (start == PACKET_START)
-			{
-				std::uint8_t src = rxBuffer[index++];
-				std::uint8_t pgn = rxBuffer[index++];
-				std::uint8_t len = rxBuffer[index++];
-				std::uint8_t crc = rxBuffer[index + len];
-
-				// Check CRC (skip start of packet, but include source, PGN, length and data)
-				// std::uint8_t crcCalc = calculate_crc({ rxBuffer.data() + index - 3, static_cast<size_t>(len) + 3 });
-				// if (crc != crcCalc)
-				// {
-				//  std::cout << "CRC mismatch (for PGN " << static_cast<int>(pgn) << "?), expected " << static_cast<int>(crc) << " but got " << static_cast<int>(crcCalc) << std::endl;
-				// 	rxIndex = 0;
-				// 	break;
-				// }
-
-				if (packetCallback)
-				{
-					packetCallback(src, pgn, { rxBuffer.data() + index, len });
-				}
-				index += len + 1;
-			}
-			else
-			{
-				// Unknown start of message, reset buffer
-				log() << "Unknown start of message: 0x" << std::hex << start << std::dec << std::endl;
-				rxIndex = 0;
-			}
-
-			// Move any remaining data to the front of the buffer
-			if (index < rxIndex)
-			{
-				std::memmove(rxBuffer.data(), rxBuffer.data() + index, rxIndex - index);
-				rxIndex -= index;
-			}
-			else
-			{
-				rxIndex = 0;
-			}
-		}
+		log() << "Could not save the subnet from AOG to settings.json" << std::endl;
 	}
-	else
-	{
-		log() << "Error while receiving data: " << error_code.message() << std::endl;
-	}
-}
-
-void UdpConnections::handle_address_detection()
-{
-	static std::array<std::uint8_t, 512> rxBuffer;
-	static std::size_t rxIndex = 0;
-
-	// Peek to see if we have any data
-	boost::system::error_code error_code;
-	udp::endpoint sender_endpoint;
-	size_t bytesReceived = udpConnectionAddressDetection.receive_from(boost::asio::buffer(rxBuffer.data() + rxIndex, sizeof(rxBuffer) - rxIndex), sender_endpoint, 0, error_code);
-
-	if (error_code == boost::asio::error::would_block)
-	{
-		// No data available
-	}
-	else if (!error_code)
-	{
-		rxIndex += bytesReceived;
-		std::uint8_t index = 0;
-
-		while (rxIndex >= 8)
-		{
-			std::uint16_t start = (rxBuffer[index++] << 8) | rxBuffer[index++];
-			if (start == PACKET_START)
-			{
-				std::uint8_t src = rxBuffer[index++];
-				std::uint8_t pgn = rxBuffer[index++];
-				std::uint8_t len = rxBuffer[index++];
-				std::uint8_t crc = rxBuffer[index + len];
-
-				// Check CRC (skip start of packet, but include source, PGN, length and data)
-				// std::uint8_t crcCalc = calculate_crc({ rxBuffer.data() + index - 3, static_cast<size_t>(len) + 3 });
-				// if (crc != crcCalc)
-				// {
-				// 	std::cout << "CRC mismatch (for PGN " << static_cast<int>(pgn) << "?), expected " << static_cast<int>(crc) << " but got " << static_cast<int>(crcCalc) << std::endl;
-				// 	rxIndex = 0;
-				// 	break;
-				// }
-
-				if (src == 0x7F && pgn == 0xC9 && len == 5 // 127 is source, AGIO, 201 is subnet
-				    && rxBuffer[index++] == 0xC9 && rxBuffer[index++] == 0xC9)
-				{
-					// 7-8-9 is IP0,IP1,IP2
-					settings->set_subnet({ rxBuffer[index++], rxBuffer[index++], rxBuffer[index++] });
-
-					std::cout << "Subnet from AOG: ";
-					std::cout << int(settings->get_subnet()[0]) << ".";
-					std::cout << int(settings->get_subnet()[1]) << ".";
-					std::cout << int(settings->get_subnet()[2]);
-					std::cout << " rebinding UPD connection " << std::endl;
-					udpConnection.close();
-					udpConnection.open(udp::v4());
-					udpConnection.set_option(boost::asio::socket_base::broadcast(true));
-					udpConnection.set_option(boost::asio::socket_base::reuse_address(true));
-					udpConnection.non_blocking(true);
-					udpConnection.bind(get_local_endpoint());
-
-					index += len - 4;
-				}
-				else
-				{
-					index += len + 1;
-				}
-			}
-			else
-			{
-				// Unknown start of message, reset buffer
-				log() << "Unknown start of message: 0x" << std::hex << start << std::dec << std::endl;
-				rxIndex = 0;
-			}
-
-			// Move any remaining data to the front of the buffer
-			if (index < rxIndex)
-			{
-				std::memmove(rxBuffer.data(), rxBuffer.data() + index, rxIndex - index);
-				rxIndex -= index;
-			}
-			else
-			{
-				rxIndex = 0;
-			}
-		}
-	}
-	else
-	{
-		log() << "Error while receiving data: " << error_code.message() << std::endl;
-	}
-}
-
-bool UdpConnections::send(std::uint8_t src, std::uint8_t pgn, std::span<std::uint8_t> data)
-{
-	std::array<std::uint8_t, 512> txBuffer;
-	std::size_t index = 0;
-
-	txBuffer[index++] = PACKET_START >> 8;
-	txBuffer[index++] = PACKET_START & 0xFF;
-	txBuffer[index++] = src;
-	txBuffer[index++] = pgn;
-	txBuffer[index++] = data.size();
-	std::copy(data.begin(), data.end(), txBuffer.begin() + index);
-	index += data.size();
-
-	txBuffer[index] = calculate_crc({ txBuffer.data() + 2, index - 2 });
-
-	auto subnet = settings->get_subnet();
-	boost::asio::ip::address_v4 broadcast_address = boost::asio::ip::make_address_v4(std::to_string(subnet[0]) + "." +
-	                                                                                 std::to_string(subnet[1]) + "." +
-	                                                                                 std::to_string(subnet[2]) + ".255");
-
-	udp::endpoint broadcast_endpoint(broadcast_address, 9999);
-	try
-	{
-		udpConnection.send_to(boost::asio::buffer(txBuffer, index + 1), broadcast_endpoint);
-	}
-	catch (const boost::system::system_error &e)
-	{
-		// Probably wrong subnet, ignore
-		return false;
-	}
-	return true;
+	localAddress = get_local_address();
+	ignoredSenders.clear();
+	log() << "Subnet from AOG: " << int(subnet[0]) << "." << int(subnet[1]) << "." << int(subnet[2])
+	      << ", local address " << localAddress.to_string() << std::endl;
 }
