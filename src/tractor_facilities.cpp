@@ -522,7 +522,7 @@ bool TractorFacilities::on_time_date_request(
 	const bool sent = isobus::CANNetworkManager::CANNetwork.send_can_message(PGN_TIME_DATE, payload.data(), payload.size(), self->tecuCF);
 	if (sent && !self->timeDateRequestLogged.exchange(true))
 	{
-		std::cout << "[" << get_timestamp() << "] [TractorFacilities] Answering requests for PGN 65254 (Time/Date) from the PC clock." << std::endl;
+		isobus::CANStackLogger::info("[TractorFacilities] Answering requests for PGN 65254 (Time/Date) from the PC clock."); // CAN thread: async log
 	}
 	return sent;
 }
