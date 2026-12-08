@@ -417,12 +417,12 @@ bool TractorFacilities::send_facilities_response(ResponseReason reason)
 		{
 			reasonText = "required facilities";
 		}
-		std::cout << "[" << get_timestamp() << "] [TractorFacilities] Sent PGN 65033 (" << reasonText << "): ["
-		          << hex.str() << "]" << std::endl;
+		// Also runs on the CAN thread (PGN 65032 / 65033 requests): go through the async log, not std::cout
+		isobus::CANStackLogger::info(std::string("[TractorFacilities] Sent PGN 65033 (") + reasonText + "): [" + hex.str() + "]");
 	}
 	else
 	{
-		std::cout << "[" << get_timestamp() << "] [TractorFacilities] Failed to send PGN 65033." << std::endl;
+		isobus::CANStackLogger::warn("[TractorFacilities] Failed to send PGN 65033.");
 	}
 	return sent;
 }
@@ -465,8 +465,8 @@ bool TractorFacilities::on_pgn_request(
 				hex << ' ';
 			hex << "0x" << static_cast<int>(payload[i]);
 		}
-		std::cout << "[" << get_timestamp() << "] [TractorFacilities] PGN 65033 requested by SA "
-		          << static_cast<int>(sa) << ", advertising facilities: [" << hex.str() << "]" << std::endl;
+		isobus::CANStackLogger::info("[TractorFacilities] PGN 65033 requested by SA " + std::to_string(static_cast<int>(sa)) +
+		                             ", advertising facilities: [" + hex.str() + "]");
 	}
 
 	return self->send_facilities_response(ResponseReason::Requested);
