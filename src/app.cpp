@@ -453,7 +453,7 @@ void Application::setup_task_controller_server()
 	languageInterface.set_country_code(settings->get_country_code());
 	tcServer->initialize();
 	tcServer->set_section_control_on_connect(settings->is_section_control_on_connect());
-	tcServer->set_task_totals_active(true); // TODO: make this dynamic based on status in AOG
+	tcServer->set_task_totals_active(true); // stays on for an AOG that never sends PGN 0xF3
 	tcFunctionalities = std::make_unique<isobus::ControlFunctionFunctionalities>(tcCF);
 	tcFunctionalities->set_functionality_is_supported(
 	  isobus::ControlFunctionFunctionalities::Functionalities::TaskControllerBasicServer,
@@ -892,6 +892,8 @@ void Application::setup_udp_connections()
 			lastAogPacketMs = isobus::SystemTiming::get_timestamp_ms();
 			const std::string fieldName(data.begin(), data.end());
 			aogSendsFieldName = true;
+			// The stack sends the latest value, at most every 200 ms, so a close and reopen inside that window reaches clients as one unbroken 1
+			tcServer->set_task_totals_active(!fieldName.empty());
 			if (fieldName.empty())
 			{
 				if (!openFieldName.empty())
