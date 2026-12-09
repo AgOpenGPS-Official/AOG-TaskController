@@ -13,6 +13,7 @@
 #include "isobus/hardware_integration/can_hardware_interface.hpp"
 #include "isobus/isobus/can_internal_control_function.hpp"
 #include "isobus/isobus/can_network_manager.hpp"
+#include "isobus/isobus/can_parameter_group_number_request_protocol.hpp"
 #include "isobus/isobus/isobus_device_descriptor_object_pool_helpers.hpp"
 #include "isobus/isobus/isobus_preferred_addresses.hpp"
 #include "isobus/isobus/isobus_standard_data_description_indices.hpp"
@@ -21,6 +22,7 @@
 #include "isobus/utility/system_timing.hpp"
 
 #include "task_controller.hpp"
+#include "tractor_facilities.hpp"
 
 #include "AOG_TC.iop.h"
 
@@ -29,6 +31,8 @@
 #include <algorithm>
 #include <iomanip>
 #include <iostream>
+#include <mutex>
+#include <set>
 #include <span>
 #include <sstream>
 #include <thread>
@@ -42,6 +46,79 @@ static std::string format_hex_address(std::uint8_t address)
 	std::ostringstream value;
 	value << "0x" << std::hex << std::uppercase << std::setw(2) << std::setfill('0') << static_cast<int>(address);
 	return value.str();
+}
+
+// Repetition-rate diagnostics are logged once per (source address, PGN,
+// addressed/broadcast) combination, so a node that keeps sending PGN 0xCC00
+// cannot flood the log or slow down the CAN callback thread.
+static bool should_log_repetition_rate_request(std::uint8_t srcAddr, std::uint32_t requestedPGN, bool broadcast)
+{
+	static std::mutex loggedMutex;
+	static std::set<std::uint64_t> logged;
+	const std::uint64_t key = (static_cast<std::uint64_t>(broadcast) << 32) |
+	  (static_cast<std::uint64_t>(srcAddr) << 24) |
+	  (requestedPGN & 0x00FFFFFFu);
+	std::lock_guard<std::mutex> lock(loggedMutex);
+	return logged.insert(key).second;
+}
+
+// Diagnostic callback: log any Request for Repetition Rate (PGN 0xCC00)
+// that is properly addressed to one of our control functions.  We never
+// comply (return false) – this is purely for bus analysis.
+static bool log_repetition_rate_request(
+  std::uint32_t requestedPGN,
+  std::shared_ptr<isobus::ControlFunction> requestingCF,
+  std::shared_ptr<isobus::ControlFunction> /*targetCF*/,
+  std::uint32_t repetitionRate,
+  void * /*parentPointer*/)
+{
+	std::uint8_t srcAddr = requestingCF ? requestingCF->get_address() : 0xFF;
+	if (should_log_repetition_rate_request(srcAddr, requestedPGN, false))
+	{
+		log("Diag") << "Repetition-rate request from SA "
+		            << static_cast<int>(srcAddr)
+		            << ": PGN " << requestedPGN
+		            << " (0x" << std::hex << requestedPGN << std::dec
+		            << "), rate=" << repetitionRate << " ms (further requests from this SA for this PGN are not logged)" << std::endl;
+	}
+	return false; // We don't comply; just logging.
+}
+
+// Diagnostic callback: log broadcast PGN 0xCC00 messages that AgIsoStack
+// warns about ("malformed or broadcast request for repetition rate").
+// These bypass the per-ICF callback, so we catch them with a global
+// PGN listener.
+static void log_broadcast_repetition_rate(
+  const isobus::CANMessage &message,
+  void * /*parentPointer*/)
+{
+	const auto &data = message.get_data();
+	if (data.size() < 8)
+	{
+		return;
+	}
+
+	auto sourceCF = message.get_source_control_function();
+	std::uint8_t srcAddr = sourceCF ? sourceCF->get_address() : 0xFF;
+
+	// PGN is a 3-byte little-endian value at bytes 0-2.
+	std::uint32_t requestedPGN =
+	  static_cast<std::uint32_t>(data[0]) |
+	  (static_cast<std::uint32_t>(data[1]) << 8) |
+	  (static_cast<std::uint32_t>(data[2]) << 16);
+	std::uint16_t requestedRate =
+	  static_cast<std::uint16_t>(data[3]) |
+	  (static_cast<std::uint16_t>(data[4]) << 8);
+
+	if (should_log_repetition_rate_request(srcAddr, requestedPGN, true))
+	{
+		log("Diag") << "Broadcast repetition-rate request from SA "
+		            << static_cast<int>(srcAddr)
+		            << ": PGN " << requestedPGN
+		            << " (0x" << std::hex << requestedPGN << std::dec
+		            << "), rate=" << requestedRate << " ms"
+		            << " (broadcast – AgIsoStack will warn and ignore; further requests from this SA for this PGN are not logged)" << std::endl;
+	}
 }
 
 // Enumerate and log all Control Functions on the bus
@@ -204,13 +281,9 @@ bool Application::setup_can_hardware()
 
 	isobus::CANNetworkManager::CANNetwork.get_configuration().set_number_of_packets_per_cts_message(255);
 
-	// Start CAN network and allow a brief update window to observe bus CFs
-	auto busDiscoveryWindowStart = isobus::SystemTiming::get_timestamp_ms();
-	while (isobus::SystemTiming::get_time_elapsed_ms(busDiscoveryWindowStart) < 100)
-	{
-		isobus::CANNetworkManager::CANNetwork.update();
-		std::this_thread::sleep_for(std::chrono::milliseconds(10));
-	}
+	// start() runs CANNetwork.update() on the stack's own thread; calling it from here as well would run it on two
+	// threads at once. Waiting is enough for that thread to see the control functions already on the bus.
+	std::this_thread::sleep_for(std::chrono::milliseconds(100));
 
 	return true;
 }
@@ -253,7 +326,6 @@ bool Application::setup_control_functions()
 
 	while (isobus::SystemTiming::get_time_elapsed_ms(tcClaimWaitStart) < MAX_ADDRESS_CLAIM_WAIT_MS)
 	{
-		isobus::CANNetworkManager::CANNetwork.update();
 		if (tcCF->get_address_valid())
 		{
 			tcAddressClaimed = true;
@@ -278,13 +350,7 @@ bool Application::setup_control_functions()
 	{
 		auto remainingDelay = MINIMUM_ADDRESS_CLAIM_DELAY_MS - tcClaimElapsedMs;
 		log("Init") << "Waiting " << remainingDelay << "ms after address claim (J1939-81 250ms rule)..." << std::endl;
-		// Process CAN messages during the delay to prevent timeouts
-		auto delayStart = isobus::SystemTiming::get_timestamp_ms();
-		while (isobus::SystemTiming::get_time_elapsed_ms(delayStart) < remainingDelay)
-		{
-			isobus::CANNetworkManager::CANNetwork.update();
-			std::this_thread::sleep_for(std::chrono::milliseconds(10));
-		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(remainingDelay));
 	}
 
 	// Create TECU control function
@@ -298,13 +364,11 @@ bool Application::setup_control_functions()
 		// Wait for TECU address claim with minimum 250ms delay per J1939-81 section 4.4.4.1
 		log("Init") << "Tractor ECU control function created, waiting for address claim..." << std::endl;
 
-		// Update the network manager to process TECU CF claiming
 		int tecuClaimAttempts = 0;
 		const int MAX_TECU_CLAIM_ATTEMPTS = 50; // 5 seconds max
 		while (!tecuCF->get_address_valid() && tecuClaimAttempts < MAX_TECU_CLAIM_ATTEMPTS)
 		{
 			std::this_thread::sleep_for(std::chrono::milliseconds(100));
-			isobus::CANNetworkManager::CANNetwork.update();
 			tecuClaimAttempts++;
 		}
 
@@ -321,13 +385,7 @@ bool Application::setup_control_functions()
 			{
 				auto remainingDelay = MINIMUM_ADDRESS_CLAIM_DELAY_MS - tecuClaimElapsedMs;
 				log("Init") << "Waiting " << remainingDelay << "ms after TECU address claim (J1939-81 250ms rule)..." << std::endl;
-				// Process CAN messages during the delay to prevent timeouts
-				auto delayStart = isobus::SystemTiming::get_timestamp_ms();
-				while (isobus::SystemTiming::get_time_elapsed_ms(delayStart) < remainingDelay)
-				{
-					isobus::CANNetworkManager::CANNetwork.update();
-					std::this_thread::sleep_for(std::chrono::milliseconds(10));
-				}
+				std::this_thread::sleep_for(std::chrono::milliseconds(remainingDelay));
 			}
 		}
 		else
@@ -382,7 +440,7 @@ void Application::setup_task_controller_server()
 	languageInterface.set_country_code(settings->get_country_code());
 	tcServer->initialize();
 	tcServer->set_section_control_on_connect(settings->is_section_control_on_connect());
-	tcServer->set_task_totals_active(true); // TODO: make this dynamic based on status in AOG
+	tcServer->set_task_totals_active(true); // stays on for an AOG that never sends PGN 0xF3
 	tcFunctionalities = std::make_unique<isobus::ControlFunctionFunctionalities>(tcCF);
 	tcFunctionalities->set_functionality_is_supported(
 	  isobus::ControlFunctionFunctionalities::Functionalities::TaskControllerBasicServer,
@@ -433,6 +491,29 @@ void Application::setup_tecu_interfaces()
 		nmea2000MessageInterface = std::make_unique<isobus::NMEA2000MessageInterface>(tecuCF, settings->is_nmea_send_enabled(), false, false, false, false, false, false);
 		nmea2000MessageInterface->initialize();
 		log("Init") << "NMEA2000 Message Interface created and initialized." << std::endl;
+
+		// Initialize Tractor Facilities (PGN 65033 / 65032)
+		tractorFacilities = std::make_unique<TractorFacilities>(tecuCF, settings);
+		tractorFacilities->set_speed_messages_interface(speedMessagesInterface.get());
+		tractorFacilities->set_nmea2000_message_interface(nmea2000MessageInterface.get());
+		if (!tractorFacilities->initialize())
+		{
+			// The power-up broadcast still goes out from update(), but PGN 65033
+			// requests will be NACKed by the stack because no callback is registered.
+			log("Warning") << "Tractor Facilities PGN 65033 request handler not registered; requests for PGN 65033 will not be answered." << std::endl;
+		}
+
+		// Register repetition-rate diagnostic on the TECU's PGN request protocol
+		auto tecuPgnReq = tecuCF->get_pgn_request_protocol().lock();
+		if (tecuPgnReq)
+		{
+			tecuPgnReq->register_request_for_repetition_rate_callback(
+			  static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::Any), &log_repetition_rate_request, nullptr);
+		}
+
+		// Also catch broadcast PGN 0xCC00 messages that AgIsoStack warns about
+		isobus::CANNetworkManager::CANNetwork.add_global_parameter_group_number_callback(
+		  0xCC00 /* RequestForRepetitionRate */, &log_broadcast_repetition_rate, nullptr);
 	}
 	else
 	{
@@ -559,6 +640,8 @@ void Application::setup_udp_connections()
 			// name at offset 5+" layout does not match what AOG actually sends — the
 			// payload was exactly N raw UTF-8 name bytes, nothing else. An empty
 			// payload means the field is closed.
+			// The stack sends the latest value, at most every 200 ms, so a close and reopen inside that window reaches clients as one unbroken 1
+			tcServer->set_task_totals_active(!data.empty());
 			if (data.empty())
 			{
 				if (hasActiveField)
@@ -741,6 +824,19 @@ bool Application::update()
 	}
 	if (nmea2000MessageInterface)
 		nmea2000MessageInterface->update();
+
+	// Transmit PGN 65033 once on power-up (ISO 11783-7 B.24.3 repetition
+	// rate: "on power-up, and then on request").
+	// The send fails until the TECU has claimed an address (or if the transmit queue rejects it),
+	// so only stop once it went out and retry once a second until then.
+	static std::uint32_t lastFacilitiesAttemptMs = 0;
+	if (!tractorFacilitiesSentOnPowerUp && tractorFacilities &&
+	    isobus::SystemTiming::time_expired_ms(lastFacilitiesAttemptMs, 1000))
+	{
+		lastFacilitiesAttemptMs = isobus::SystemTiming::get_timestamp_ms();
+		tractorFacilitiesSentOnPowerUp = tractorFacilities->send_facilities_response();
+	}
+
 	if (vtClient)
 		update_vt_client();
 
@@ -1292,37 +1388,10 @@ void Application::setup_vt_client()
 	vtClient->set_object_pool_scaling(0, ISO_MASK_SIZE, ISO_DESIGNATOR_HEIGHT);
 
 	vtClient->get_vt_soft_key_event_dispatcher().add_listener([this](const isobus::VirtualTerminalClient::VTKeyEvent &event) {
-		if (event.keyEvent != isobus::VirtualTerminalClient::KeyActivationCode::ButtonPressedOrLatched)
+		if (event.keyEvent == isobus::VirtualTerminalClient::KeyActivationCode::ButtonPressedOrLatched)
 		{
-			return;
-		}
-
-		std::uint16_t targetMask = 0xFFFF;
-		switch (event.objectID)
-		{
-			case NavStatus:
-				targetMask = DataMask_1000;
-				break;
-			case NavNetwork:
-				targetMask = DataMask_Network;
-				break;
-			case NavImplement:
-				targetMask = DataMask_Implement;
-				break;
-			case NavDiagnostics:
-				targetMask = DataMask_Diagnostics;
-				break;
-			case NavConfig:
-				targetMask = DataMask_Config;
-				break;
-			default:
-				break;
-		}
-
-		if (targetMask != 0xFFFF)
-		{
-			vtClient->send_change_active_mask(WorkingSet_0, targetMask);
-			log("VT") << "Navigating to mask " << targetMask << std::endl;
+			const std::lock_guard<std::mutex> lock(vtEventsMutex);
+			pendingVtSoftKey = event.objectID;
 		}
 	});
 	vtClient->get_vt_button_event_dispatcher().add_listener([](const isobus::VirtualTerminalClient::VTKeyEvent &event) {
@@ -1335,53 +1404,10 @@ void Application::setup_vt_client()
 	vtUpdateHelper->add_tracked_numeric_value(ConfigTecuEnabled, settings->is_tecu_enabled());
 
 	vtClient->get_vt_change_numeric_value_event_dispatcher().add_listener([this](const isobus::VirtualTerminalClient::VTChangeNumericValueEvent &event) {
-		const std::uint16_t objectID = event.objectID;
-		const std::uint32_t value = event.value;
-		const bool enabled = (value != 0);
-		bool handled = true;
-		bool saved = true;
-		switch (objectID)
+		if (event.objectID == ConfigNmeaSend || event.objectID == ConfigTecuEnabled)
 		{
-			case ConfigNmeaSend:
-				if (nmea2000MessageInterface)
-				{
-					saved = settings->set_nmea_send_enabled(enabled);
-					if (saved)
-					{
-						nmea2000MessageInterface->set_enable_sending_cog_sog_cyclically(enabled);
-					}
-				}
-				else
-				{
-					saved = false;
-				}
-				break;
-			case ConfigTecuEnabled:
-				saved = settings->set_tecu_enabled(enabled);
-				break;
-			default:
-				handled = false;
-				break;
-		}
-		if (handled)
-		{
-			log("VT") << (saved ? "Saved" : "Failed to save") << " configuration object " << objectID << " = " << enabled << std::endl;
-		}
-		if (handled && !saved)
-		{
-			bool storedValue = false;
-			switch (objectID)
-			{
-				case ConfigNmeaSend:
-					storedValue = settings->is_nmea_send_enabled();
-					break;
-				case ConfigTecuEnabled:
-					storedValue = settings->is_tecu_enabled();
-					break;
-				default:
-					break;
-			}
-			vtClient->send_change_numeric_value(objectID, storedValue ? 1U : 0U);
+			const std::lock_guard<std::mutex> lock(vtEventsMutex);
+			pendingVtValues[event.objectID] = event.value;
 		}
 	});
 	vtUpdateHelper->initialize();
@@ -1526,6 +1552,7 @@ void Application::update_vt_client()
 	}
 
 	vtClient->update();
+	process_vt_events();
 
 	if (!vtClient->get_is_connected())
 	{
@@ -1563,6 +1590,107 @@ void Application::update_vt_client()
 		return;
 	}
 	update_vt_status_strings(aogConnected);
+}
+
+void Application::process_vt_events()
+{
+	std::optional<std::uint16_t> softKey;
+	std::map<std::uint16_t, std::uint32_t> values;
+	{
+		const std::lock_guard<std::mutex> lock(vtEventsMutex);
+		softKey.swap(pendingVtSoftKey);
+		values.swap(pendingVtValues);
+	}
+	for (const auto &[objectID, value] : values)
+	{
+		handle_vt_numeric_value(objectID, value);
+	}
+	// Queued VT commands survive a reconnect, so a press from before a VT timeout would change the mask in the next session
+	if (softKey && vtClient->get_is_connected())
+	{
+		handle_vt_soft_key(*softKey);
+	}
+}
+
+void Application::handle_vt_soft_key(std::uint16_t objectID)
+{
+	std::uint16_t targetMask = 0xFFFF;
+	switch (objectID)
+	{
+		case NavStatus:
+			targetMask = DataMask_1000;
+			break;
+		case NavNetwork:
+			targetMask = DataMask_Network;
+			break;
+		case NavImplement:
+			targetMask = DataMask_Implement;
+			break;
+		case NavDiagnostics:
+			targetMask = DataMask_Diagnostics;
+			break;
+		case NavConfig:
+			targetMask = DataMask_Config;
+			break;
+		default:
+			break;
+	}
+
+	if (targetMask != 0xFFFF)
+	{
+		vtClient->send_change_active_mask(WorkingSet_0, targetMask);
+		log("VT") << "Navigating to mask " << targetMask << std::endl;
+	}
+}
+
+void Application::handle_vt_numeric_value(std::uint16_t objectID, std::uint32_t value)
+{
+	const bool enabled = (value != 0);
+	bool handled = true;
+	bool saved = true;
+	switch (objectID)
+	{
+		case ConfigNmeaSend:
+			if (nmea2000MessageInterface)
+			{
+				saved = settings->set_nmea_send_enabled(enabled);
+				if (saved)
+				{
+					nmea2000MessageInterface->set_enable_sending_cog_sog_cyclically(enabled);
+				}
+			}
+			else
+			{
+				saved = false;
+			}
+			break;
+		case ConfigTecuEnabled:
+			saved = settings->set_tecu_enabled(enabled);
+			break;
+		default:
+			handled = false;
+			break;
+	}
+	if (handled)
+	{
+		log("VT") << (saved ? "Saved" : "Failed to save") << " configuration object " << objectID << " = " << enabled << std::endl;
+	}
+	if (handled && !saved)
+	{
+		bool storedValue = false;
+		switch (objectID)
+		{
+			case ConfigNmeaSend:
+				storedValue = settings->is_nmea_send_enabled();
+				break;
+			case ConfigTecuEnabled:
+				storedValue = settings->is_tecu_enabled();
+				break;
+			default:
+				break;
+		}
+		vtClient->send_change_numeric_value(objectID, storedValue ? 1U : 0U);
+	}
 }
 
 void Application::update_vt_status_strings(bool aogConnected)
