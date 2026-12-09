@@ -29,6 +29,7 @@
 #include "logging_utils.hpp"
 #include "settings.hpp"
 #include "task_controller.hpp"
+#include "tractor_facilities.hpp"
 #include "udp_connections.hpp"
 
 class Application
@@ -107,6 +108,7 @@ private:
 	std::shared_ptr<isobus::InternalControlFunction> tecuCF = nullptr;
 	std::unique_ptr<isobus::SpeedMessagesInterface> speedMessagesInterface;
 	std::unique_ptr<isobus::NMEA2000MessageInterface> nmea2000MessageInterface;
+	std::unique_ptr<TractorFacilities> tractorFacilities;
 	std::unique_ptr<isobus::ControlFunctionFunctionalities> tecuFunctionalities;
 	std::unique_ptr<isobus::ControlFunctionFunctionalities> tcFunctionalities;
 	std::shared_ptr<isobus::VirtualTerminalClient> vtClient;
@@ -133,6 +135,8 @@ private:
 	static constexpr std::uint32_t GNSS_QUALITY_TIMEOUT_MS = 2000; ///< No PGN 0xD6 for this long = fix quality unknown
 	DistanceCounter distanceCounter;
 	std::uint32_t lastAogPacketMs = 0;
+
+	bool tractorFacilitiesSentOnPowerUp = false;
 
 	/// @brief AOG opened a field: switch section control on, as if AOG's SC button was pressed (if enabled in settings)
 	/// @param how What showed the field opening, for the log
