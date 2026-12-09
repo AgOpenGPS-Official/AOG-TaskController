@@ -675,8 +675,11 @@ bool Application::update()
 	{
 		tcServer->request_measurement_commands();
 		warn_if_late("tcServer->update()", lastTcServerUpdateCallMs, 200);
+		// Taken before update(): a reconnecting client's Working Set Master can still be queued when its
+		// first Client Task arrives, and only after update() has processed it is the client active
+		const auto staleCandidates = tcServer->take_stale_client_candidates();
 		tcServer->update();
-		recover_stale_clients();
+		recover_stale_clients(staleCandidates);
 	}
 	if (tcFunctionalities)
 		tcFunctionalities->update();
@@ -777,8 +780,15 @@ bool Application::update()
 	if (isobus::SystemTiming::time_expired_ms(lastHeartbeatTransmit, 100))
 	{
 		bool anyClientWithSections = false;
+		// While quiet the implements are reconnecting and their reports are discarded: report no sections,
+		// so AOG maps coverage on its own instead of from the last known states
+		const bool tcQuietNow = is_tc_quiet();
 		for (auto &client : tcServer->get_clients())
 		{
+			if (tcQuietNow)
+			{
+				break;
+			}
 			auto &state = client.second;
 
 			// Skip clients with no sections (e.g., tractors or non-implement devices)
@@ -1004,6 +1014,7 @@ void Application::start_tc_quiet_period(const std::string &reason)
 {
 	tcQuietUntilMs = isobus::SystemTiming::get_timestamp_ms() + TC_QUIET_PERIOD_MS;
 	tcQuiet = true;
+	tcServer->set_quiet(true);
 	log("TC") << "Holding TC Status for " << TC_QUIET_PERIOD_MS << " ms (" << reason
 	          << ") so connected implements drop their connection and reconnect" << std::endl;
 }
@@ -1020,11 +1031,12 @@ bool Application::is_tc_quiet()
 		return true;
 	}
 	tcQuiet = false;
+	tcServer->set_quiet(false);
 	log("TC") << "Quiet period over, sending TC Status again" << std::endl;
 	return false;
 }
 
-void Application::recover_stale_clients()
+void Application::recover_stale_clients(const std::vector<std::shared_ptr<isobus::ControlFunction>> &candidates)
 {
 	// A client that reconnected gets its full number of recovery attempts back for a later stale episode
 	if (!staleClientRecoveries.empty())
@@ -1038,7 +1050,7 @@ void Application::recover_stale_clients()
 		}
 	}
 
-	for (const auto &client : tcServer->take_stale_clients())
+	for (const auto &client : tcServer->find_stale_clients(candidates))
 	{
 		const std::uint64_t name = client->get_NAME().get_full_name();
 		std::ostringstream clientText;

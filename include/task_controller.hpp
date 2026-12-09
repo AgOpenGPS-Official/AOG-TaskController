@@ -135,15 +135,24 @@ public:
 	void send_gnss_quality(std::uint8_t quality);
 
 	/// @brief Starts watching for clients that talk to us as if connected although we do not know them.
-	/// See take_stale_clients(). Call once, after initialize().
+	/// See find_stale_clients(). Call once, after initialize().
 	void start_stale_client_detection();
 
-	/// @brief Returns the clients that sent us a Client Task or Value message since the last call without
-	/// being one of our active clients. Such a client still believes it is connected (typically because the
-	/// TC restarted faster than the client's 6 s TC Status timeout) and the stack ignores or NACKs it until
-	/// it reconnects, which it will not do while it keeps seeing our TC Status.
-	/// Call from the thread that calls update().
-	std::vector<std::shared_ptr<isobus::ControlFunction>> take_stale_clients();
+	/// @brief Takes the clients that sent us a Client Task or Value message since the last call.
+	/// Call right before update() and pass the result to find_stale_clients() after it. update() then has
+	/// processed every message that arrived before these, such as the Working Set Master message a
+	/// reconnecting client sends just before its first Client Task.
+	std::vector<std::shared_ptr<isobus::ControlFunction>> take_stale_client_candidates();
+
+	/// @brief Returns the candidates that are not one of our active clients. Such a client still believes
+	/// it is connected (typically because the TC restarted faster than the client's 6 s TC Status timeout)
+	/// and the stack ignores or NACKs it until it reconnects, which it will not do while it keeps seeing
+	/// our TC Status. Call from the thread that calls update(), after update().
+	std::vector<std::shared_ptr<isobus::ControlFunction>> find_stale_clients(const std::vector<std::shared_ptr<isobus::ControlFunction>> &candidates);
+
+	/// @brief While quiet, nothing is sent to implements: AOG's section demand and SC state are only
+	/// recorded, and implements get them when they reconnect. See Application::start_tc_quiet_period().
+	void set_quiet(bool quiet);
 
 	/// @brief Drops the stale client candidates collected so far, e.g. ones that arrived while the TC was quiet
 	void clear_stale_clients();
@@ -167,6 +176,7 @@ private:
 
 	std::map<std::shared_ptr<isobus::ControlFunction>, ClientState> clients;
 	std::map<std::shared_ptr<isobus::ControlFunction>, std::deque<std::vector<std::uint8_t>>> uploadedPools;
+	bool quiet = false; ///< See set_quiet(). Guarded by clientsMutex
 	bool desiredSectionControlEnabled = false; ///< Applied to implements when they connect; follows AOG's ISOBUS SC button. Guarded by clientsMutex
 	bool sectionControlOnConnect = false; ///< Whether desiredSectionControlEnabled is applied on connect at all. Guarded by clientsMutex
 
@@ -186,7 +196,7 @@ private:
 	mutable std::recursive_mutex clientsMutex;
 
 	/// @brief Sources of Client Task / Value messages to us, collected on the CAN thread and checked
-	/// against the active clients in take_stale_clients(). Guarded by staleCandidatesMutex.
+	/// against the active clients in find_stale_clients(). Guarded by staleCandidatesMutex.
 	std::vector<std::shared_ptr<isobus::ControlFunction>> staleCandidates;
 	std::mutex staleCandidatesMutex;
 	bool staleClientDetectionStarted = false;

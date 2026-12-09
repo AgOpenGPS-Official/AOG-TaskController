@@ -67,7 +67,7 @@ private:
 	/// @param reason Logged, so the log shows why clients are about to reconnect
 	void start_tc_quiet_period(const std::string &reason);
 	bool is_tc_quiet(); ///< Also ends an expired quiet period
-	void recover_stale_clients();
+	void recover_stale_clients(const std::vector<std::shared_ptr<isobus::ControlFunction>> &candidates);
 
 	/// @brief Logs AOG's section demand (PGN 229) when it changed, at most every SECTION_DEMAND_LOG_INTERVAL_MS
 	void log_section_demand();

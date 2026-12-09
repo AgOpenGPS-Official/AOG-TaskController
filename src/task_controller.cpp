@@ -406,15 +406,18 @@ void MyTCServer::on_process_data_for_stale_check(const isobus::CANMessage &messa
 	}
 }
 
-std::vector<std::shared_ptr<isobus::ControlFunction>> MyTCServer::take_stale_clients()
+std::vector<std::shared_ptr<isobus::ControlFunction>> MyTCServer::take_stale_client_candidates()
 {
 	std::vector<std::shared_ptr<isobus::ControlFunction>> candidates;
-	{
-		std::lock_guard<std::mutex> lock(staleCandidatesMutex);
-		candidates.swap(staleCandidates);
-	}
+	std::lock_guard<std::mutex> lock(staleCandidatesMutex);
+	candidates.swap(staleCandidates);
+	return candidates;
+}
 
-	// update() has processed the stack's queue by now, so a client that just connected is already active
+std::vector<std::shared_ptr<isobus::ControlFunction>> MyTCServer::find_stale_clients(const std::vector<std::shared_ptr<isobus::ControlFunction>> &candidates)
+{
+	// The candidates were taken before update(), which has now processed everything that arrived before
+	// them, so a client that just reconnected is already active
 	std::vector<std::shared_ptr<isobus::ControlFunction>> staleClients;
 	for (const auto &candidate : candidates)
 	{
@@ -1001,6 +1004,10 @@ void MyTCServer::update_section_states(std::vector<bool> &sectionStates)
 	{
 		lastSectionDemandMs = 1; // 0 means "never"
 	}
+	if (quiet)
+	{
+		return; // Only record the demand; implements get it when they reconnect
+	}
 	for (auto &client : clients)
 	{
 		auto &state = client.second;
@@ -1044,10 +1051,20 @@ void MyTCServer::update_section_states(std::vector<bool> &sectionStates)
 	}
 }
 
+void MyTCServer::set_quiet(bool isQuiet)
+{
+	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
+	quiet = isQuiet;
+}
+
 void MyTCServer::update_section_control_enabled(bool enabled)
 {
 	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
 	desiredSectionControlEnabled = enabled;
+	if (quiet)
+	{
+		return; // Implements are reconnecting; they get the desired state when they connect
+	}
 	for (auto &client : clients)
 	{
 		apply_section_control_state(client.first, client.second, enabled);
@@ -1108,6 +1125,10 @@ void MyTCServer::send_gnss_quality(std::uint8_t quality)
 {
 	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
 	constexpr auto DDI = isobus::DataDescriptionIndex::GNSSQuality;
+	if (quiet)
+	{
+		return;
+	}
 	for (auto &client : clients)
 	{
 		if (client.second.has_element_number_for_ddi(DDI))
