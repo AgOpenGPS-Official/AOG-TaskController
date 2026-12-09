@@ -10,6 +10,7 @@
 #pragma once
 
 #include <boost/asio.hpp>
+#include <set>
 #include <span>
 #include "settings.hpp"
 
@@ -56,11 +57,6 @@ public:
 	void handle_incoming_packets();
 
 	/**
-     * @brief Handle address detection
-     */
-	void handle_address_detection();
-
-	/**
      * @brief Send packet to AOG
      * @param src The source of the packet
      * @param pgn The PGN of the packet
@@ -70,30 +66,38 @@ public:
 	bool send(std::uint8_t src, std::uint8_t pgn, std::span<std::uint8_t> data);
 
 	/**
-	 * @brief Get the IPv4 address used by the AOG UDP connection
-	 * @return The bound address, or "not available" if the socket is not open
+	 * @brief Get the local IPv4 address on the AOG subnet
+	 * @return The address, 127.0.0.1 when no interface matches the subnet, or "not available" if the socket is not open
 	 */
-	std::string get_bound_ip_address() const;
+	std::string get_local_ip_address() const;
 
 private:
 	static const std::size_t MAX_PACKET_SIZE = 512; // Mostly arbitrary, but should be large enough to hold any packet
-	static const std::uint16_t PACKET_START = 0x8081; // Start of packet
+	static const std::size_t MAX_DATAGRAMS_PER_UPDATE = 16; // Drains AgIO's backlog without letting a flood stall the rest of update()
 
 	/**
-     * @brief Get the local endpoint
-     * @return The local endpoint
+     * @brief Find the local IPv4 address on the configured subnet
+     * @return That address, or 127.0.0.1 when no interface matches
      */
-	udp::endpoint get_local_endpoint() const;
+	boost::asio::ip::address_v4 get_local_address() const;
 
 	/**
-      * @brief Calculate CRC for data
-      * @param data The data to calculate the CRC for
-      * @return The calculated CRC
-      */
-	std::uint8_t calculate_crc(std::span<std::uint8_t> data);
+     * @brief Whether packets from this address are passed on: loopback, or inside the configured /24
+     * @param address The sender's address
+     * @return True if the sender is trusted
+     */
+	bool is_trusted_sender(const boost::asio::ip::address_v4 &address) const;
+
+	/**
+     * @brief Adopt the subnet announced by AgIO (PGN 0xC9)
+     * @param src The source of the packet
+     * @param data The data of the packet
+     */
+	void handle_subnet_packet(std::uint8_t src, std::span<std::uint8_t> data);
 
 	PacketCallback packetCallback = nullptr;
 	std::shared_ptr<Settings> settings;
 	udp::socket udpConnection;
-	udp::socket udpConnectionAddressDetection;
+	boost::asio::ip::address_v4 localAddress;
+	std::set<boost::asio::ip::address_v4> ignoredSenders;
 };
