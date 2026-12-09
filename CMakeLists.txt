@@ -92,7 +92,7 @@ unset(CMAKE_POLICY_VERSION_MINIMUM)
 
 find_package(Threads REQUIRED)
 
-set(AOG_TC_IOP_SOURCE "${CMAKE_CURRENT_LIST_DIR}/resources/AOG_TC.iop")
+set(AOG_TC_IOP_SOURCE "${CMAKE_CURRENT_LIST_DIR}/vt/pool/AOG_TC.iop")
 set(AOG_TC_GENERATED_INCLUDE_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
 set(AOG_TC_IOP_HEADER "${AOG_TC_GENERATED_INCLUDE_DIR}/AOG_TC_iop_data.hpp")
 file(MAKE_DIRECTORY "${AOG_TC_GENERATED_INCLUDE_DIR}")
@@ -108,7 +108,8 @@ set_property(
   APPEND
   PROPERTY CMAKE_CONFIGURE_DEPENDS "${AOG_TC_IOP_SOURCE}")
 
-file(GLOB_RECURSE SRC_FILES ${CMAKE_CURRENT_LIST_DIR}/src/*.cpp)
+file(GLOB_RECURSE SRC_FILES ${CMAKE_CURRENT_LIST_DIR}/src/*.cpp
+     ${CMAKE_CURRENT_LIST_DIR}/vt/src/*.cpp)
 if(WIN32)
   add_executable(${PROJECT_NAME} ${SRC_FILES} resources/AppIcon.rc)
 else()
@@ -123,8 +124,9 @@ endif()
 
 target_include_directories(
   ${PROJECT_NAME}
-  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/include ${CMAKE_CURRENT_LIST_DIR}/resources
-          ${AOG_TC_GENERATED_INCLUDE_DIR})
+  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/include
+          ${CMAKE_CURRENT_LIST_DIR}/vt/include
+          ${CMAKE_CURRENT_LIST_DIR}/vt/pool ${AOG_TC_GENERATED_INCLUDE_DIR})
 
 target_compile_definitions(
   ${PROJECT_NAME} PUBLIC PROJECT_VERSION="${PROJECT_VERSION}"
@@ -149,7 +151,10 @@ if(MSVC)
   # Keep Release optimizations but still emit a PDB, so a crash dump (see
   # crash_handler.hpp) can actually be symbolicated afterwards — without this,
   # .dmp files are close to useless.
-  target_compile_options(${PROJECT_NAME} PRIVATE /Zi)
+  #
+  # /utf-8: the VT strings hold UTF-8 literals, which other code pages would
+  # mangle.
+  target_compile_options(${PROJECT_NAME} PRIVATE /Zi /utf-8)
   target_link_options(${PROJECT_NAME} PRIVATE /DEBUG /OPT:REF /OPT:ICF)
 endif()
 
@@ -220,6 +225,19 @@ if(AOG_TC_VALIDATE_IOP)
   add_dependencies(iop_validator test_distance_counter)
   add_test(NAME distance_counter COMMAND test_distance_counter)
 
+  # ui_status (VT row texts, header, problems, bar layout) unit tests. The
+  # capacities come from the generated pool header.
+  add_executable(
+    test_ui_status ${CMAKE_CURRENT_LIST_DIR}/vt/tests/test_ui_status.cpp
+                   ${CMAKE_CURRENT_LIST_DIR}/vt/src/ui_status.cpp)
+  target_compile_features(test_ui_status PRIVATE cxx_std_20)
+  set_target_properties(test_ui_status PROPERTIES CXX_EXTENSIONS OFF)
+  target_include_directories(
+    test_ui_status PRIVATE ${CMAKE_CURRENT_LIST_DIR}/vt/include
+                           ${CMAKE_CURRENT_LIST_DIR}/vt/pool)
+  add_dependencies(iop_validator test_ui_status)
+  add_test(NAME ui_status COMMAND test_ui_status)
+
   # element_hierarchy (cached element parents for the section state lookup) unit
   # tests, built with the validation workflow for the same reason.
   add_executable(test_element_hierarchy
@@ -253,9 +271,17 @@ if(AOG_TC_VALIDATE_IOP)
     PRIVATE isobus::Isobus isobus::HardwareIntegration isobus::Utility
             Threads::Threads nlohmann_json::nlohmann_json)
   add_dependencies(iop_validator test_tc_virtual_implement)
-  foreach(case condensed_18 condensed_no_289_no_160 legacy_161
-               legacy_161_not_settable per_element_141 no_sections force_off
-               all_off)
+  foreach(
+    case
+    condensed_18
+    condensed_no_289_no_160
+    legacy_161
+    legacy_161_not_settable
+    per_element_141
+    no_sections
+    force_off
+    all_off
+    short_demand)
     add_test(NAME tc_virtual_implement_${case} COMMAND test_tc_virtual_implement
                                                        ${case})
     set_tests_properties(

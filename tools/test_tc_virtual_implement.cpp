@@ -45,6 +45,7 @@ namespace
 
 	void force_off_scenario(MyTCServer &tc, isobus::TaskControllerClient &client);
 	void all_off_scenario(MyTCServer &tc, isobus::TaskControllerClient &client);
+	void short_demand_scenario(MyTCServer &tc, isobus::TaskControllerClient &client);
 
 	struct PoolCase
 	{
@@ -94,6 +95,7 @@ namespace
 		{ .name = "no_sections", .sections = 0, .boomSettable = { 160, 289 } },
 		{ .name = "force_off", .sections = 18, .boomSettable = { 160, 289, 290, 291 }, .scenario = force_off_scenario },
 		{ .name = "all_off", .sections = 18, .boomSettable = { 160, 289, 290, 291 }, .scenario = all_off_scenario },
+		{ .name = "short_demand", .sections = 18, .boomSettable = { 160, 289, 290, 291 }, .scenario = short_demand_scenario },
 	};
 
 	constexpr std::uint16_t DEVICE_ELEMENT_ID = 1;
@@ -269,27 +271,27 @@ namespace
 	const std::set<Command> ALL_ON = { { 1, 290, 0x55555555 }, { 1, 289, 1 }, { 1, 291, 0xFFFFFFF5 } };
 	const std::set<Command> ALL_OFF = { { 1, 290, 0x00000000 }, { 1, 289, 0 }, { 1, 291, 0xFFFFFFF0 } };
 
+	void demand_all_on(MyTCServer &tc, isobus::TaskControllerClient &client)
+	{
+		std::vector<bool> allOn(64, true);
+		tc.update_section_states(allOn);
+		pump(tc, client, 100);
+	}
+
 	void force_off_scenario(MyTCServer &tc, isobus::TaskControllerClient &client)
 	{
-		const std::vector<bool> allOn(64, true);
-		auto demand_all_on = [&]() {
-			auto copy = allOn;
-			tc.update_section_states(copy);
-			pump(tc, client, 100);
-		};
-
 		tc.update_section_control_enabled(true);
 		pump(tc, client, 1000);
 		take_commands();
 
-		demand_all_on();
+		demand_all_on(tc, client);
 		check("demand all on", ALL_ON);
 
 		tc.toggle_section_forced_off(2);
 		pump(tc, client, 100);
 		check("section 3 forced off", { { 1, 290, 0x55555545 } });
 
-		demand_all_on();
+		demand_all_on(tc, client);
 		check("demand again with section 3 forced off", {});
 
 		tc.toggle_section_forced_off(2);
@@ -306,7 +308,7 @@ namespace
 		check("release with stale demand", {});
 
 		tc.toggle_section_forced_off(2);
-		demand_all_on();
+		demand_all_on(tc, client);
 		take_commands();
 		tc.update_section_control_enabled(false);
 		pump(tc, client, 100);
@@ -324,22 +326,18 @@ namespace
 
 	void all_off_scenario(MyTCServer &tc, isobus::TaskControllerClient &client)
 	{
-		std::vector<bool> allOn(64, true);
-
 		tc.update_section_control_enabled(true);
 		pump(tc, client, 1000);
 		take_commands();
 
-		tc.update_section_states(allOn);
-		pump(tc, client, 100);
+		demand_all_on(tc, client);
 		check("demand all on", ALL_ON);
 
 		tc.turn_all_sections_off();
 		pump(tc, client, 100);
 		check("all off", ALL_OFF);
 
-		tc.update_section_states(allOn);
-		pump(tc, client, 100);
+		demand_all_on(tc, client);
 		check("demand all on again", ALL_ON);
 
 		tc.update_section_control_enabled(false);
@@ -348,6 +346,23 @@ namespace
 		tc.turn_all_sections_off();
 		pump(tc, client, 100);
 		check("all off while manual", {});
+	}
+
+	void short_demand_scenario(MyTCServer &tc, isobus::TaskControllerClient &client)
+	{
+		tc.update_section_control_enabled(true);
+		pump(tc, client, 1000);
+		take_commands();
+
+		std::vector<bool> demand = { true, true, true };
+		tc.update_section_states(demand);
+		pump(tc, client, 100);
+		check("sections 1 to 3 on", { { 1, 290, 0x00000015 }, { 1, 289, 1 } });
+
+		demand = { true };
+		tc.update_section_states(demand);
+		pump(tc, client, 100);
+		check("sections missing from a shorter demand go off", { { 1, 290, 0x00000001 } });
 	}
 } // namespace
 

@@ -1078,7 +1078,6 @@ void MyTCServer::apply_section_control_state(std::shared_ptr<isobus::ControlFunc
 	// Always update the local flag
 	state.set_section_control_enabled(enabled);
 
-	// Skip clients that don't have any sections configured (e.g., tractors or other non-implement devices)
 	if (state.get_number_of_sections() == 0)
 	{
 		return;
@@ -1127,11 +1126,10 @@ void MyTCServer::send_changed_setpoints(const std::vector<bool> &demand)
 		auto &state = client.second;
 		if (!state.is_section_control_enabled())
 		{
-			// According to standard, the section setpoint states should only be sent when in auto mode
+			// Section setpoint states are only sent in auto mode
 			continue;
 		}
 
-		// Skip clients that don't have any sections configured (e.g., tractors or other non-implement devices)
 		if (state.get_number_of_sections() == 0)
 		{
 			continue;

@@ -1,0 +1,456 @@
+#include "ui_status.hpp"
+
+#include "AOG_TC.iop.h"
+
+#include <algorithm>
+#include <array>
+#include <cstdio>
+#include <cstdlib>
+#include <utility>
+
+namespace
+{
+	constexpr std::int32_t XTE_NO_LINE = 3'200'000;
+	constexpr std::int32_t XTE_AUTOSTEER_OFF = 3'202'000;
+
+	std::string no_data_text(std::uint32_t silentMs)
+	{
+		const std::uint32_t seconds = silentMs / 1000;
+		return "No data for " + (seconds > 99 ? std::string("99+") : std::to_string(seconds)) + " s";
+	}
+
+	std::string guidance_text(std::int32_t raw)
+	{
+		const std::int32_t cm = std::abs(static_cast<std::int64_t>(raw)) / 1000;
+		if (0 == cm)
+		{
+			return "On the line";
+		}
+		return std::to_string(cm) + " cm " + (raw > 0 ? "left" : "right") + " of line";
+	}
+
+	std::string mismatch_problem(const std::vector<SectionView> &sections)
+	{
+		std::optional<SectionView> kind;
+		std::vector<std::size_t> numbers;
+		for (std::size_t i = 0; i < sections.size() && i < MAX_UI_SECTIONS; ++i)
+		{
+			if (SectionView::ShouldBeOn != sections[i] && SectionView::ShouldBeOff != sections[i])
+			{
+				continue;
+			}
+			kind = kind.value_or(sections[i]);
+			if (*kind == sections[i])
+			{
+				numbers.push_back(i + 1);
+			}
+		}
+
+		const bool shouldBeOn = SectionView::ShouldBeOn == kind;
+		std::string line1;
+		if (1 == numbers.size())
+		{
+			line1 = "Section " + std::to_string(numbers[0]) + (shouldBeOn ? " reports off, but" : " reports on, but");
+		}
+		else if (2 == numbers.size())
+		{
+			line1 = "Sections " + std::to_string(numbers[0]) + ", " + std::to_string(numbers[1]) + (shouldBeOn ? " report off, but" : " report on, but");
+		}
+		else
+		{
+			line1 = std::to_string(numbers.size()) + (shouldBeOn ? " sections report off, but" : " sections report on, but");
+		}
+		return line1 + "\nAgOpenGPS asks for " + (1 == numbers.size() ? "it" : "them") + (shouldBeOn ? " on" : " off") + ". Check\nthe implement's section switches.";
+	}
+} // namespace
+
+UiStatus compute_ui_status(const UiInputs &in)
+{
+	UiStatus out;
+	const bool connected = in.aogSilentMs && *in.aogSilentMs < AOG_CONNECTED_MS;
+	const bool lost = in.aogSilentMs && !connected;
+
+	std::size_t mismatched = 0;
+	std::optional<std::size_t> firstMismatch;
+	std::size_t reportedOn = 0;
+	for (std::size_t i = 0; i < in.sections.size() && i < MAX_UI_SECTIONS; ++i)
+	{
+		const SectionView view = in.sections[i];
+		if (SectionView::ShouldBeOn == view || SectionView::ShouldBeOff == view)
+		{
+			++mismatched;
+			firstMismatch = firstMismatch.value_or(i);
+		}
+		if (SectionView::On == view || SectionView::ShouldBeOff == view)
+		{
+			++reportedOn;
+		}
+	}
+	reportedOn += in.reportedOnBeyondBars;
+	out.sectionsReportedOn = static_cast<std::uint8_t>(reportedOn);
+	out.alarm = lost && in.sectionControlOn && reportedOn > 0;
+
+	if (connected)
+	{
+		out.aog = { "Connected", UiColour::Green };
+	}
+	else if (lost)
+	{
+		out.aog = { no_data_text(*in.aogSilentMs), UiColour::Red };
+	}
+	else
+	{
+		out.aog = { "No data yet", UiColour::Grey };
+	}
+
+	if (in.implementPresent)
+	{
+		std::string name = to_latin1(in.implementName);
+		out.implement = { name.empty() ? "Implement" : std::move(name), UiColour::Green };
+	}
+	else
+	{
+		out.implement = { "None connected", UiColour::Grey };
+	}
+
+	if (!in.implementPresent)
+	{
+		out.sectionControl = { "None connected", UiColour::Grey };
+	}
+	else if (0 == in.sectionCount)
+	{
+		out.sectionControl = { "No sections", UiColour::Grey };
+	}
+	else if (mismatched > 0)
+	{
+		out.sectionControl = { 1 == mismatched ? "Section " + std::to_string(*firstMismatch + 1) + " not following" : std::to_string(mismatched) + " sections not following", UiColour::Red };
+	}
+	else if (!in.sectionControlOn)
+	{
+		out.sectionControl = { "Off", UiColour::Grey };
+	}
+	else if (!connected && reportedOn > 0)
+	{
+		out.sectionControl = { "On, last state held", UiColour::Amber };
+	}
+	else if (!connected)
+	{
+		out.sectionControl = { "On, waiting for AgOpenGPS", UiColour::Grey };
+	}
+	else if (!in.sectionDemandArriving)
+	{
+		out.sectionControl = { "On, waiting for a field", UiColour::Grey };
+	}
+	else
+	{
+		out.sectionControl = { "On", UiColour::Green };
+	}
+
+	if (!connected)
+	{
+		out.field = { "Unknown", UiColour::Grey };
+	}
+	else if (!in.fieldName.empty())
+	{
+		out.field = { to_latin1(in.fieldName), UiColour::Green };
+	}
+	else if (in.sectionDemandArriving && !in.aogSendsFieldName)
+	{
+		out.field = { "Open", UiColour::Green };
+	}
+	else
+	{
+		out.field = { "None open", UiColour::Grey };
+	}
+
+	if (!connected || !in.xteRaw)
+	{
+		out.guidance = { "Unknown", UiColour::Grey };
+	}
+	else if (XTE_NO_LINE == *in.xteRaw)
+	{
+		out.guidance = { "No guidance line", UiColour::Grey };
+	}
+	else if (XTE_AUTOSTEER_OFF == *in.xteRaw)
+	{
+		out.guidance = { "Autosteer off", UiColour::Grey };
+	}
+	else
+	{
+		out.guidance = { guidance_text(*in.xteRaw), UiColour::Green };
+	}
+
+	if (!in.implementPresent)
+	{
+		out.sectionsOn = { "None connected", UiColour::Grey };
+	}
+	else
+	{
+		out.sectionsOn.text = std::to_string(reportedOn) + " of " + std::to_string(in.sectionCount);
+		out.sectionsOn.colour = mismatched > 0 ? UiColour::Red : (reportedOn > 0 ? UiColour::Green : UiColour::Grey);
+	}
+
+	const bool anyRed = UiColour::Red == out.aog.colour || UiColour::Red == out.sectionControl.colour || UiColour::Red == out.sectionsOn.colour;
+	if (anyRed || in.workingWithoutDemand || !in.tcAddressOk || in.tecuClaimFailed)
+	{
+		out.header = { "Problem", UiColour::Red };
+	}
+	else if (in.testSpeedMmPerS > 0)
+	{
+		out.header = { "Test speed", UiColour::Amber };
+	}
+	else if (in.sectionControlOn && connected && reportedOn > 0)
+	{
+		out.header = { "Working", UiColour::Green };
+	}
+	else if (connected && in.implementPresent)
+	{
+		out.header = { "Ready", UiColour::Green };
+	}
+	else
+	{
+		out.header = { "Waiting", UiColour::Grey };
+	}
+
+	if (!in.tcAddressOk)
+	{
+		out.problem = "This task controller could not\nclaim address 247. Another device\nmay use it.";
+	}
+	else if (lost && reportedOn > 0)
+	{
+		out.problem = "AgOpenGPS stopped sending.\nImplement reports " + std::to_string(reportedOn) + (1 == reportedOn ? " section on." : " sections on.") + "\nCheck AgIO and the cable.";
+	}
+	else if (mismatched > 0)
+	{
+		out.problem = mismatch_problem(in.sections);
+	}
+	else if (in.workingWithoutDemand)
+	{
+		out.problem = "The implement is working, but\nAgOpenGPS asks for no sections.\nIs section Auto on in AgOpenGPS?";
+	}
+	else if (lost)
+	{
+		out.problem = "AgOpenGPS stopped sending.\nCheck AgIO and the network cable.";
+	}
+	else if (in.tecuClaimFailed)
+	{
+		out.problem = "The Tractor ECU could not claim\naddress 240. Implements get no\nspeed from this task controller.";
+	}
+
+	if (out.problem.empty())
+	{
+		if (!connected)
+		{
+			out.homeHint = "Waiting for AgOpenGPS. Check that\nAgIO is running.";
+		}
+		else if (!in.implementPresent)
+		{
+			out.homeHint = "Waiting for an implement to connect.";
+		}
+		else if (!in.sectionControlOn)
+		{
+			out.homeHint = "Turn section control on in AgOpenGPS.";
+		}
+		else if (!in.sectionDemandArriving)
+		{
+			out.homeHint = "Open a field in AgOpenGPS to start.";
+		}
+		else
+		{
+			out.homeHint = "Sections follow AgOpenGPS.";
+		}
+	}
+	return out;
+}
+
+std::vector<SectionView> SectionMismatchTracker::update(const std::vector<bool> &setpointOn, const std::vector<bool> &actualOn, bool checking, std::uint32_t nowMs)
+{
+	std::vector<SectionView> views(actualOn.size());
+	if (!checking)
+	{
+		pairs_.clear();
+		for (std::size_t i = 0; i < actualOn.size(); ++i)
+		{
+			views[i] = actualOn[i] ? SectionView::On : SectionView::Off;
+		}
+		return views;
+	}
+
+	pairs_.resize(actualOn.size(), Pair{ false, false, nowMs });
+	for (std::size_t i = 0; i < actualOn.size(); ++i)
+	{
+		const bool setpoint = i < setpointOn.size() && setpointOn[i];
+		const bool actual = actualOn[i];
+		Pair &pair = pairs_[i];
+		if (pair.setpoint != setpoint || pair.actual != actual)
+		{
+			pair = { setpoint, actual, nowMs };
+		}
+		const bool held = nowMs - pair.sinceMs >= HOLD_MS;
+		if (setpoint == actual)
+		{
+			views[i] = actual ? SectionView::On : SectionView::Off;
+		}
+		else if (setpoint)
+		{
+			views[i] = held ? SectionView::ShouldBeOn : SectionView::Off;
+		}
+		else
+		{
+			views[i] = held ? SectionView::ShouldBeOff : SectionView::On;
+		}
+	}
+	return views;
+}
+
+BarLayout layout_bar(std::uint8_t sections, std::uint16_t barWidth)
+{
+	BarLayout layout;
+	const std::uint16_t n = std::min<std::uint16_t>(sections, MAX_UI_SECTIONS);
+	if (0 == n)
+	{
+		return layout;
+	}
+	layout.gap = n <= 8 ? 5 : (n <= 16 ? 4 : (n <= 32 ? 2 : 1));
+	layout.width = static_cast<std::uint16_t>((barWidth - layout.gap * (n - 1)) / n);
+	const int x0 = (barWidth - (n * layout.width + (n - 1) * layout.gap)) / 2;
+	layout.numbersInside = layout.width >= 24;
+	const int labelStep = n <= 32 ? 4 : 8;
+	for (int i = 0; i < n; ++i)
+	{
+		layout.x.push_back(static_cast<std::int16_t>(x0 + i * (layout.width + layout.gap)));
+		const int number = i + 1;
+		const bool labelled = 1 == number || n == number || (0 == number % labelStep && n - number > 2);
+		layout.labelBelow.push_back(!layout.numbersInside && labelled);
+	}
+	return layout;
+}
+
+void EventList::add(UiEvent event)
+{
+	rows_.push_front(std::move(event));
+	if (rows_.size() > CAPACITY)
+	{
+		rows_.pop_back();
+	}
+}
+
+void EventList::resolve(const std::string &key)
+{
+	for (UiEvent &event : rows_)
+	{
+		if (event.activeKey == key)
+		{
+			event.active = false;
+		}
+	}
+}
+
+const std::deque<UiEvent> &EventList::rows() const
+{
+	return rows_;
+}
+
+std::string to_latin1(std::string_view utf8)
+{
+	std::string out;
+	std::size_t i = 0;
+	const auto isContinuation = [&](std::size_t at) { return at < utf8.size() && (static_cast<unsigned char>(utf8[at]) & 0xC0) == 0x80; };
+	while (i < utf8.size())
+	{
+		const auto lead = static_cast<unsigned char>(utf8[i]);
+		if (lead < 0x80)
+		{
+			out += static_cast<char>(lead);
+			++i;
+		}
+		else if (lead >= 0xC2 && lead <= 0xDF && isContinuation(i + 1))
+		{
+			const unsigned codePoint = ((lead & 0x1Fu) << 6) | (static_cast<unsigned char>(utf8[i + 1]) & 0x3Fu);
+			out += codePoint <= 0xFF ? static_cast<char>(codePoint) : '?';
+			i += 2;
+		}
+		else
+		{
+			const std::size_t length = lead >= 0xF0 && lead <= 0xF4 ? 4 : (lead >= 0xE0 && lead <= 0xEF ? 3 : 0);
+			bool valid = length > 0;
+			for (std::size_t k = 1; k < length; ++k)
+			{
+				valid = valid && isContinuation(i + k);
+			}
+			out += '?';
+			i += valid ? length : 1;
+		}
+	}
+	return out;
+}
+
+std::string format_speed(std::int32_t mmPerS)
+{
+	const long long absolute = std::abs(static_cast<long long>(mmPerS));
+	const long long tenths = (absolute * 36 + 500) / 1000;
+	return std::string(mmPerS < 0 && tenths > 0 ? "Rev " : "") + std::to_string(tenths / 10) + "." + std::to_string(tenths % 10) + " km/h";
+}
+
+std::string format_metres(std::int32_t mm)
+{
+	const long long absolute = std::abs(static_cast<long long>(mm));
+	const long long cm = (absolute + 5) / 10;
+	char text[32];
+	std::snprintf(text, sizeof(text), "%s%lld.%02lld m", mm < 0 && cm > 0 ? "-" : "", cm / 100, cm % 100);
+	return text;
+}
+
+std::string offset_text(std::optional<std::int32_t> boomX, std::optional<std::int32_t> boomY, std::optional<std::int32_t> connectorX)
+{
+	if (!boomX)
+	{
+		return "Offset not given";
+	}
+	const std::int32_t x = *boomX - connectorX.value_or(0);
+	const char *reference = connectorX ? "hitch" : "reference point";
+	std::string text;
+	if (0 == x)
+	{
+		text = std::string("At ") + reference;
+	}
+	else
+	{
+		text = format_metres(std::abs(x)) + (x < 0 ? " behind " : " ahead of ") + reference;
+	}
+	if (boomY)
+	{
+		text += "\n" + (0 == *boomY ? std::string("centred") : format_metres(std::abs(*boomY)) + (*boomY > 0 ? " right" : " left"));
+	}
+	return text;
+}
+
+const char *device_class_name(std::uint8_t deviceClass)
+{
+	static constexpr std::array<const char *, 28> NAMES = { "Implement", "Tractor", "Primary tillage", "Secondary tillage", "Seeder", "Spreader", "Sprayer", "Harvester", "Root harvester", "Forage harvester", "Irrigation", "Trailer", "Farmyard", "Auxiliary unit", "Special crops", "Municipal", "Skidder", "Sensor system", "Implement", "Timber harvester", "Forwarder", "Timber loader", "Timber processor", "Mulcher", "Utility vehicle", "Slurry applicator", "Feeder mixer", "Weeder" };
+	return deviceClass < NAMES.size() ? NAMES[deviceClass] : NAMES[0];
+}
+
+std::string sections_hint(bool simulate, std::uint64_t forcedOff, std::uint8_t sections)
+{
+	if (!simulate)
+	{
+		return "Filled is on, empty is off, as the implement reports.";
+	}
+	std::string list;
+	std::size_t count = 0;
+	for (std::size_t i = 0; i < std::min<std::size_t>(sections, MAX_UI_SECTIONS); ++i)
+	{
+		if (0 != ((forcedOff >> i) & 1U))
+		{
+			list += (count++ ? ", " : "") + std::to_string(i + 1);
+		}
+	}
+	if (0 == count)
+	{
+		return "Simulation: tap a section to force it off.";
+	}
+	static constexpr char TAIL[] = " forced off. Tap again to release.";
+	const std::string text = "Simulation: " + list + TAIL;
+	return text.size() <= SectionsHint_LEN ? text : "Simulation: " + std::to_string(count) + " sections" + TAIL;
+}
