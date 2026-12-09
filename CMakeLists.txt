@@ -144,8 +144,8 @@ target_link_libraries(
           cmake_git_version_tracking)
 
 if(WIN32)
-  # For crash_handler.cpp's minidump writer (MiniDumpWriteDump).
-  target_link_libraries(${PROJECT_NAME} PRIVATE dbghelp)
+  # dbghelp: minidumps (crash_handler.cpp). winmm: timeBeginPeriod (main.cpp).
+  target_link_libraries(${PROJECT_NAME} PRIVATE dbghelp winmm)
 endif()
 
 if(MSVC)

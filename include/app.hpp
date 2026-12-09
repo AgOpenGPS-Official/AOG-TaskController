@@ -137,6 +137,8 @@ private:
 	std::unique_ptr<isobus::SpeedMessagesInterface> speedMessagesInterface;
 	std::unique_ptr<isobus::NMEA2000MessageInterface> nmea2000MessageInterface;
 	std::unique_ptr<TractorFacilities> tractorFacilities;
+	/// The last shut-down instance, kept alive for a PGN 65032 callback the stack may still run (see teardown_tecu())
+	std::unique_ptr<TractorFacilities> retiredTractorFacilities;
 	std::unique_ptr<isobus::ControlFunctionFunctionalities> tecuFunctionalities;
 	std::unique_ptr<isobus::ControlFunctionFunctionalities> tcFunctionalities;
 	std::shared_ptr<isobus::VirtualTerminalClient> vtClient;

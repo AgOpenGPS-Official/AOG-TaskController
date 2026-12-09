@@ -62,8 +62,9 @@ from main, it runs on main. Read the code, not the comments around it.
   ECU) destroys `TractorFacilities`, `SpeedMessagesInterface`, `NMEA2000MessageInterface` and the functionalities
   object before `deactivate_control_function()`. The PGN request protocol and the "any control function"
   callbacks are invoked under the same locks their removal takes, so they cannot run against a destroyed
-  object. `TractorFacilities`' PGN 65032 callback may still run once after removal, which is harmless: it only
-  logs and never touches the object. `TractorFacilities::providedFacilities` is under its own mutex
+  object. `TractorFacilities`' PGN 65032 callback may still run once after removal, and it can send PGN
+  65033. So `teardown_tecu()` calls `shutdown()`, after which the callback returns at once, and keeps the
+  shut-down object alive in `retiredTractorFacilities` until the next teardown. `TractorFacilities::providedFacilities` is under its own mutex
   (set on the main thread, read when answering a PGN 65033 request).
 - **`TractorFacilities::timeDateActive`** — atomic: set on the main thread from the TECU plan, read on the
   background thread when answering a request for PGN 65033 or PGN 65254.

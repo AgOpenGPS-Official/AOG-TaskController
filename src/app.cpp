@@ -33,7 +33,9 @@
 #include <atomic>
 #include <iomanip>
 #include <iostream>
+#include <mutex>
 #include <optional>
+#include <set>
 #include <span>
 #include <sstream>
 #include <thread>
@@ -85,6 +87,20 @@ static void report_global_rts_counts()
 	}
 }
 
+// Repetition-rate diagnostics are logged once per (source address, PGN,
+// addressed/broadcast) combination, so a node that keeps sending PGN 0xCC00
+// cannot flood the log or slow down the CAN callback thread.
+static bool should_log_repetition_rate_request(std::uint8_t srcAddr, std::uint32_t requestedPGN, bool broadcast)
+{
+	static std::mutex loggedMutex;
+	static std::set<std::uint64_t> logged;
+	const std::uint64_t key = (static_cast<std::uint64_t>(broadcast) << 32) |
+	  (static_cast<std::uint64_t>(srcAddr) << 24) |
+	  (requestedPGN & 0x00FFFFFFu);
+	std::lock_guard<std::mutex> lock(loggedMutex);
+	return logged.insert(key).second;
+}
+
 // Diagnostic callback: log any Request for Repetition Rate (PGN 0xCC00)
 // that is properly addressed to one of our control functions.  We never
 // comply (return false) – this is purely for bus analysis.
@@ -96,11 +112,14 @@ static bool log_repetition_rate_request(
   void * /*parentPointer*/)
 {
 	std::uint8_t srcAddr = requestingCF ? requestingCF->get_address() : 0xFF;
-	std::cout << "[" << get_timestamp() << "] [Diag] Repetition-rate request from SA "
-	          << static_cast<int>(srcAddr)
-	          << ": PGN " << requestedPGN
-	          << " (0x" << std::hex << requestedPGN << std::dec
-	          << "), rate=" << repetitionRate << " ms" << std::endl;
+	if (should_log_repetition_rate_request(srcAddr, requestedPGN, false))
+	{
+		log("Diag") << "Repetition-rate request from SA "
+		            << static_cast<int>(srcAddr)
+		            << ": PGN " << requestedPGN
+		            << " (0x" << std::hex << requestedPGN << std::dec
+		            << "), rate=" << repetitionRate << " ms (further requests from this SA for this PGN are not logged)" << std::endl;
+	}
 	return false; // We don't comply; just logging.
 }
 
@@ -130,12 +149,15 @@ static void log_broadcast_repetition_rate(
 	  static_cast<std::uint16_t>(data[3]) |
 	  (static_cast<std::uint16_t>(data[4]) << 8);
 
-	std::cout << "[" << get_timestamp() << "] [Diag] Broadcast repetition-rate request from SA "
-	          << static_cast<int>(srcAddr)
-	          << ": PGN " << requestedPGN
-	          << " (0x" << std::hex << requestedPGN << std::dec
-	          << "), rate=" << requestedRate << " ms"
-	          << " (broadcast – AgIsoStack will warn and ignore)" << std::endl;
+	if (should_log_repetition_rate_request(srcAddr, requestedPGN, true))
+	{
+		log("Diag") << "Broadcast repetition-rate request from SA "
+		            << static_cast<int>(srcAddr)
+		            << ": PGN " << requestedPGN
+		            << " (0x" << std::hex << requestedPGN << std::dec
+		            << "), rate=" << requestedRate << " ms"
+		            << " (broadcast – AgIsoStack will warn and ignore; further requests from this SA for this PGN are not logged)" << std::endl;
+	}
 }
 
 // Enumerate and log all Control Functions on the bus
@@ -551,7 +573,7 @@ void Application::setup_task_controller_server()
 	// An implement still connected to a previous run of the TC (a restart takes only a few seconds) would keep
 	// talking to us without reconnecting, and get NACKed, unless it sees our TC Status stop for longer than 6 s.
 	start_tc_quiet_period("startup");
-	tcServer->set_task_totals_active(true); // TODO: make this dynamic based on status in AOG
+	tcServer->set_task_totals_active(true); // stays on for an AOG that never sends PGN 0xF3
 	tcFunctionalities = std::make_unique<isobus::ControlFunctionFunctionalities>(tcCF);
 	tcFunctionalities->set_functionality_is_supported(
 	  isobus::ControlFunctionFunctionalities::Functionalities::TaskControllerBasicServer,
@@ -617,7 +639,12 @@ void Application::setup_tecu_interfaces()
 		tractorFacilities->set_nmea2000_message_interface(nmea2000MessageInterface.get());
 		tractorFacilities->set_provided_facilities(facilities_for_plan(plan));
 		tractorFacilities->set_time_date_active(plan.sends(TecuMessage::TimeDate));
-		tractorFacilities->initialize();
+		if (!tractorFacilities->initialize())
+		{
+			// The power-up broadcast still goes out from update(), but PGN 65033
+			// requests will be NACKed by the stack because no callback is registered.
+			log("Warning") << "Tractor Facilities PGN 65033 request handler not registered; requests for PGN 65033 will not be answered." << std::endl;
+		}
 		tecuPlan = plan;
 		tecuInterfacesReady = true;
 		tecuInterfacesReadyMs = isobus::SystemTiming::get_timestamp_ms();
@@ -673,7 +700,13 @@ void Application::teardown_tecu()
 {
 	// Interfaces first: their destructors unregister from the control function's PGN request protocol,
 	// which deactivate_control_function() releases
-	tractorFacilities.reset();
+	// The stack may call TractorFacilities' PGN 65032 callback once after it is removed, so the
+	// object outlives shutdown() until the next teardown (docs/CONCURRENCY.md)
+	if (tractorFacilities)
+	{
+		tractorFacilities->shutdown();
+		retiredTractorFacilities = std::move(tractorFacilities);
+	}
 	speedMessagesInterface.reset();
 	nmea2000MessageInterface.reset();
 	tecuFunctionalities.reset();
@@ -999,6 +1032,8 @@ void Application::setup_udp_connections()
 			// name at offset 5+" layout does not match what AOG actually sends — the
 			// payload was exactly N raw UTF-8 name bytes, nothing else. An empty
 			// payload means the field is closed.
+			// The stack sends the latest value, at most every 200 ms, so a close and reopen inside that window reaches clients as one unbroken 1
+			tcServer->set_task_totals_active(!data.empty());
 			if (data.empty())
 			{
 				if (hasActiveField)
