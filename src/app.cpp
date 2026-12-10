@@ -13,6 +13,7 @@
 #include "isobus/hardware_integration/can_hardware_interface.hpp"
 #include "isobus/isobus/can_internal_control_function.hpp"
 #include "isobus/isobus/can_network_manager.hpp"
+#include "isobus/isobus/can_parameter_group_number_request_protocol.hpp"
 #include "isobus/isobus/isobus_device_descriptor_object_pool_helpers.hpp"
 #include "isobus/isobus/isobus_preferred_addresses.hpp"
 #include "isobus/isobus/isobus_standard_data_description_indices.hpp"
@@ -21,6 +22,7 @@
 #include "isobus/utility/system_timing.hpp"
 
 #include "task_controller.hpp"
+#include "tractor_facilities.hpp"
 
 #include "AOG_TC.iop.h"
 
@@ -29,6 +31,8 @@
 #include <algorithm>
 #include <iomanip>
 #include <iostream>
+#include <mutex>
+#include <set>
 #include <span>
 #include <sstream>
 #include <thread>
@@ -42,6 +46,79 @@ static std::string format_hex_address(std::uint8_t address)
 	std::ostringstream value;
 	value << "0x" << std::hex << std::uppercase << std::setw(2) << std::setfill('0') << static_cast<int>(address);
 	return value.str();
+}
+
+// Repetition-rate diagnostics are logged once per (source address, PGN,
+// addressed/broadcast) combination, so a node that keeps sending PGN 0xCC00
+// cannot flood the log or slow down the CAN callback thread.
+static bool should_log_repetition_rate_request(std::uint8_t srcAddr, std::uint32_t requestedPGN, bool broadcast)
+{
+	static std::mutex loggedMutex;
+	static std::set<std::uint64_t> logged;
+	const std::uint64_t key = (static_cast<std::uint64_t>(broadcast) << 32) |
+	  (static_cast<std::uint64_t>(srcAddr) << 24) |
+	  (requestedPGN & 0x00FFFFFFu);
+	std::lock_guard<std::mutex> lock(loggedMutex);
+	return logged.insert(key).second;
+}
+
+// Diagnostic callback: log any Request for Repetition Rate (PGN 0xCC00)
+// that is properly addressed to one of our control functions.  We never
+// comply (return false) – this is purely for bus analysis.
+static bool log_repetition_rate_request(
+  std::uint32_t requestedPGN,
+  std::shared_ptr<isobus::ControlFunction> requestingCF,
+  std::shared_ptr<isobus::ControlFunction> /*targetCF*/,
+  std::uint32_t repetitionRate,
+  void * /*parentPointer*/)
+{
+	std::uint8_t srcAddr = requestingCF ? requestingCF->get_address() : 0xFF;
+	if (should_log_repetition_rate_request(srcAddr, requestedPGN, false))
+	{
+		log("Diag") << "Repetition-rate request from SA "
+		            << static_cast<int>(srcAddr)
+		            << ": PGN " << requestedPGN
+		            << " (0x" << std::hex << requestedPGN << std::dec
+		            << "), rate=" << repetitionRate << " ms (further requests from this SA for this PGN are not logged)" << std::endl;
+	}
+	return false; // We don't comply; just logging.
+}
+
+// Diagnostic callback: log broadcast PGN 0xCC00 messages that AgIsoStack
+// warns about ("malformed or broadcast request for repetition rate").
+// These bypass the per-ICF callback, so we catch them with a global
+// PGN listener.
+static void log_broadcast_repetition_rate(
+  const isobus::CANMessage &message,
+  void * /*parentPointer*/)
+{
+	const auto &data = message.get_data();
+	if (data.size() < 8)
+	{
+		return;
+	}
+
+	auto sourceCF = message.get_source_control_function();
+	std::uint8_t srcAddr = sourceCF ? sourceCF->get_address() : 0xFF;
+
+	// PGN is a 3-byte little-endian value at bytes 0-2.
+	std::uint32_t requestedPGN =
+	  static_cast<std::uint32_t>(data[0]) |
+	  (static_cast<std::uint32_t>(data[1]) << 8) |
+	  (static_cast<std::uint32_t>(data[2]) << 16);
+	std::uint16_t requestedRate =
+	  static_cast<std::uint16_t>(data[3]) |
+	  (static_cast<std::uint16_t>(data[4]) << 8);
+
+	if (should_log_repetition_rate_request(srcAddr, requestedPGN, true))
+	{
+		log("Diag") << "Broadcast repetition-rate request from SA "
+		            << static_cast<int>(srcAddr)
+		            << ": PGN " << requestedPGN
+		            << " (0x" << std::hex << requestedPGN << std::dec
+		            << "), rate=" << requestedRate << " ms"
+		            << " (broadcast – AgIsoStack will warn and ignore; further requests from this SA for this PGN are not logged)" << std::endl;
+	}
 }
 
 // Enumerate and log all Control Functions on the bus
@@ -364,7 +441,11 @@ void Application::setup_task_controller_server()
 	tcServer->initialize();
 	tcServer->set_group_overlapping_sections(settings->is_group_overlapping_sections());
 	tcServer->set_section_control_on_connect(settings->is_section_control_on_connect());
-	tcServer->set_task_totals_active(true); // TODO: make this dynamic based on status in AOG
+	tcServer->start_stale_client_detection();
+	// An implement still connected to a previous run of the TC (a restart takes only a few seconds) would keep
+	// talking to us without reconnecting, and get NACKed, unless it sees our TC Status stop for longer than 6 s.
+	start_tc_quiet_period("startup");
+	tcServer->set_task_totals_active(true); // stays on for an AOG that never sends PGN 0xF3
 	tcFunctionalities = std::make_unique<isobus::ControlFunctionFunctionalities>(tcCF);
 	tcFunctionalities->set_functionality_is_supported(
 	  isobus::ControlFunctionFunctionalities::Functionalities::TaskControllerBasicServer,
@@ -415,6 +496,29 @@ void Application::setup_tecu_interfaces()
 		nmea2000MessageInterface = std::make_unique<isobus::NMEA2000MessageInterface>(tecuCF, settings->is_nmea_send_enabled(), false, false, false, false, false, false);
 		nmea2000MessageInterface->initialize();
 		log("Init") << "NMEA2000 Message Interface created and initialized." << std::endl;
+
+		// Initialize Tractor Facilities (PGN 65033 / 65032)
+		tractorFacilities = std::make_unique<TractorFacilities>(tecuCF, settings);
+		tractorFacilities->set_speed_messages_interface(speedMessagesInterface.get());
+		tractorFacilities->set_nmea2000_message_interface(nmea2000MessageInterface.get());
+		if (!tractorFacilities->initialize())
+		{
+			// The power-up broadcast still goes out from update(), but PGN 65033
+			// requests will be NACKed by the stack because no callback is registered.
+			log("Warning") << "Tractor Facilities PGN 65033 request handler not registered; requests for PGN 65033 will not be answered." << std::endl;
+		}
+
+		// Register repetition-rate diagnostic on the TECU's PGN request protocol
+		auto tecuPgnReq = tecuCF->get_pgn_request_protocol().lock();
+		if (tecuPgnReq)
+		{
+			tecuPgnReq->register_request_for_repetition_rate_callback(
+			  static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::Any), &log_repetition_rate_request, nullptr);
+		}
+
+		// Also catch broadcast PGN 0xCC00 messages that AgIsoStack warns about
+		isobus::CANNetworkManager::CANNetwork.add_global_parameter_group_number_callback(
+		  0xCC00 /* RequestForRepetitionRate */, &log_broadcast_repetition_rate, nullptr);
 	}
 	else
 	{
@@ -531,6 +635,8 @@ void Application::setup_udp_connections()
 			lastAogPacketMs = isobus::SystemTiming::get_timestamp_ms();
 			const std::string fieldName(data.begin(), data.end());
 			aogSendsFieldName = true;
+			// The stack sends the latest value, at most every 200 ms, so a close and reopen inside that window reaches clients as one unbroken 1
+			tcServer->set_task_totals_active(!fieldName.empty());
 			if (fieldName.empty())
 			{
 				if (!openFieldName.empty())
@@ -661,9 +767,23 @@ bool Application::update()
 
 	udpConnections->handle_incoming_packets();
 
-	tcServer->request_measurement_commands();
-	warn_if_late("tcServer->update()", lastTcServerUpdateCallMs, 200);
-	tcServer->update();
+	if (is_tc_quiet())
+	{
+		// Not calling update() also holds the stack's own TC Status; messages wait in its queue
+		lastTcServerUpdateCallMs = 0;
+		tcServer->discard_queued_messages();
+		tcServer->clear_stale_clients();
+	}
+	else
+	{
+		tcServer->request_measurement_commands();
+		warn_if_late("tcServer->update()", lastTcServerUpdateCallMs, 200);
+		// Taken before update(): a reconnecting client's Working Set Master can still be queued when its
+		// first Client Task arrives, and only after update() has processed it is the client active
+		const auto staleCandidates = tcServer->take_stale_client_candidates();
+		tcServer->update();
+		recover_stale_clients(staleCandidates);
+	}
 	if (tcFunctionalities)
 		tcFunctionalities->update();
 	if (tecuFunctionalities)
@@ -675,6 +795,19 @@ bool Application::update()
 	}
 	if (nmea2000MessageInterface)
 		nmea2000MessageInterface->update();
+
+	// Transmit PGN 65033 once on power-up (ISO 11783-7 B.24.3 repetition
+	// rate: "on power-up, and then on request").
+	// The send fails until the TECU has claimed an address (or if the transmit queue rejects it),
+	// so only stop once it went out and retry once a second until then.
+	static std::uint32_t lastFacilitiesAttemptMs = 0;
+	if (!tractorFacilitiesSentOnPowerUp && tractorFacilities &&
+	    isobus::SystemTiming::time_expired_ms(lastFacilitiesAttemptMs, 1000))
+	{
+		lastFacilitiesAttemptMs = isobus::SystemTiming::get_timestamp_ms();
+		tractorFacilitiesSentOnPowerUp = tractorFacilities->send_facilities_response();
+	}
+
 	if (vtClient)
 		update_vt_client();
 
@@ -763,8 +896,15 @@ bool Application::update()
 	if (isobus::SystemTiming::time_expired_ms(lastHeartbeatTransmit, 100))
 	{
 		bool anyClientWithSections = false;
+		// While quiet the implements are reconnecting and their reports are discarded: report no sections,
+		// so AOG maps coverage on its own instead of from the last known states
+		const bool tcQuietNow = is_tc_quiet();
 		for (auto &client : tcServer->get_clients())
 		{
+			if (tcQuietNow)
+			{
+				break;
+			}
 			auto &state = client.second;
 
 			// Skip clients with no sections (e.g., tractors or non-implement devices)
@@ -841,7 +981,11 @@ bool Application::update()
 			lastLateWarningMs = isobus::SystemTiming::get_timestamp_ms();
 		}
 	}
-	if (isobus::SystemTiming::time_expired_ms(lastTCStatusTransmit, 2000) && tcCF && tcCF->get_address_valid())
+	if (is_tc_quiet())
+	{
+		lastTCStatusTransmit = 0; // Send right away when the quiet period ends, without a "late" warning
+	}
+	else if (isobus::SystemTiming::time_expired_ms(lastTCStatusTransmit, 2000) && tcCF && tcCF->get_address_valid())
 	{
 		static bool firstStatusSent = false;
 		send_task_controller_status_message();
@@ -983,6 +1127,85 @@ Application::ImplementDetails Application::derive_implement_details(ClientState 
 	}
 
 	return details;
+}
+
+void Application::start_tc_quiet_period(const std::string &reason)
+{
+	tcQuietUntilMs = isobus::SystemTiming::get_timestamp_ms() + TC_QUIET_PERIOD_MS;
+	tcQuiet = true;
+	tcServer->set_quiet(true);
+	log("TC") << "Holding TC Status for " << TC_QUIET_PERIOD_MS << " ms (" << reason
+	          << ") so connected implements drop their connection and reconnect" << std::endl;
+}
+
+bool Application::is_tc_quiet()
+{
+	if (!tcQuiet)
+	{
+		return false;
+	}
+	// Signed difference so the comparison survives timestamp wrap-around
+	if (static_cast<std::int32_t>(isobus::SystemTiming::get_timestamp_ms() - tcQuietUntilMs) < 0)
+	{
+		return true;
+	}
+	tcQuiet = false;
+	tcServer->set_quiet(false);
+	log("TC") << "Quiet period over, sending TC Status again" << std::endl;
+	return false;
+}
+
+void Application::recover_stale_clients(const std::vector<std::shared_ptr<isobus::ControlFunction>> &candidates)
+{
+	// A client that reconnected gets its full number of recovery attempts back for a later stale episode
+	if (!staleClientRecoveries.empty())
+	{
+		for (const auto &connected : tcServer->get_clients()) // snapshot copy — see get_clients()'s declaration
+		{
+			if (nullptr != connected.first)
+			{
+				staleClientRecoveries.erase(connected.first->get_NAME().get_full_name());
+			}
+		}
+	}
+
+	for (const auto &client : tcServer->find_stale_clients(candidates))
+	{
+		const std::uint64_t name = client->get_NAME().get_full_name();
+		std::ostringstream clientText;
+		clientText << "0x" << std::hex << std::uppercase << std::setw(2) << std::setfill('0') << static_cast<int>(client->get_address())
+		           << " (NAME " << std::dec << name << ")";
+
+		if (staleClientRecoveryStarted &&
+		    !isobus::SystemTiming::time_expired_ms(lastStaleClientRecoveryMs, STALE_CLIENT_RECOVERY_COOLDOWN_MS))
+		{
+			continue; // Give the clients of the last quiet period time to reconnect
+		}
+
+		auto &recoveries = staleClientRecoveries[name];
+		if (recoveries >= MAX_STALE_CLIENT_RECOVERIES)
+		{
+			if (MAX_STALE_CLIENT_RECOVERIES == recoveries)
+			{
+				log("TC") << "Client " << clientText.str() << " is still talking to us without being connected after "
+				          << static_cast<int>(MAX_STALE_CLIENT_RECOVERIES)
+				          << " quiet periods; giving up. Power-cycle the implement to reconnect it." << std::endl;
+				send_hardware_message("Implement not reconnecting: power-cycle it", 20, HW_MSG_ALERT);
+				recoveries++; // Log once
+			}
+			continue;
+		}
+
+		recoveries++;
+		lastStaleClientRecoveryMs = isobus::SystemTiming::get_timestamp_ms();
+		staleClientRecoveryStarted = true;
+		log("TC") << "Client " << clientText.str() << " is talking to us as if connected, but it is not one of our clients "
+		          << "(it missed a TC restart or timeout). Reconnecting it, attempt " << static_cast<int>(recoveries)
+		          << " of " << static_cast<int>(MAX_STALE_CLIENT_RECOVERIES) << "." << std::endl;
+		send_hardware_message("Reconnecting implement", 5, HW_MSG_INFO);
+		start_tc_quiet_period("stale client " + clientText.str());
+		break; // One quiet period reconnects every client
+	}
 }
 
 std::string Application::describe_section_demand(const std::vector<bool> &demand, std::uint8_t numberOfSections)
