@@ -1,5 +1,5 @@
 /**
- * @brief Integration tests for MyTCServer's section and track control, driving a stack TaskControllerClient over a virtual CAN bus on a fake clock.
+ * @brief Integration tests for MyTCServer's section control, track control and guidance data, driving a stack TaskControllerClient over a virtual CAN bus on a fake clock.
  *
  * One test per pool shape in CASES, and the track control tests per shape in TRACK_CASES; each phase is a separate assertion naming what it checks.
  */
@@ -564,5 +564,91 @@ TEST_P(TrackControl, LevelIsWrittenOnce)
 }
 
 INSTANTIATE_TEST_SUITE_P(TrackShapes, TrackControl, testing::ValuesIn(TRACK_CASES), [](const testing::TestParamInfo<PoolCase> &info) {
+	return std::string(info.param.name);
+});
+
+namespace
+{
+	// A pool that declares the guidance DDIs (507-513) settable on the boom, which the TC writes to.
+	const PoolCase GUIDANCE_CASES[] = {
+		{ .name = "condensed_4_guidance", .sections = 4, .boomSettable = { 290, 507, 508, 509, 510, 511, 512, 513 } },
+	};
+
+	GuidanceTrackContext valid_track()
+	{
+		GuidanceTrackContext ctx;
+		ctx.guidanceReferenceLineId = 0x00030002;
+		ctx.actualTrackNumber = 5;
+		ctx.trackNumberRight = 6;
+		ctx.trackNumberLeft = 4;
+		ctx.swathWidthMm = 3000;
+		ctx.valid = true;
+		return ctx;
+	}
+
+	// The commands by DDI. DDI 507 is the TC's own sequence number, so only its presence is checked.
+	std::map<std::uint16_t, std::uint32_t> by_ddi(const std::set<Command> &commands)
+	{
+		std::map<std::uint16_t, std::uint32_t> result;
+		for (const auto &command : commands)
+		{
+			EXPECT_EQ(BOOM_ELEMENT_NUMBER, command.element) << "DDI " << command.ddi;
+			result[command.ddi] = (507 == command.ddi) ? 0 : command.value;
+		}
+		return result;
+	}
+} // namespace
+
+// Guidance track data (DDI 507-513) from MyTCServer::send_guidance_track_data().
+class GuidanceData : public VirtualImplement
+{
+};
+
+TEST_P(GuidanceData, ValidTrackIsSentToTheImplement)
+{
+	take_commands();
+	tc->send_guidance_track_data(valid_track(), -250);
+	pump(500);
+
+	const std::map<std::uint16_t, std::uint32_t> expected = {
+		{ 507, 0 }, { 508, 0x00030002 }, { 509, 5 }, { 510, 6 }, { 511, 4 }, { 512, 3000 }, { 513, static_cast<std::uint32_t>(-250) }
+	};
+	EXPECT_EQ(expected, by_ddi(take_commands()));
+}
+
+TEST_P(GuidanceData, NoLineDeviationSkipsDdi513)
+{
+	take_commands();
+	tc->send_guidance_track_data(valid_track(), std::nullopt);
+	pump(500);
+
+	EXPECT_EQ(0u, by_ddi(take_commands()).count(513));
+}
+
+TEST_P(GuidanceData, InvalidTrackSendsNothing)
+{
+	take_commands();
+	tc->send_guidance_track_data(GuidanceTrackContext{}, -250);
+	pump(500);
+
+	EXPECT_EQ(std::set<Command>{}, take_commands());
+}
+
+// While the TC is quiet nothing goes to implements (#105); guidance data included
+TEST_P(GuidanceData, NothingIsSentWhileQuiet)
+{
+	take_commands();
+	tc->set_quiet(true);
+	tc->send_guidance_track_data(valid_track(), -250);
+	pump(500);
+	EXPECT_EQ(std::set<Command>{}, take_commands()) << "quiet";
+
+	tc->set_quiet(false);
+	tc->send_guidance_track_data(valid_track(), -250);
+	pump(500);
+	EXPECT_FALSE(take_commands().empty()) << "after the quiet period";
+}
+
+INSTANTIATE_TEST_SUITE_P(GuidanceShapes, GuidanceData, testing::ValuesIn(GUIDANCE_CASES), [](const testing::TestParamInfo<PoolCase> &info) {
 	return std::string(info.param.name);
 });

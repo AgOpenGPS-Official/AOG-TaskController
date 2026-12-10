@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <string>
 
 /**
  * @brief Immutable snapshot of guidance-track state consumed by the ISOBUS TRACK sender.
@@ -31,21 +32,21 @@ struct GuidanceTrackContext
 	std::int32_t actualTrackNumber = 0; ///< DDI 509 â€” signed; track 0 is valid
 	std::int32_t trackNumberRight = -1; ///< DDI 510
 	std::int32_t trackNumberLeft = 1; ///< DDI 511
-	std::uint32_t swathWidthMm = 0; ///< DDI 512 — distance between adjacent tracks; 0 = not reported by AOG
+	std::uint32_t swathWidthMm = 0; ///< DDI 512, distance between adjacent tracks; 0 = not reported by AOG
 	bool valid = false; ///< Context has been initialized with at least one update
 };
 
 /**
  * @brief Real guidance-track provider that consumes AOG PGN 0xF4 (244) data.
  *
- * PGN 0xF4 payload layout (10 data bytes, optionally 12):
+ * PGN 0xF4 payload layout (12 data bytes):
  *   Byte 0: Sequence counter (0â€“255, wrapping)
  *   Byte 1: Flags (bit 0 = valid, bit 1 = heading same way, bit 2 = curve mode)
  *   Bytes 2-3: Guidance Reference ID (uint16 LE)
  *   Bytes 4-5: Current Track Number (int16 LE, signed)
  *   Bytes 6-7: Track Number Left (int16 LE, signed)
  *   Bytes 8-9: Track Number Right (int16 LE, signed)
- *   Bytes 10-11: Swath Width in mm (uint16 LE), optional — only present from newer AOG builds
+ *   Bytes 10-11: Swath Width in mm (uint16 LE)
  *
  * Track numbers (current/left/right) are each shifted by +1 from the raw wire value
  * (see AOG_TRACK_NUMBER_OFFSET in parse()) to match the tram-pattern phase implements
@@ -57,18 +58,18 @@ struct GuidanceTrackContext
  *     data and reordered/stale UDP packets arriving out of order.
  *   - Call reset() after a disconnect to treat the next packet as a fresh start.
  *
- * Returns nothing for a packet that is too short or not fresh, so the caller keeps the context it has:
- * AOG only sends PGN 0xF4 on change, so dropping the last good context on a duplicate would stop
- * guidance until the next change. Returns a context with valid=false for an accepted "guidance off".
+ * Returns nothing for a packet that is too short or not fresh, so the caller keeps the context it has
+ * until AOG's next packet (it resends PGN 0xF4 at least once per second). Returns a context with
+ * valid=false for an accepted "guidance off".
+ *
+ * A packet is logged only when its content differs from the last one logged, because AOG resends an
+ * unchanged track every second.
  */
 class GuidanceTrackProvider
 {
 public:
-	/// Minimum payload size (10 data bytes)
-	static constexpr std::size_t MIN_PAYLOAD_SIZE = 10;
-
-	/// Payload size that includes the swath width
-	static constexpr std::size_t PAYLOAD_SIZE_WITH_SWATH_WIDTH = 12;
+	/// Payload size. Only early TC test builds of AOG sent 10 bytes, without the swath width.
+	static constexpr std::size_t PAYLOAD_SIZE = 12;
 
 	/**
 	 * @brief Parse AOG PGN 0xF4 payload and produce a GuidanceTrackContext.
@@ -85,4 +86,15 @@ public:
 
 private:
 	std::optional<std::uint8_t> lastSequence_; ///< Unset until the first packet is accepted
+	std::string lastLogged_; ///< Content of the last logged packet, without the sequence number
 };
+
+/// AOG's value for "no distance to the guidance line", in mm (CGuidance / CABCurve)
+constexpr std::int32_t AOG_NO_LINE_DEVIATION_MM = 32000;
+
+/**
+ * @brief Converts the guidance line deviation AOG sends (process data DDI 513 over UDP, in units of
+ * 0.01 mm: AOG sends its deviation in mm times 100) to the mm DDI 513 is defined in.
+ * @return Nothing when AOG reports that it has no distance to the line.
+ */
+std::optional<std::int32_t> aog_line_deviation_to_mm(std::int32_t aogValue);

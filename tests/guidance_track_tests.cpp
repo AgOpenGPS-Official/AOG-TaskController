@@ -14,12 +14,13 @@
 
 namespace
 {
-	std::array<std::uint8_t, 10> make_packet(std::uint8_t sequence,
+	std::array<std::uint8_t, 12> make_packet(std::uint8_t sequence,
 	                                         std::uint8_t flags,
 	                                         std::uint16_t referenceId,
 	                                         std::int16_t current,
 	                                         std::int16_t left,
-	                                         std::int16_t right)
+	                                         std::int16_t right,
+	                                         std::uint16_t swathWidthMm = 0)
 	{
 		auto lo = [](std::int16_t v) { return static_cast<std::uint8_t>(static_cast<std::uint16_t>(v) & 0xFF); };
 		auto hi = [](std::int16_t v) { return static_cast<std::uint8_t>((static_cast<std::uint16_t>(v) >> 8) & 0xFF); };
@@ -32,7 +33,9 @@ namespace
 			       lo(left),
 			       hi(left),
 			       lo(right),
-			       hi(right) };
+			       hi(right),
+			       static_cast<std::uint8_t>(swathWidthMm & 0xFF),
+			       static_cast<std::uint8_t>(swathWidthMm >> 8) };
 	}
 
 	template<std::size_t N>
@@ -42,18 +45,8 @@ namespace
 	}
 
 	// A rejected packet reads as an invalid context here; RejectedPacketKeepsContext checks the difference
-	GuidanceTrackContext parse(GuidanceTrackProvider &provider, const std::array<std::uint8_t, 10> &packet)
+	GuidanceTrackContext parse(GuidanceTrackProvider &provider, const std::array<std::uint8_t, 12> &packet)
 	{
-		return parse_raw(provider, packet).value_or(GuidanceTrackContext{});
-	}
-
-	GuidanceTrackContext parse_with_swath_width(GuidanceTrackProvider &provider, std::uint16_t swathWidthMm)
-	{
-		auto base = make_packet(0, 0x01, 1, 0, -1, 1);
-		std::array<std::uint8_t, 12> packet{};
-		std::copy(base.begin(), base.end(), packet.begin());
-		packet[10] = static_cast<std::uint8_t>(swathWidthMm & 0xFF);
-		packet[11] = static_cast<std::uint8_t>(swathWidthMm >> 8);
 		return parse_raw(provider, packet).value_or(GuidanceTrackContext{});
 	}
 } // namespace
@@ -70,22 +63,24 @@ TEST(GuidanceTrack, ValidPacketFieldsGetTrackNumberOffset)
 	EXPECT_EQ(7, ctx.trackNumberRight) << "right track number gets the +1 offset";
 }
 
-TEST(GuidanceTrack, TwelveBytePacketCarriesSwathWidth)
+TEST(GuidanceTrack, SwathWidthIsDecoded)
 {
 	GuidanceTrackProvider provider;
-	const auto ctx = parse_with_swath_width(provider, 18000);
+	const auto ctx = parse(provider, make_packet(0, 0x01, 1, 0, -1, 1, 18000));
 
 	EXPECT_TRUE(ctx.valid);
 	EXPECT_EQ(18000, ctx.swathWidthMm) << "swath width is decoded as little-endian mm";
 }
 
-TEST(GuidanceTrack, TenBytePacketHasNoSwathWidth)
+// Only early TC test builds of AOG sent the 10-byte payload without the swath width
+TEST(GuidanceTrack, TenBytePacketIsRejected)
 {
 	GuidanceTrackProvider provider;
-	const auto ctx = parse(provider, make_packet(0, 0x01, 1, 0, -1, 1));
+	const auto packet = make_packet(0, 0x01, 1, 0, -1, 1);
+	std::array<std::uint8_t, 10> tenBytes{};
+	std::copy_n(packet.begin(), tenBytes.size(), tenBytes.begin());
 
-	EXPECT_TRUE(ctx.valid) << "10-byte packet is still accepted";
-	EXPECT_EQ(0, ctx.swathWidthMm);
+	EXPECT_FALSE(parse_raw(provider, tenBytes).has_value());
 }
 
 TEST(GuidanceTrack, NegativeTrackNumbersAreValid)
@@ -184,4 +179,18 @@ TEST(GuidanceTrack, ResetAcceptsSameSequenceAgain)
 	provider.reset();
 
 	EXPECT_TRUE(parse(provider, make_packet(50, 0x01, 1, 0, 0, 0)).valid);
+}
+
+// AOG sends DDI 513 in mm x 100 (Position.designer.cs: guidanceLineDistanceOff * 100)
+TEST(AogLineDeviation, IsConvertedToMm)
+{
+	EXPECT_EQ(std::optional<std::int32_t>(250), aog_line_deviation_to_mm(25000));
+	EXPECT_EQ(std::optional<std::int32_t>(-1234), aog_line_deviation_to_mm(-123400));
+	EXPECT_EQ(std::optional<std::int32_t>(0), aog_line_deviation_to_mm(0));
+}
+
+// AOG sets 32000 mm when it cannot calculate the distance, while the track can still be valid
+TEST(AogLineDeviation, NoDistanceIsNotADeviation)
+{
+	EXPECT_FALSE(aog_line_deviation_to_mm(AOG_NO_LINE_DEVIATION_MM * 100).has_value());
 }

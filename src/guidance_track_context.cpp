@@ -7,6 +7,7 @@
 #include "logging_utils.hpp"
 
 #include <iostream>
+#include <sstream>
 
 namespace
 {
@@ -28,7 +29,7 @@ std::optional<GuidanceTrackContext> GuidanceTrackProvider::parse(std::span<const
 {
 	GuidanceTrackContext ctx;
 
-	if (data.size() < MIN_PAYLOAD_SIZE)
+	if (data.size() < PAYLOAD_SIZE)
 	{
 		log("TRACK") << "[real] PGN 0xF4 too short (len="
 		             << data.size() << ")" << std::endl;
@@ -80,22 +81,24 @@ std::optional<GuidanceTrackContext> GuidanceTrackProvider::parse(std::span<const
 			ctx.actualTrackNumber = currentTrack;
 			ctx.trackNumberLeft = trackLeft;
 			ctx.trackNumberRight = trackRight;
-			if (data.size() >= PAYLOAD_SIZE_WITH_SWATH_WIDTH)
-			{
-				ctx.swathWidthMm = decode_le_u16(data, 10);
-			}
+			ctx.swathWidthMm = decode_le_u16(data, 10);
 			ctx.valid = true;
 			outcome = "ACCEPTED";
 		}
 	}
 
-	log("TRACK") << "[real] seq=" << static_cast<int>(sequence)
-	             << " flags=0x" << std::hex << static_cast<int>(flags) << std::dec
-	             << " (valid=" << isValid << " sameHeading=" << headingSameWay << " curve=" << curveMode << ")"
-	             << " ref=" << refId
-	             << " left=" << trackLeft << " actual=" << currentTrack << " right=" << trackRight
-	             << " swath=" << ctx.swathWidthMm << "mm"
-	             << " -> " << outcome << std::endl;
+	std::ostringstream content;
+	content << "flags=0x" << std::hex << static_cast<int>(flags) << std::dec
+	        << " (valid=" << isValid << " sameHeading=" << headingSameWay << " curve=" << curveMode << ")"
+	        << " ref=" << refId
+	        << " left=" << trackLeft << " actual=" << currentTrack << " right=" << trackRight
+	        << " swath=" << decode_le_u16(data, 10) << "mm"
+	        << " -> " << outcome;
+	if (content.str() != lastLogged_)
+	{
+		lastLogged_ = content.str();
+		log("TRACK") << "[real] seq=" << static_cast<int>(sequence) << ' ' << lastLogged_ << std::endl;
+	}
 
 	if (rejected)
 	{
@@ -107,4 +110,15 @@ std::optional<GuidanceTrackContext> GuidanceTrackProvider::parse(std::span<const
 void GuidanceTrackProvider::reset()
 {
 	lastSequence_.reset();
+	lastLogged_.clear();
+}
+
+std::optional<std::int32_t> aog_line_deviation_to_mm(std::int32_t aogValue)
+{
+	const std::int32_t mm = aogValue / 100;
+	if (AOG_NO_LINE_DEVIATION_MM == mm)
+	{
+		return std::nullopt;
+	}
+	return mm;
 }
