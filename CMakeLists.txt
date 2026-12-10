@@ -203,106 +203,15 @@ if(AOG_TC_VALIDATE_IOP)
     malformed_pool_value_out_of_range PROPERTIES PASS_REGULAR_EXPRESSION
                                                  "InputBoolean value 24")
 
-  # async_log (log output off the calling thread) unit tests. Made a dependency
-  # of iop_validator so the validation workflow, which builds only that target,
-  # also builds this test.
-  add_executable(
-    test_async_log ${CMAKE_CURRENT_LIST_DIR}/tools/test_async_log.cpp
-                   ${CMAKE_CURRENT_LIST_DIR}/src/async_log.cpp)
-  target_compile_features(test_async_log PRIVATE cxx_std_20)
-  set_target_properties(test_async_log PROPERTIES CXX_EXTENSIONS OFF)
-  target_include_directories(test_async_log
-                             PRIVATE ${CMAKE_CURRENT_LIST_DIR}/include)
-  target_link_libraries(test_async_log PRIVATE Threads::Threads)
-  add_dependencies(iop_validator test_async_log)
-  add_test(NAME async_log COMMAND test_async_log)
-
-  # AOG UDP datagram parsing; the parser is header-only.
-  add_executable(test_aog_packet_parser
-                 ${CMAKE_CURRENT_LIST_DIR}/tools/test_aog_packet_parser.cpp)
-  target_compile_features(test_aog_packet_parser PRIVATE cxx_std_20)
-  set_target_properties(test_aog_packet_parser PROPERTIES CXX_EXTENSIONS OFF)
-  target_include_directories(test_aog_packet_parser
-                             PRIVATE ${CMAKE_CURRENT_LIST_DIR}/include)
-  add_dependencies(iop_validator test_aog_packet_parser)
-  add_test(NAME aog_packet_parser COMMAND test_aog_packet_parser)
-
-  add_executable(test_distance_counter
-                 ${CMAKE_CURRENT_LIST_DIR}/tools/test_distance_counter.cpp)
-  target_compile_features(test_distance_counter PRIVATE cxx_std_20)
-  set_target_properties(test_distance_counter PROPERTIES CXX_EXTENSIONS OFF)
-  target_include_directories(test_distance_counter
-                             PRIVATE ${CMAKE_CURRENT_LIST_DIR}/include)
-  add_dependencies(iop_validator test_distance_counter)
-  add_test(NAME distance_counter COMMAND test_distance_counter)
-
-  # element_hierarchy (cached element parents for the section state lookup) unit
-  # tests, built with the validation workflow for the same reason.
-  add_executable(test_element_hierarchy
-                 ${CMAKE_CURRENT_LIST_DIR}/tools/test_element_hierarchy.cpp)
-  target_compile_features(test_element_hierarchy PRIVATE cxx_std_20)
-  set_target_properties(test_element_hierarchy PROPERTIES CXX_EXTENSIONS OFF)
-  target_include_directories(test_element_hierarchy
-                             PRIVATE ${CMAKE_CURRENT_LIST_DIR}/include)
-  target_link_libraries(test_element_hierarchy PRIVATE isobus::Isobus
-                                                       isobus::Utility)
-  add_dependencies(iop_validator test_element_hierarchy)
-  add_test(NAME element_hierarchy COMMAND test_element_hierarchy)
-
-  # A stack TaskControllerClient connected to MyTCServer over a virtual CAN bus
-  # on a fake clock. One test per pool shape.
-  add_executable(
-    test_tc_virtual_implement
-    ${CMAKE_CURRENT_LIST_DIR}/tools/test_tc_virtual_implement.cpp
-    ${CMAKE_CURRENT_LIST_DIR}/src/task_controller.cpp
-    ${CMAKE_CURRENT_LIST_DIR}/src/settings.cpp
-    ${CMAKE_CURRENT_LIST_DIR}/src/async_log.cpp)
-  target_compile_features(test_tc_virtual_implement PRIVATE cxx_std_20)
-  set_target_properties(test_tc_virtual_implement PROPERTIES CXX_EXTENSIONS OFF)
-  target_include_directories(test_tc_virtual_implement
-                             PRIVATE ${CMAKE_CURRENT_LIST_DIR}/include)
-  target_compile_definitions(
-    test_tc_virtual_implement PUBLIC PROJECT_VERSION="${PROJECT_VERSION}"
-                                     PROJECT_NAME="${PROJECT_NAME}")
-  target_link_libraries(
-    test_tc_virtual_implement
-    PRIVATE isobus::Isobus isobus::HardwareIntegration isobus::Utility
-            Threads::Threads nlohmann_json::nlohmann_json)
-  add_dependencies(iop_validator test_tc_virtual_implement)
-  foreach(case condensed_18 condensed_no_289_no_160 legacy_161
-               legacy_161_not_settable per_element_141 no_sections)
-    add_test(NAME tc_virtual_implement_${case} COMMAND test_tc_virtual_implement
-                                                       ${case})
-    set_tests_properties(
-      tc_virtual_implement_${case}
-      PROPERTIES
-        TIMEOUT
-        30
-        ENVIRONMENT
-        "XDG_CONFIG_HOME=${CMAKE_CURRENT_BINARY_DIR}/tc_virtual_implement_config"
-    )
-  endforeach()
-
   # PASS_REGULAR_EXPRESSION makes CTest ignore the exit code, which is the part
   # a CI gate actually reads.
   add_test(NAME malformed_pool_exit_status COMMAND iop_validator
                                                    "${AOG_TC_MALFORMED_IOP}")
   set_tests_properties(malformed_pool_exit_status PROPERTIES WILL_FAIL TRUE)
 
-  # Tractor Facilities (PGN 65033) encode/decode unit tests
-  add_executable(
-    test_tractor_facilities
-    ${CMAKE_CURRENT_LIST_DIR}/tools/test_tractor_facilities.cpp
-    ${CMAKE_CURRENT_LIST_DIR}/src/tractor_facilities.cpp)
-  target_compile_features(test_tractor_facilities PRIVATE cxx_std_20)
-  set_target_properties(test_tractor_facilities PROPERTIES CXX_EXTENSIONS OFF)
-  target_include_directories(test_tractor_facilities
-                             PRIVATE ${CMAKE_CURRENT_LIST_DIR}/include)
-  target_link_libraries(
-    test_tractor_facilities PRIVATE isobus::Isobus isobus::HardwareIntegration
-                                    isobus::Utility)
-  add_test(NAME tractor_facilities_encode_decode
-           COMMAND test_tractor_facilities)
+  # Unit and integration tests (GoogleTest). Build them all with the
+  # aog_tc_tests target.
+  add_subdirectory(tests)
 endif()
 
 if(WIN32)

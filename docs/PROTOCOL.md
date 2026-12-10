@@ -211,6 +211,8 @@ Sent every 100 ms for each connected ISOBUS implement that has sections. The pay
 
 If no implement is currently connected (or none have sections), and `aogHeartbeatEnabled` is `true` in `settings.json`, the TC still sends `0xF0` with `num_sections = 0` and no bitfield — a pure "I'm alive" beacon so AgIO can light up its ISOBUS indicator.
 
+While the TC holds its TC Status so implements reconnect (6.5 s at startup and when an implement missed a TC restart), it reports no sections the same way, so AOG maps coverage on its own. With `aogHeartbeatEnabled: false` it sends no `0xF0` during that time.
+
 > **Compatibility note:** AgOpenGPS releases **before v6.8.2 beta 5** do not handle the `num_sections = 0` heartbeat correctly. Set `aogHeartbeatEnabled: false` in `settings.json` if pairing with an older AOG. AgValonia and AOG ≥ v6.8.2 beta 5 are fine.
 
 ---
