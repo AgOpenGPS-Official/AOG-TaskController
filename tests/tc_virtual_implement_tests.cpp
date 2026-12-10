@@ -781,6 +781,29 @@ TEST_F(RateImplement, SharedBoom158BothActiveSendsOneCommand)
 	EXPECT_EQ(0, actuals(1).states & RateChannelState::Confirming) << "confirmed";
 }
 
+// Decided 2026-12-10: under 158 = 1 the implement has no TC setpoint for a bin RC hasn't started, so it gets its default
+// (else nothing: it holds its rate), never 0.
+TEST_F(RateImplement, SharedBoom158BinNotStartedIsBlockedAtItsDefault)
+{
+	RateShape shape = shared_boom();
+	shape.bins.push_back({ .ddi = 11 }); // bin 3: no default
+	start(shape);
+
+	set_rate(1, 1000);
+	pump(3000);
+	const auto commands = take_commands_in_order();
+	EXPECT_EQ(RxState::Active, state_of(bin(1)));
+	EXPECT_EQ(RxState::Blocked, state_of(bin(2)));
+	EXPECT_EQ(RxState::Blocked, state_of(bin(3)));
+	EXPECT_EQ(1u, count(commands, bin(2), 1, 300)) << "its default rate, once";
+	EXPECT_EQ(0u, count_to(commands, bin(3), 11)) << "no default: nothing";
+	EXPECT_NE(0, actuals(3).states & RateChannelState::HeldRate);
+
+	set_rate(2, 500);
+	pump(500);
+	EXPECT_EQ(RxState::Active, state_of(bin(2))) << "its product starts: active at once, the shared 158 is on";
+}
+
 TEST_F(RateImplement, SharedBoom158OneBinOffTheMapKeeps158On)
 {
 	start(shared_boom());
