@@ -27,6 +27,7 @@
 
 #include "distance_counter.hpp"
 #include "logging_utils.hpp"
+#include "section_demand.hpp"
 #include "settings.hpp"
 #include "task_controller.hpp"
 #include "tractor_facilities.hpp"
@@ -62,12 +63,6 @@ private:
 		std::uint8_t address = 0;
 	};
 
-	struct WorkingWithoutDemand
-	{
-		std::uint32_t sinceMs = 0;
-		bool warned = false;
-	};
-
 	void send_task_controller_status_message();
 
 	/// @brief Keeps the TC off the bus (no TC Status, no TC server update) for TC_QUIET_PERIOD_MS
@@ -76,12 +71,10 @@ private:
 	bool is_tc_quiet(); ///< Also ends an expired quiet period
 	void recover_stale_clients(const std::vector<std::shared_ptr<isobus::ControlFunction>> &candidates);
 
-	/// @brief Logs AOG's section demand (PGN 229) when it changed, at most every SECTION_DEMAND_LOG_INTERVAL_MS
+	/// @brief Logs AOG's section demand (PGN 229) when it changed, at most every SectionDemand::LOG_INTERVAL_MS
 	void log_section_demand();
-	/// @brief Logs when PGN 229 starts and stops, and warns when an implement in automatic is working
-	/// while AOG asks for no sections — e.g. AOG's own section Auto button is off after a field change
+	/// @brief Warns about implements working while AOG asks for none of their sections. Call every second.
 	void check_section_demand();
-	static std::string describe_section_demand(const std::vector<bool> &demand, std::uint8_t numberOfSections);
 
 	bool setup_can_hardware();
 	bool setup_control_functions();
@@ -104,7 +97,7 @@ private:
 	void update_mismatch_events(const std::vector<SectionView> &views, ClientState *implement, std::uint64_t implementName);
 	/// @brief Collects what compute_ui_status() needs, and feeds the section mismatch timers
 	/// @param implement the shown implement, nullptr when none
-	/// @param implementName its NAME, the key of workingWithoutDemand
+	/// @param implementName its NAME
 	UiInputs gather_ui_inputs(ClientState *implement, std::uint64_t implementName);
 	/// @brief Brings every VT page up to date, then makes sure the right mask is showing
 	/// @param full true on the first run after the VT connects
@@ -191,16 +184,7 @@ private:
 	bool aogSendsFieldName = false;
 	std::string openFieldName; ///< Last field name AOG reported, empty while no field is open
 
-	static constexpr std::uint32_t SECTION_DEMAND_LOG_INTERVAL_MS = 200;
-	static constexpr std::uint32_t SECTION_DEMAND_TIMEOUT_MS = 2000; ///< AOG sends PGN 229 every frame while a field is open
-	static constexpr std::uint32_t WORKING_WITHOUT_DEMAND_WARNING_MS = 10000;
-	std::vector<bool> sectionDemand; ///< Last section states from AOG (PGN 229)
-	std::vector<bool> loggedSectionDemand; ///< The section demand last written to the log
-	std::uint32_t sectionDemandChangesSinceLog = 0;
-	std::uint32_t lastSectionDemandMs = 0; ///< When PGN 229 was last received, 0 = never
-	std::uint32_t lastSectionDemandLogMs = 0;
-	bool sectionDemandArriving = false;
-	std::map<std::uint64_t, WorkingWithoutDemand> workingWithoutDemand; ///< Per client NAME
+	SectionDemand sectionDemand;
 	std::uint32_t vtDisconnectedSinceMs = 0;
 	std::uint32_t lastVtStatusUpdateMs = 0;
 	bool tcAddressConflictActive = false;
