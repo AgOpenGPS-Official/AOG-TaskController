@@ -2214,6 +2214,10 @@ std::vector<RateChannelActuals> MyTCServer::get_rate_channel_actuals()
 					}
 				}
 				noReply = noReply || element.noReply;
+				if (element.rxConfirming)
+				{
+					actuals.states |= RateChannelState::Confirming; // ON or OFF, until answered or "no reply"
+				}
 				if (element.has288 && !modeSeen)
 				{
 					modeSeen = true;

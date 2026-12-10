@@ -183,7 +183,7 @@ All PGNs sent **by the TC to AgIO/AgValonia** use source `0x80`.
 |---|---|---|---|---|
 | `0xDD` (221) | Hardware message | 2 + T | On event | `[duration, colour, text0, text1, ...]` — `T` = UTF-8 text bytes |
 | `0xF0` (240) | Section heartbeat / state | 2 + ⌈N/8⌉ | 100 ms | `[mode, num_sections, byte0, byte1, ...]` |
-| `0xF5` (245) | Rate channel actuals, to RateController | 34 + n | 1 s per channel | See "Rate channel actuals" below. Sent to RateController's address, not broadcast |
+| `0xF5` (245) | Rate channel actuals, to RateController | 35 + n | 1 s per channel | See "Rate channel actuals" below. Sent to RateController's address, not broadcast |
 
 #### `0xF5` — Rate channel actuals
 
@@ -206,8 +206,17 @@ What the implement reports for each RateController rate channel (see `0xF4`), so
 | 29–32 | Rate DVP scale | `float32`, little-endian: the Device Value Presentation of the setpoint rate of the first element on the channel that declares one; shown value = raw × scale (the DVP offset is not sent). `0` = no DVP |
 | 33 | DVP text length | `n`, 0–32 |
 | 34… | DVP text | `n` bytes: the DVP's unit text as the implement shows it (e.g. `US Gal/ac`, `Imp Gal/ha`, `kg/ha`), trailing spaces removed. Empty = the implement declares no presentation: use byte 28 (the VT's units) instead |
+| 34 + n | States | Each bit set while **at least one** of the channel's elements is in that case (see "Prescription states" below): bit 0 blocked, bit 1 not released, bit 2 held rate, bit 3 no 158, keeps the last rate, bit 4 share kept, bit 5 confirming 158, bits 6–7 reserved (0). `0` for a channel without elements |
 
-The layout is final: 34 + n bytes, nothing after the DVP text. A receiver should check that the length is at least 34 and matches 34 + byte 33.
+The frame is 35 + n bytes. A receiver should check that the length is at least 34 + byte 33 before reading the DVP text, and read the states byte only when the length is at least 35 + byte 33 (a TC from before this byte sends 34 + n: read it as 0). Bytes after the ones a receiver knows are ignored, so fields can be added at the end.
+
+**Prescription states** (byte 34 + n). They tell RateController why a product isn't where its VR asks, where the 158 bits alone can't:
+- **Blocked:** the element wants the implement's own rate (VR off, off its channel, RateController lost without a default rate), but it shares its DDI 158 with another element that still wants the TC's rate, so 158 stays 1. It gets its default rate if it has one, else it holds the last rate (bit 2). Never a 0 setpoint.
+- **Not released:** the TC sent 158 = 0 and the implement answered 1 or 2: it keeps prescription control. Rate as blocked. The TC doesn't resend the OFF by itself; a later 0 or 3 from the implement ends it.
+- **Held rate:** a blocked or not-released element has no default rate, so the implement keeps applying the TC's last setpoint.
+- **No 158, keeps the last rate:** an element without DDI 158 and without a default rate was handed back or lost RateController. The TC stops sending setpoints (it never sends 0 as a hand-back), so the implement keeps the last rate. Also an alert on AgOpenGPS's map, once per element.
+- **Share kept:** an element with a share below 100% of its product stays on the TC's rate (its default × share) when its channel wants the implement's own rate.
+- **Confirming 158:** a 158 command (ON or OFF) is waiting for its answer (see "Confirming 158"), before "no reply" (flags bit 5). A receiver should wait rather than call a mismatch a refusal.
 
 **Several elements on one channel.** A channel may drive several elements (e.g. two bins on one boom, or two implements). For now:
 - **Rate:** the mean of the elements that reported in the last 3 s.

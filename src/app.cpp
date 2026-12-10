@@ -1135,8 +1135,10 @@ void Application::send_rate_actuals()
 	// PGN 0xF5 to RateController, per announced channel (elements 0 when none match) and once after it loses them:
 	// [channel][actual DDI lo, hi][rate int32][total DDI lo, hi][total int32][elements][flags][288][width mm int32][area m2 int32]
 	// [default rate int32, -1 = not known][VT units: Language Command byte 4, 0xFF = not known]
-	// [rate DVP scale float32, 0 = none][DVP text length n, 0-32][n text bytes]
+	// [rate DVP scale float32, 0 = none][DVP text length n, 0-32][n text bytes][states]
 	// flags: bit 0 rate valid, 1 total valid, 2-3 158 as reported, 4 has 158, 5 no reply, 6 width valid, 7 area valid
+	// states (RateChannelState, any element): bit 0 blocked, 1 not released, 2 held rate, 3 no 158 keeps the last rate,
+	// 4 share kept, 5 confirming 158
 	if (rateControllerEndpoint && isobus::SystemTiming::time_expired_ms(lastRateControllerMs, RATE_CONTROLLER_TIMEOUT_MS))
 	{
 		// RateController has closed (or stopped announcing channels): stop sending to its old port. Its next
@@ -1192,6 +1194,7 @@ void Application::send_rate_actuals()
 			const std::size_t textLength = std::min<std::size_t>(actuals.dvpText.size(), 32);
 			payload.push_back(static_cast<std::uint8_t>(textLength));
 			payload.insert(payload.end(), actuals.dvpText.begin(), actuals.dvpText.begin() + static_cast<std::ptrdiff_t>(textLength));
+			payload.push_back(actuals.states); // after the text, so a receiver that reads only 34 + n bytes is unaffected
 			udpConnections->send_to(*rateControllerEndpoint, 0x80, 0xF5, payload);
 		}
 	}

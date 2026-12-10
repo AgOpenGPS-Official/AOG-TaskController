@@ -118,7 +118,19 @@ struct RateChannelActuals
 	std::int32_t defaultRate = -1; ///< The first element's default rate (DDI 3 / 8 / 13: what it applies without the TC's rate), raw in the setpoint DDI's unit; -1 = not known
 	float dvpScale = 0.0f; ///< The first element's rate DVP scale (shown = raw x scale), 0 = none
 	std::string dvpText; ///< Its unit text, at most 32 characters; empty = none
+	std::uint8_t states = 0; ///< RateChannelState bits: at least one of the channel's elements is in that case
 };
+
+/// @brief Bits of RateChannelActuals::states (PGN 0xF5, the byte after the DVP text)
+namespace RateChannelState
+{
+	constexpr std::uint8_t Blocked = 0x01; ///< Wants its own rate, but another element holds their shared 158 at 1
+	constexpr std::uint8_t NotReleased = 0x02; ///< The implement answered 1 or 2 to its 158 = 0
+	constexpr std::uint8_t HeldRate = 0x04; ///< A Blocked or NotReleased element has no default rate and holds the last rate
+	constexpr std::uint8_t No158LastRate = 0x08; ///< An element without 158 or a default rate keeps the TC's last rate
+	constexpr std::uint8_t ShareKept = 0x10; ///< An element with a share below 100% stays on the TC's rate
+	constexpr std::uint8_t Confirming = 0x20; ///< A 158 command is waiting for its answer
+} // namespace RateChannelState
 
 class ClientState
 {
