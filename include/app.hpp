@@ -162,9 +162,9 @@ private:
 	/// @brief currentTrackContext with the open field's index folded into the upper 16 bits of DDI 508,
 	/// invalid while no field is open
 	GuidanceTrackContext scoped_track_context() const;
-	std::uint32_t lastXteMs = 0; ///< When AOG last sent the line deviation (DDI 513 via PGN 0xF2), 0 = never
-	/// No line deviation from AOG for this long = not sent to implements as current
-	static constexpr std::uint32_t XTE_TIMEOUT_MS = 2000;
+	/// AOG's last line deviation in mm (DDI 513 via PGN 0xF2), unset when AOG has no distance to the line.
+	/// AOG sends it only on change, so the last value stays current while AOG is connected.
+	std::optional<std::int32_t> lineDeviationMm;
 
 	// Field identity — from AOG PGN 0xF3. Folded into the upper 16 bits of DDI 508
 	// (see the PGN 0xF4 handling in setup_udp_connections()) so a track's guidance reference
@@ -172,7 +172,6 @@ private:
 	FieldRegistry fieldRegistry;
 	std::string currentFieldName; ///< Empty when no field is open
 	std::uint16_t currentFieldIndex = 0;
-	bool hasActiveField = false;
 
 	DistanceCounter distanceCounter;
 	std::uint32_t lastAogPacketMs = 0;

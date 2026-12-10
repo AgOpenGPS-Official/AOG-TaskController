@@ -1171,12 +1171,12 @@ void MyTCServer::send_gnss_quality(std::uint8_t quality)
 
 void MyTCServer::send_guidance_track_data(const GuidanceTrackContext &ctx, std::optional<std::int32_t> lineDeviationMm)
 {
-	if (!ctx.valid)
+	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
+	if (!ctx.valid || quiet)
 	{
 		return;
 	}
 
-	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
 	for (auto &client : clients)
 	{
 		auto &state = client.second;
