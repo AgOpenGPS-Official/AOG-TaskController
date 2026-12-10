@@ -34,7 +34,7 @@ jobs:
           -Wno-dev
 
       - name: Build
-        run: cmake --build build --config Release --target iop_validator test_tractor_facilities
+        run: cmake --build build --config Release --target iop_validator aog_tc_tests
 
-      - name: Validate object pool
+      - name: Validate object pool and run tests
         run: ctest --test-dir build --output-on-failure
