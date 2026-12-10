@@ -1195,3 +1195,29 @@ TEST_F(RateImplement, OnChangeActualsStayValid)
 	EXPECT_NE(0, actual.flags & 0x02) << "total still valid";
 	EXPECT_EQ(123500, actual.total);
 }
+
+// Review L1126: an AOG user without RateController gets no rate subscriptions and no rate messages; they start once RC is heard.
+TEST_F(RateImplement, NothingForRatesUntilRcIsHeard)
+{
+	set_implement_state(bin(1), 7, 950);
+	connect(build_rate_pool({ .bins = { { .ddi = 6, .totalDdi = 352 } } }, clientNAME), 1);
+	ASSERT_FALSE(HasFatalFailure());
+	auto actualSeen = [this]() {
+		const auto elements = rate_elements();
+		return !elements.empty() && elements.front().actualMs != 0;
+	};
+	set_implement_state(bin(1), 7, 960); // a change: reported only if subscribed
+	pump(3000);
+	EXPECT_FALSE(actualSeen()) << "no subscription without RC";
+	EXPECT_EQ(0u, count_containing(tc->take_rate_messages(), "no RC product")) << "no message without RC";
+
+	tc->update_rate_channel_info(1, 1, "Liquid"); // RC has only a volume product: the mass bin has no product
+	pump(1000);
+	EXPECT_EQ(0u, count_containing(tc->take_rate_messages(), "no RC product")) << "not before RC's channels are all known";
+	set_implement_state(bin(1), 7, 970);
+	pump(2500);
+	EXPECT_TRUE(actualSeen()) << "subscribed once RC is heard";
+	EXPECT_EQ(1u, count_containing(tc->take_rate_messages(), "no RC product")) << "reported once";
+	pump(3000);
+	EXPECT_EQ(0u, count_containing(tc->take_rate_messages(), "no RC product")) << "not repeated";
+}

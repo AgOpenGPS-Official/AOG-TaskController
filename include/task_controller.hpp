@@ -68,6 +68,14 @@ struct SourceGroup
 	std::int8_t sent = -1; ///< 287 last sent: 1 TC rate, 2 Prescription Default, -1 never
 };
 
+/// @brief A measurement subscription or request for a rate element's 158 / 287 / 288 / default, sent once RateController is heard
+struct RateSubscription
+{
+	std::uint16_t ddi;
+	std::uint16_t element;
+	std::uint8_t kind; ///< 0 on change, 1 every second, 2 one request
+};
+
 /// @brief An implement element that takes a rate setpoint, and the rate channel that drives it
 struct RateElement
 {
@@ -199,6 +207,12 @@ public:
 	std::map<std::uint16_t, RxGroup> &get_rx_groups();
 	/// @brief The implement's DDI 287 groups by the element that has the 287 (cleared with the rate elements)
 	std::map<std::uint16_t, SourceGroup> &get_source_groups();
+	/// @brief Subscriptions found with the rate elements, waiting for RateController (review L1126; cleared with the rate elements)
+	std::vector<RateSubscription> &get_rate_subscriptions();
+	/// @brief The rate elements' subscriptions have been sent (RateController was heard)
+	bool rateSubscribed = false;
+	/// @brief Every rate element's match was reported to AOG once RateController's channels were known
+	bool rateReported = false;
 	/// @brief Stores an actual rate or total the implement reported for one of the rate elements
 	void store_rate_value(std::uint16_t elementNumber, std::uint16_t ddi, std::int32_t value, std::uint32_t nowMs);
 	/// @brief A section's width from the DDOP, mm (for the width fallback)
@@ -231,6 +245,7 @@ private:
 	std::vector<RateElement> rateElements; ///< Elements with a settable rate DDI (an element may appear more than once)
 	std::map<std::uint16_t, RxGroup> rxGroups; ///< DDI 158 groups, by the element that has the 158
 	std::map<std::uint16_t, SourceGroup> sourceGroups; ///< DDI 287 groups, by the element that has the 287
+	std::vector<RateSubscription> rateSubscriptions; ///< See get_rate_subscriptions()
 	std::vector<std::int32_t> sectionWidthsMm; ///< Each section's DDOP width, mm, 0 = not given
 	double fallbackAreaM2 = 0.0; ///< Width x speed x time since the implement connected (no DDI 116)
 	std::uint32_t fallbackAreaMs = 0; ///< When the fallback area was last counted, 0 = never
@@ -433,6 +448,9 @@ private:
 	std::map<std::shared_ptr<isobus::ControlFunction>, ClientState> clients;
 	std::map<std::shared_ptr<isobus::ControlFunction>, std::deque<std::vector<std::uint8_t>>> uploadedPools;
 	bool quiet = false; ///< See set_quiet(). Guarded by clientsMutex
+	bool rcHeard = false; ///< RateController has sent something (0xF2 / 0xF4): rate subscriptions and messages start (review L1126)
+	std::uint32_t rcHeardMs = 0; ///< When it was first heard
+	static constexpr std::uint32_t RC_INFO_SETTLE_MS = 2500; ///< RC sends every channel's info within 2 s: then each element's match is reported
 	bool desiredSectionControlEnabled = false; ///< Applied to implements when they connect; follows AOG's ISOBUS SC button. Guarded by clientsMutex
 	bool sectionControlOnConnect = false; ///< Whether desiredSectionControlEnabled is applied on connect at all. Guarded by clientsMutex
 
@@ -450,6 +468,11 @@ private:
 	std::array<std::int32_t, MAX_RATE_CHANNELS> areaLoggedM2{}; ///< Area at the last width / area log line
 	std::array<std::uint32_t, MAX_RATE_CHANNELS> widthAreaLoggedMs{}; ///< When the last width / area log line was written
 
+	/// @brief Notes that RateController is there (call from each of its messages, quiet or not). Caller must hold clientsMutex.
+	void note_rc_heard();
+	/// @brief Once RateController is heard: sends a client's rate subscriptions, and reports every element's match once RC's
+	/// channels are known. Called at activation and every update. Caller must hold clientsMutex.
+	void update_rate_subscriptions(std::shared_ptr<isobus::ControlFunction> client, ClientState &state);
 	/// @brief Finds the element's actual rate DDI and a total, and asks the implement to send them. Caller must hold clientsMutex.
 	void subscribe_rate_actuals(std::shared_ptr<isobus::ControlFunction> client, ClientState &state, RateElement &element);
 

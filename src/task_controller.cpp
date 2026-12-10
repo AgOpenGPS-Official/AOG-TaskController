@@ -413,6 +413,14 @@ void ClientState::clear_rate_elements()
 	rateElements.clear();
 	rxGroups.clear();
 	sourceGroups.clear();
+	rateSubscriptions.clear();
+	rateSubscribed = false;
+	rateReported = false;
+}
+
+std::vector<RateSubscription> &ClientState::get_rate_subscriptions()
+{
+	return rateSubscriptions;
 }
 
 std::map<std::uint16_t, RxGroup> &ClientState::get_rx_groups()
@@ -1223,10 +1231,12 @@ void MyTCServer::request_measurement_commands()
 				subscribe_rate_actuals(client.first, client.second, element);
 				find_rx_ddis(client.first, client.second, element);
 			}
-			match_rate_elements(client.first, client.second, true);
+			match_rate_elements(client.first, client.second, true); // logged; shown on AOG only once RateController is heard
+			client.second.rateReported = rcHeard && isobus::SystemTiming::time_expired_ms(rcHeardMs, RC_INFO_SETTLE_MS);
 
 			log() << "Measurement commands sent." << std::endl;
 			client.second.mark_measurement_commands_sent();
+			update_rate_subscriptions(client.first, client.second); // RC already there: the rate subscriptions now
 
 			// Switch the implement to automatic shortly after it connects, so AOG's SC button
 			// does not need pressing on every connect. With the setting off, send nothing, as before.
@@ -1976,11 +1986,11 @@ void MyTCServer::find_rx_ddis(std::shared_ptr<isobus::ControlFunction> client, C
 	auto onChange = [&](isobus::task_controller_object::DeviceProcessDataObject &processData, std::uint16_t elementNumber) {
 		if (processData.has_trigger_method(Trigger::OnChange))
 		{
-			send_change_threshold_measurement_command(client, processData.get_ddi(), elementNumber, 1);
+			state.get_rate_subscriptions().push_back({ processData.get_ddi(), elementNumber, 0 }); // sent once RC is heard
 		}
 		else if (processData.has_trigger_method(Trigger::TimeInterval))
 		{
-			send_time_interval_measurement_command(client, processData.get_ddi(), elementNumber, 1000);
+			state.get_rate_subscriptions().push_back({ processData.get_ddi(), elementNumber, 1 });
 		}
 		// else: the confirm requests it after each command
 	};
@@ -2050,7 +2060,7 @@ void MyTCServer::find_rx_ddis(std::shared_ptr<isobus::ControlFunction> client, C
 				if (processData)
 				{
 					element.defaultElement = number;
-					send_request_value(client, defaultDdi, number);
+					state.get_rate_subscriptions().push_back({ defaultDdi, number, 2 });
 					onChange(*processData, number); // live: a VT base-rate edit arrives without a DDOP re-upload (§ 7.2)
 				}
 			}
@@ -2080,6 +2090,7 @@ void MyTCServer::update_rate_rx_request(std::uint8_t channel, std::int32_t value
 	}
 
 	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
+	note_rc_heard();
 	RateChannel &rate = rateChannels[channel - 1];
 	rate.lastRcMs = std::max<std::uint32_t>(isobus::SystemTiming::get_timestamp_ms(), 1);
 	if (quiet)
@@ -2183,6 +2194,7 @@ void MyTCServer::update_rate_setpoint(std::uint8_t channel, std::uint16_t ddi, s
 	}
 
 	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
+	note_rc_heard();
 	RateChannel &rate = rateChannels[channel - 1];
 	const std::uint32_t now = std::max<std::uint32_t>(isobus::SystemTiming::get_timestamp_ms(), 1);
 	value = std::max<std::int32_t>(value, 0);
@@ -2261,6 +2273,11 @@ void MyTCServer::update_rate_setpoints()
 {
 	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
 	const std::uint32_t now = isobus::SystemTiming::get_timestamp_ms();
+	for (auto &client : clients)
+	{
+		update_rate_subscriptions(client.first, client.second); // once RC is heard (review L1126)
+	}
+
 	// confirm 158 after each command, whatever RC is doing: per 158 group, also for members off any channel (an element
 	// that left its channel keeps its group, so its hand-back is confirmed too)
 	for (auto &client : clients)
@@ -2338,6 +2355,7 @@ void MyTCServer::update_rate_channel_info(std::uint8_t channel, std::uint16_t dd
 	}
 
 	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
+	note_rc_heard();
 	if (quiet)
 	{
 		return; // Implements are reconnecting; RC repeats its channel info every 2 s, so a change acts once they are back
@@ -2391,6 +2409,54 @@ std::vector<std::string> MyTCServer::take_rate_messages()
 	return result;
 }
 
+void MyTCServer::note_rc_heard()
+{
+	if (!rcHeard)
+	{
+		rcHeard = true;
+		rcHeardMs = std::max<std::uint32_t>(isobus::SystemTiming::get_timestamp_ms(), 1);
+		log("Rate") << "RateController heard: rate subscriptions start" << std::endl;
+	}
+}
+
+void MyTCServer::update_rate_subscriptions(std::shared_ptr<isobus::ControlFunction> client, ClientState &state)
+{
+	if (!rcHeard || quiet || !state.are_measurement_commands_sent())
+	{
+		return; // no RateController (an AOG user without it): no rate traffic on the bus
+	}
+
+	if (!state.rateSubscribed)
+	{
+		state.rateSubscribed = true;
+		for (const auto &subscription : state.get_rate_subscriptions())
+		{
+			switch (subscription.kind)
+			{
+				case 0:
+					send_change_threshold_measurement_command(client, subscription.ddi, subscription.element, 1);
+					break;
+
+				case 1:
+					send_time_interval_measurement_command(client, subscription.ddi, subscription.element, 1000);
+					break;
+
+				default:
+					send_request_value(client, subscription.ddi, subscription.element);
+					break;
+			}
+		}
+		log("Rate") << state.get_rate_subscriptions().size() << " rate subscriptions / requests sent" << std::endl;
+		state.get_rate_subscriptions().clear();
+	}
+
+	if (!state.rateReported && isobus::SystemTiming::time_expired_ms(rcHeardMs, RC_INFO_SETTLE_MS))
+	{
+		state.rateReported = true;
+		match_rate_elements(client, state, true); // RC's channels are known now: each element's match on AOG once
+	}
+}
+
 void MyTCServer::subscribe_rate_actuals(std::shared_ptr<isobus::ControlFunction> client, ClientState &state, RateElement &element)
 {
 	using Trigger = isobus::task_controller_object::DeviceProcessDataObject::AvailableTriggerMethods;
@@ -2401,12 +2467,12 @@ void MyTCServer::subscribe_rate_actuals(std::shared_ptr<isobus::ControlFunction>
 		std::string how;
 		if (processData.has_trigger_method(Trigger::TimeInterval))
 		{
-			send_time_interval_measurement_command(client, processData.get_ddi(), elementNumber, 1000);
+			state.get_rate_subscriptions().push_back({ processData.get_ddi(), elementNumber, 1 });
 			how = "every 1 s";
 		}
 		else if (processData.has_trigger_method(Trigger::OnChange))
 		{
-			send_change_threshold_measurement_command(client, processData.get_ddi(), elementNumber, 1);
+			state.get_rate_subscriptions().push_back({ processData.get_ddi(), elementNumber, 0 }); // sent once RC is heard
 			how = "on change";
 			if (onChange)
 			{
@@ -2616,19 +2682,19 @@ std::vector<RateChannelActuals> MyTCServer::get_rate_channel_actuals()
 				}
 
 				// values the implement only sends on request (none while quiet: implements are reconnecting)
-				if (element.pollActual && !quiet)
+				if (element.pollActual && !quiet && client.second.rateSubscribed)
 				{
 					send_request_value(client.first, element.actualDdi, element.elementNumber);
 				}
-				if (element.pollTotal && !quiet)
+				if (element.pollTotal && !quiet && client.second.rateSubscribed)
 				{
 					send_request_value(client.first, element.totalDdi, element.totalElement);
 				}
-				if (element.hasWidth && element.pollWidth && !quiet)
+				if (element.hasWidth && element.pollWidth && !quiet && client.second.rateSubscribed)
 				{
 					send_request_value(client.first, static_cast<std::uint16_t>(isobus::DataDescriptionIndex::ActualWorkingWidth), element.widthElement);
 				}
-				if (element.hasArea && element.pollArea && !quiet)
+				if (element.hasArea && element.pollArea && !quiet && client.second.rateSubscribed)
 				{
 					send_request_value(client.first, static_cast<std::uint16_t>(isobus::DataDescriptionIndex::TotalArea), element.areaElement);
 				}
@@ -2849,7 +2915,12 @@ void MyTCServer::match_rate_elements(std::shared_ptr<isobus::ControlFunction> cl
 				messageText = element.designator + ": no RC product of this type";
 			}
 			log("Rate") << logText << std::endl;
-			pendingRateMessages.push_back(messageText);
+			// without a channel, shown on AOG only once RC's channels are known: an AOG user without RateController sees nothing
+			// (review L1126)
+			if (channel != 0 || (rcHeard && isobus::SystemTiming::time_expired_ms(rcHeardMs, RC_INFO_SETTLE_MS)))
+			{
+				pendingRateMessages.push_back(messageText);
+			}
 		}
 	}
 }
