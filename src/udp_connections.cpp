@@ -170,17 +170,7 @@ void UdpConnections::handle_incoming_packets()
 bool UdpConnections::send(std::uint8_t src, std::uint8_t pgn, std::span<std::uint8_t> data)
 {
 	std::array<std::uint8_t, 512> txBuffer;
-	std::size_t index = 0;
-
-	txBuffer[index++] = aog_packet::START_HIGH;
-	txBuffer[index++] = aog_packet::START_LOW;
-	txBuffer[index++] = src;
-	txBuffer[index++] = pgn;
-	txBuffer[index++] = data.size();
-	std::copy(data.begin(), data.end(), txBuffer.begin() + index);
-	index += data.size();
-
-	txBuffer[index] = aog_packet::crc({ txBuffer.data() + 2, index - 2 });
+	const std::size_t length = build_packet(txBuffer, src, pgn, data);
 
 	const auto subnet = settings->get_subnet();
 	const boost::asio::ip::address_v4 broadcast_address = boost::asio::ip::make_address_v4(std::to_string(subnet[0]) + "." +
@@ -190,7 +180,7 @@ bool UdpConnections::send(std::uint8_t src, std::uint8_t pgn, std::span<std::uin
 	const udp::endpoint broadcast_endpoint(broadcast_address, 9999);
 	try
 	{
-		udpConnection.send_to(boost::asio::buffer(txBuffer, index + 1), broadcast_endpoint);
+		udpConnection.send_to(boost::asio::buffer(txBuffer, length), broadcast_endpoint);
 	}
 	catch (const boost::system::system_error &)
 	{
