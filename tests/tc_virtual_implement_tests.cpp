@@ -1027,6 +1027,86 @@ TEST_F(RateImplement, SeparateOwn158AreIndependent)
 	EXPECT_EQ(0, actuals(2).states & RateChannelState::Blocked);
 }
 
+// A refusal stays until RateController asks again (158 = 1 on 0xF2, once); then 158 = 1 goes out again.
+TEST_F(RateImplement, AskAgainAfterARefusalStartsAgain)
+{
+	start({ .bins = { { .ddi = 6, .own158 = true, .own287 = true } } });
+	set_implement_keeps(bin(1), DDI_RX_STATE, 0);
+	set_rate(1, 1000);
+	pump(4000);
+	ASSERT_EQ(RxState::Refused, state_of(bin(1)));
+	settle();
+
+	pump(3000);
+	auto commands = take_commands_in_order();
+	EXPECT_EQ(0u, count_to(commands, bin(1), DDI_RX_STATE)) << "not asked again on its own";
+	EXPECT_EQ(0u, count_to(commands, bin(1), 6)) << "no setpoint while refused";
+
+	set_implement_keeps(bin(1), DDI_RX_STATE, -1); // the operator allows it now
+	tc->update_rate_rx_request(1, 1); // "Ask again"
+	pump(4000);
+	commands = take_commands_in_order();
+	EXPECT_EQ(1u, count(commands, bin(1), DDI_RX_STATE, 1)) << "asked again, once";
+	EXPECT_LE(1u, count(commands, bin(1), 6, 1000)) << "RC's rate again";
+	EXPECT_EQ(RxState::Active, state_of(bin(1)));
+}
+
+// Off the map: 287 = 2 and the default rate, 158 stays 1. Back on the map: 287 = 1 and RC's rate, no new 158.
+TEST_F(RateImplement, BackOnTheMapAfterOffMap)
+{
+	start({ .bins = { { .ddi = 6, .own158 = true, .own287 = true, .defaultRate = 800 } } });
+	set_rate(1, 1000);
+	pump(4000);
+	ASSERT_EQ(RxState::Active, state_of(bin(1)));
+	settle();
+
+	off_map(1);
+	pump(3000);
+	auto commands = take_commands_in_order();
+	EXPECT_EQ(RxState::Default, state_of(bin(1)));
+	EXPECT_EQ(1u, count(commands, bin(1), DDI_RX_SOURCE, 2));
+	EXPECT_LE(1u, count(commands, bin(1), 6, 800)) << "its default rate";
+	EXPECT_EQ(0u, count(commands, bin(1), 6, 1000)) << "not the last zone rate";
+	EXPECT_EQ(0u, count_to(commands, bin(1), DDI_RX_STATE)) << "158 stays 1";
+
+	set_rate(1, 1200);
+	pump(3000);
+	commands = take_commands_in_order();
+	EXPECT_EQ(RxState::Active, state_of(bin(1)));
+	EXPECT_EQ(1u, count(commands, bin(1), DDI_RX_SOURCE, 1));
+	EXPECT_LE(1u, count(commands, bin(1), 6, 1200)) << "RC's rate again";
+	EXPECT_EQ(0u, count_to(commands, bin(1), DDI_RX_STATE)) << "no new 158: it never went off";
+}
+
+// RC lost with 158 and a default: the default with 287 = 2, 158 stays 1, never 0; RC's return resumes its rate.
+TEST_F(RateImplement, RcLostWith158AndADefaultUsesTheDefault)
+{
+	start({ .bins = { { .ddi = 6, .own158 = true, .own287 = true, .defaultRate = 800 } } });
+	set_rate(1, 1000);
+	pump(4000);
+	ASSERT_EQ(RxState::Active, state_of(bin(1)));
+	settle();
+	tc->take_rate_alerts();
+
+	rc[1].silent = true;
+	pump(5000);
+	auto commands = take_commands_in_order();
+	EXPECT_EQ(RxState::Fallback, state_of(bin(1)));
+	EXPECT_EQ(1u, count(commands, bin(1), DDI_RX_SOURCE, 2));
+	EXPECT_LE(1u, count(commands, bin(1), 6, 800)) << "its default rate";
+	EXPECT_EQ(0u, count(commands, bin(1), 6, 0)) << "never 0";
+	EXPECT_EQ(0u, count_to(commands, bin(1), DDI_RX_STATE)) << "158 stays 1";
+	EXPECT_EQ(1u, count_containing(tc->take_rate_alerts(), "RC lost"));
+	EXPECT_EQ(0, actuals(1).states & RateChannelState::No158LastRate);
+
+	set_rate(1, 1000);
+	pump(3000);
+	commands = take_commands_in_order();
+	EXPECT_EQ(RxState::Active, state_of(bin(1)));
+	EXPECT_EQ(1u, count(commands, bin(1), DDI_RX_SOURCE, 1));
+	EXPECT_LE(1u, count(commands, bin(1), 6, 1000)) << "RC's rate again";
+}
+
 TEST_F(RateImplement, Shared287WithSeparate158)
 {
 	start({ .bins = { { .ddi = 6, .own158 = true, .defaultRate = 800 }, { .ddi = 1, .own158 = true, .defaultRate = 300 } }, .boom287 = true });
