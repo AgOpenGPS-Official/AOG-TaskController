@@ -116,7 +116,8 @@ struct RateElement
 	std::uint16_t modeElement = 0; ///< The element that has 288
 	bool hasDefault = false; ///< The default rate (DDI 3 / 8 / 13) is known
 	std::int32_t defaultRate = 0; ///< In the rate DDI's unit
-	std::uint16_t defaultElement = 0; ///< The element of a default rate held as process data (requested), 0 = none or a property
+	std::uint16_t defaultElement = 0; ///< The element of a default rate held as process data (requested), when liveDefault
+	bool liveDefault = false; ///< The default rate is process data the TC asked for (element 0 is a valid element, so not defaultElement != 0)
 
 	// how the implement presents its rate (the setpoint's DVP), for RateController's units
 	float dvpScale = 0.0f; ///< Shown value = raw x this; 0 = no DVP
@@ -195,14 +196,14 @@ public:
 	bool is_element_or_parent_off(std::uint16_t elementNumber) const; ///< Checks if the element or any of its parents is off
 	/// @brief Caches each element's parent from the pool. Call once the pool is deserialized.
 	void build_element_hierarchy();
+	/// @brief Each element's parent element, built at activation (element_hierarchy::any_in_chain walks it)
+	const element_hierarchy::ParentMap &get_element_parents() const;
 	// Element work state management these act like master / override for actual sections
 	void set_element_work_state(std::uint16_t elementNumber, bool isWorking);
 	bool try_get_element_work_state(std::uint16_t elementNumber, bool &isWorking) const;
 	void clear_rate_elements();
-	void add_rate_element(const RateElement &element);
 	const std::vector<RateElement> &get_rate_elements() const;
 	std::vector<RateElement> &get_rate_elements_mutable();
-	void set_rate_element_channel(std::size_t index, std::uint8_t channel);
 	/// @brief The implement's DDI 158 groups by the element that has the 158 (cleared with the rate elements)
 	std::map<std::uint16_t, RxGroup> &get_rx_groups();
 	/// @brief The implement's DDI 287 groups by the element that has the 287 (cleared with the rate elements)

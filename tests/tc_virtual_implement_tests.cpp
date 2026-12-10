@@ -542,6 +542,7 @@ namespace
 		std::vector<Bin> bins;
 		bool boom158 = false; ///< One 158 on the boom, above every bin without its own
 		bool boom287 = false; ///< One 287 on the boom, above every bin without its own
+		std::int32_t deviceMassDefault = -1; ///< A mass default rate (DDI 8) as process data on the device element (number 0), -1 = none
 	};
 
 	constexpr std::uint16_t RATE_SECTION_NUMBER = 2;
@@ -574,6 +575,11 @@ namespace
 		if (shape.boom287)
 		{
 			add_process_data(DDI_RX_SOURCE, BOOM_ID);
+		}
+		if (shape.deviceMassDefault >= 0)
+		{
+			add_process_data(8, DEVICE_ELEMENT_ID);
+			set_implement_state(0, 8, shape.deviceMassDefault);
 		}
 		for (std::size_t i = 0; i < shape.bins.size(); i++)
 		{
@@ -1220,4 +1226,18 @@ TEST_F(RateImplement, NothingForRatesUntilRcIsHeard)
 	EXPECT_EQ(1u, count_containing(tc->take_rate_messages(), "no RC product")) << "reported once";
 	pump(3000);
 	EXPECT_EQ(0u, count_containing(tc->take_rate_messages(), "no RC product")) << "not repeated";
+}
+
+// Review nit L1588: a default rate on element 0 (the device element) was requested, but its reply was dropped.
+TEST_F(RateImplement, DefaultOnElementZeroIsUsed)
+{
+	start({ .bins = { { .ddi = 6, .own158 = true } }, .deviceMassDefault = 700 });
+	set_rate(1, 1000);
+	pump(3000);
+	settle();
+
+	off_map(1);
+	pump(3000);
+	EXPECT_EQ(RxState::Default, state_of(bin(1))) << "its default is known";
+	EXPECT_EQ(1u, count(take_commands_in_order(), bin(1), 6, 700));
 }

@@ -75,25 +75,6 @@ static bool find_owning_element_number(isobus::DeviceDescriptorObjectPool &pool,
 	return false;
 }
 
-// The designator of the device element with the given number, "" when there is none.
-static std::string element_designator(isobus::DeviceDescriptorObjectPool &pool, std::uint16_t elementNumber)
-{
-	std::string result;
-	for (std::uint32_t i = 0; i < pool.size() && result.empty(); i++)
-	{
-		auto object = pool.get_object_by_index(i);
-		if (object && object->get_object_type() == isobus::task_controller_object::ObjectTypes::DeviceElement)
-		{
-			auto elementObject = std::dynamic_pointer_cast<isobus::task_controller_object::DeviceElementObject>(object);
-			if (elementObject && elementObject->get_element_number() == elementNumber)
-			{
-				result = elementObject->get_designator();
-			}
-		}
-	}
-	return result;
-}
-
 // The device element with the given element number, nullptr when there is none.
 static std::shared_ptr<isobus::task_controller_object::DeviceElementObject> element_by_number(isobus::DeviceDescriptorObjectPool &pool, std::uint16_t elementNumber)
 {
@@ -111,6 +92,13 @@ static std::shared_ptr<isobus::task_controller_object::DeviceElementObject> elem
 		}
 	}
 	return result;
+}
+
+// The designator of the device element with the given number, "" when there is none.
+static std::string element_designator(isobus::DeviceDescriptorObjectPool &pool, std::uint16_t elementNumber)
+{
+	const auto element = element_by_number(pool, elementNumber);
+	return element ? element->get_designator() : std::string();
 }
 
 // The process data object with the given DDI among the element's children, nullptr when there is none.
@@ -392,6 +380,11 @@ void ClientState::build_element_hierarchy()
 	elementParents = element_hierarchy::build_parent_map(pool);
 }
 
+const element_hierarchy::ParentMap &ClientState::get_element_parents() const
+{
+	return elementParents;
+}
+
 void ClientState::set_element_work_state(std::uint16_t elementNumber, bool isWorking)
 {
 	elementWorkStates[elementNumber] = isWorking;
@@ -433,22 +426,9 @@ std::map<std::uint16_t, SourceGroup> &ClientState::get_source_groups()
 	return sourceGroups;
 }
 
-void ClientState::add_rate_element(const RateElement &element)
-{
-	rateElements.push_back(element);
-}
-
 const std::vector<RateElement> &ClientState::get_rate_elements() const
 {
 	return rateElements;
-}
-
-void ClientState::set_rate_element_channel(std::size_t index, std::uint8_t channel)
-{
-	if (index < rateElements.size())
-	{
-		rateElements[index].channel = channel;
-	}
 }
 
 std::vector<RateElement> &ClientState::get_rate_elements_mutable()
@@ -1221,7 +1201,7 @@ void MyTCServer::request_measurement_commands()
 							dvpLog = dvpText.str();
 						}
 					}
-					client.second.add_rate_element(rateElement);
+					client.second.get_rate_elements_mutable().push_back(rateElement);
 					log("Rate") << "Rate element " << elementNumber << " \"" << designator << "\": DDI " << processDataObject->get_ddi()
 					            << " (" << entry.to_string() << "), " << dvpLog << std::endl;
 				}
@@ -1942,7 +1922,7 @@ void MyTCServer::on_rx_value(std::shared_ptr<isobus::ControlFunction> client, Cl
 			element.modeReported = value;
 		}
 
-		if (element.defaultElement != 0 && element.defaultElement == elementNumber && ddi == element.ddi + 2) // 1 -> 3, 6 -> 8, 11 -> 13
+		if (element.liveDefault && element.defaultElement == elementNumber && ddi == element.ddi + 2) // 1 -> 3, 6 -> 8, 11 -> 13
 		{
 			// live default (Rx_HandBack_vs_OffMap_Design.md § 7.2): an element on its default rate (DEFAULT, FALLBACK, BLOCKED,
 			// NOT_RELEASED) gets the new one at once; only this element, so another product's setpoint never moves
@@ -1995,10 +1975,13 @@ void MyTCServer::find_rx_ddis(std::shared_ptr<isobus::ControlFunction> client, C
 		// else: the confirm requests it after each command
 	};
 
-	auto level = element_by_number(pool, element.elementNumber);
-	for (int depth = 0; level && depth < 8; depth++)
-	{
-		const std::uint16_t number = level->get_element_number();
+	// the element, then each parent element up to the device (the activation's parent map; a cycle can't loop)
+	element_hierarchy::any_in_chain(state.get_element_parents(), element.elementNumber, [&](std::uint16_t number) {
+		auto level = element_by_number(pool, number);
+		if (!level)
+		{
+			return true;
+		}
 		if (!element.has158)
 		{
 			auto processData = child_process_data(pool, *level, DDI_RX_STATE);
@@ -2038,7 +2021,7 @@ void MyTCServer::find_rx_ddis(std::shared_ptr<isobus::ControlFunction> client, C
 				onChange(*processData, number);
 			}
 		}
-		if (!element.hasDefault && element.defaultElement == 0)
+		if (!element.hasDefault && !element.liveDefault)
 		{
 			// the default rate as a fixed property, or as process data the implement is asked for
 			for (std::uint16_t childId : level->get_child_object_ids())
@@ -2060,25 +2043,19 @@ void MyTCServer::find_rx_ddis(std::shared_ptr<isobus::ControlFunction> client, C
 				if (processData)
 				{
 					element.defaultElement = number;
+					element.liveDefault = true;
 					state.get_rate_subscriptions().push_back({ defaultDdi, number, 2 });
 					onChange(*processData, number); // live: a VT base-rate edit arrives without a DDOP re-upload (§ 7.2)
 				}
 			}
 		}
-
-		auto parent = pool.get_object_by_id(level->get_parent_object());
-		const bool up = parent && parent->get_object_type() == isobus::task_controller_object::ObjectTypes::DeviceElement && parent != level;
-		level = nullptr;
-		if (up)
-		{
-			level = std::dynamic_pointer_cast<isobus::task_controller_object::DeviceElementObject>(parent);
-		}
-	}
+		return false; // on to the parent
+	});
 
 	log("Rate") << rate_element_text(element) << ": 158 " << (element.has158 ? "on element " + std::to_string(element.rxElement) : std::string("no"))
 	            << ", 287 " << (element.has287 ? "on element " + std::to_string(element.sourceElement) : std::string("no"))
 	            << ", 288 " << (element.has288 ? "on element " + std::to_string(element.modeElement) : std::string("no"))
-	            << ", default rate " << (element.hasDefault ? std::to_string(element.defaultRate) : (element.defaultElement != 0 ? std::string("requested") : std::string("no")))
+	            << ", default rate " << (element.hasDefault ? std::to_string(element.defaultRate) : (element.liveDefault ? std::string("requested") : std::string("no")))
 	            << std::endl;
 }
 
@@ -2515,9 +2492,12 @@ void MyTCServer::subscribe_rate_actuals(std::shared_ptr<isobus::ControlFunction>
 	}
 
 	std::string totalText = "no total";
-	auto level = rateElement;
-	for (int depth = 0; level && element.totalDdi == 0 && depth < 8; depth++)
-	{
+	element_hierarchy::any_in_chain(state.get_element_parents(), element.elementNumber, [&](std::uint16_t number) {
+		auto level = element_by_number(pool, number);
+		if (!level)
+		{
+			return true;
+		}
 		for (std::uint16_t ddi : totalDdis)
 		{
 			auto total = (element.totalDdi == 0) ? child_process_data(pool, *level, ddi) : nullptr;
@@ -2528,24 +2508,19 @@ void MyTCServer::subscribe_rate_actuals(std::shared_ptr<isobus::ControlFunction>
 				totalText = "total DDI " + std::to_string(ddi) + " on element " + std::to_string(element.totalElement) + " " + subscribe(*total, element.totalElement, element.pollTotal, &element.totalOnChange);
 			}
 		}
-
-		// up to the parent element (the device's parent is not an element)
-		auto parent = pool.get_object_by_id(level->get_parent_object());
-		const bool up = parent && parent->get_object_type() == isobus::task_controller_object::ObjectTypes::DeviceElement && parent != level;
-		level = nullptr;
-		if (up)
-		{
-			level = std::dynamic_pointer_cast<isobus::task_controller_object::DeviceElementObject>(parent);
-		}
-	}
+		return element.totalDdi != 0; // found, else on to the parent
+	});
 
 	// working width (DDI 67, usually on the boom) and area (DDI 116), each on the element or the nearest parent that
 	// has it (RC_Isobus_Mode_Design.md § 12b); without them the TC uses the sections' widths and counts the area itself
 	auto findUp = [&](std::uint16_t ddi, bool &found, std::uint16_t &foundElement, bool &poll, const char *name) -> std::string {
 		std::string text = std::string("no ") + name + " (TC works it out)";
-		auto search = rateElement;
-		for (int depth = 0; search && !found && depth < 8; depth++)
-		{
+		element_hierarchy::any_in_chain(state.get_element_parents(), element.elementNumber, [&](std::uint16_t number) {
+			auto search = element_by_number(pool, number);
+			if (!search)
+			{
+				return true;
+			}
 			auto processData = child_process_data(pool, *search, ddi);
 			if (processData)
 			{
@@ -2553,14 +2528,8 @@ void MyTCServer::subscribe_rate_actuals(std::shared_ptr<isobus::ControlFunction>
 				foundElement = search->get_element_number();
 				text = std::string(name) + " DDI " + std::to_string(ddi) + " on element " + std::to_string(foundElement) + " " + subscribe(*processData, foundElement, poll);
 			}
-			auto parent = pool.get_object_by_id(search->get_parent_object());
-			const bool up = parent && parent->get_object_type() == isobus::task_controller_object::ObjectTypes::DeviceElement && parent != search;
-			search = nullptr;
-			if (up)
-			{
-				search = std::dynamic_pointer_cast<isobus::task_controller_object::DeviceElementObject>(parent);
-			}
-		}
+			return found; // found, else on to the parent
+		});
 		return text;
 	};
 	const std::string widthText = findUp(static_cast<std::uint16_t>(isobus::DataDescriptionIndex::ActualWorkingWidth), element.hasWidth, element.widthElement, element.pollWidth, "width");
@@ -2874,7 +2843,7 @@ void MyTCServer::match_rate_elements(std::shared_ptr<isobus::ControlFunction> cl
 				// confirmed, and it is BLOCKED while another element holds the shared 158 on
 				hand_back_rate_element(client, live, RxState::Off);
 			}
-			state.set_rate_element_channel(i, channel);
+			live.channel = channel;
 
 			const RateChannel &rate = rateChannels[channel == 0 ? 0 : channel - 1];
 			// off the map first: the channel keeps its last setpoint (lastReceivedMs, the value) after RC goes off the map
