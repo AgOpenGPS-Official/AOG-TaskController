@@ -17,10 +17,10 @@
 
 #include <array>
 #include <cstdint>
+#include <deque>
 #include <map>
 #include <mutex>
 #include <optional>
-#include <queue>
 #include <string>
 #include <vector>
 
@@ -225,6 +225,9 @@ public:
 	                      std::uint8_t &errorCodes) override;
 	bool store_device_descriptor_object_pool(std::shared_ptr<isobus::ControlFunction> partnerCF, const std::vector<std::uint8_t> &binaryPool, bool appendToPool) override;
 
+	/// @brief Most bytes a client may upload without activating; real DDOPs are a few kB.
+	static constexpr std::uint32_t MAX_POOL_BYTES = 256 * 1024;
+
 	/// @brief Returns a copy of the client map, so the result stays valid after clientsMutex is released.
 	std::map<std::shared_ptr<isobus::ControlFunction>, ClientState> get_clients();
 	void request_measurement_commands();
@@ -281,7 +284,38 @@ public:
 	/// @brief The tractor's ground speed from AOG (PGN 242 DDI 397), mm/s, for the area of implements without DDI 116
 	void set_ground_speed_mm_s(std::int32_t speedMmPerSecond);
 
+	/// @brief Starts watching for clients that talk to us as if connected although we do not know them.
+	/// See find_stale_clients(). Call once, after initialize().
+	void start_stale_client_detection();
+
+	/// @brief Takes the clients that sent us a Client Task or Value message since the last call.
+	/// Call right before update() and pass the result to find_stale_clients() after it. update() then has
+	/// processed every message that arrived before these, such as the Working Set Master message a
+	/// reconnecting client sends just before its first Client Task.
+	std::vector<std::shared_ptr<isobus::ControlFunction>> take_stale_client_candidates();
+
+	/// @brief Returns the candidates that are not one of our active clients. Such a client still believes
+	/// it is connected (typically because the TC restarted faster than the client's 6 s TC Status timeout)
+	/// and the stack ignores or NACKs it until it reconnects, which it will not do while it keeps seeing
+	/// our TC Status. Call from the thread that calls update(), after update().
+	std::vector<std::shared_ptr<isobus::ControlFunction>> find_stale_clients(const std::vector<std::shared_ptr<isobus::ControlFunction>> &candidates);
+
+	/// @brief While quiet, nothing is sent to implements: AOG's section demand and SC state are only
+	/// recorded, and implements get them when they reconnect. See Application::start_tc_quiet_period().
+	void set_quiet(bool quiet);
+
+	/// @brief Drops the stale client candidates collected so far, e.g. ones that arrived while the TC was quiet
+	void clear_stale_clients();
+
+	/// @brief Drops the messages the stack queued for update() while the TC is quiet. Processing them after the
+	/// quiet period would NACK every Client Task / Value message the disconnecting clients sent meanwhile.
+	void discard_queued_messages();
+
+	~MyTCServer() override;
+
 private:
+	static void on_process_data_for_stale_check(const isobus::CANMessage &message, void *parentPointer);
+
 	struct RateChannel
 	{
 		std::uint16_t ddi = 0; ///< DDI of the last setpoint, 0 = never received
@@ -345,7 +379,8 @@ private:
 	bool is_ddi_settable(std::shared_ptr<isobus::ControlFunction> client, std::uint16_t ddi);
 
 	std::map<std::shared_ptr<isobus::ControlFunction>, ClientState> clients;
-	std::map<std::shared_ptr<isobus::ControlFunction>, std::queue<std::vector<std::uint8_t>>> uploadedPools;
+	std::map<std::shared_ptr<isobus::ControlFunction>, std::deque<std::vector<std::uint8_t>>> uploadedPools;
+	bool quiet = false; ///< See set_quiet(). Guarded by clientsMutex
 	bool desiredSectionControlEnabled = false; ///< Applied to implements when they connect; follows AOG's ISOBUS SC button. Guarded by clientsMutex
 	bool sectionControlOnConnect = false; ///< Whether desiredSectionControlEnabled is applied on connect at all. Guarded by clientsMutex
 
@@ -376,4 +411,10 @@ private:
 	/// methods call each other (update_section_states ->
 	/// send_section_setpoint_states). See docs/CONCURRENCY.md.
 	mutable std::recursive_mutex clientsMutex;
+
+	/// @brief Sources of Client Task / Value messages to us, collected on the CAN thread and checked
+	/// against the active clients in find_stale_clients(). Guarded by staleCandidatesMutex.
+	std::vector<std::shared_ptr<isobus::ControlFunction>> staleCandidates;
+	std::mutex staleCandidatesMutex;
+	bool staleClientDetectionStarted = false;
 };

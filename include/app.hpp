@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
@@ -29,6 +30,7 @@
 #include "logging_utils.hpp"
 #include "settings.hpp"
 #include "task_controller.hpp"
+#include "tractor_facilities.hpp"
 #include "udp_connections.hpp"
 
 class Application
@@ -64,6 +66,12 @@ private:
 
 	void send_task_controller_status_message();
 
+	/// @brief Keeps the TC off the bus (no TC Status, no TC server update) for TC_QUIET_PERIOD_MS
+	/// @param reason Logged, so the log shows why clients are about to reconnect
+	void start_tc_quiet_period(const std::string &reason);
+	bool is_tc_quiet(); ///< Also ends an expired quiet period
+	void recover_stale_clients(const std::vector<std::shared_ptr<isobus::ControlFunction>> &candidates);
+
 	/// @brief Logs AOG's section demand (PGN 229) when it changed, at most every SECTION_DEMAND_LOG_INTERVAL_MS
 	void log_section_demand();
 	/// @brief Logs when PGN 229 starts and stops, and warns when an implement in automatic is working
@@ -79,6 +87,9 @@ private:
 
 	void setup_vt_client();
 	void update_vt_client();
+	void process_vt_events();
+	void handle_vt_soft_key(std::uint16_t objectID);
+	void handle_vt_numeric_value(std::uint16_t objectID, std::uint32_t value);
 	void try_start_vt_client();
 	void handle_vt_disconnected();
 	void log_vt_capabilities_once();
@@ -103,6 +114,7 @@ private:
 	std::shared_ptr<isobus::InternalControlFunction> tecuCF = nullptr;
 	std::unique_ptr<isobus::SpeedMessagesInterface> speedMessagesInterface;
 	std::unique_ptr<isobus::NMEA2000MessageInterface> nmea2000MessageInterface;
+	std::unique_ptr<TractorFacilities> tractorFacilities;
 	std::unique_ptr<isobus::ControlFunctionFunctionalities> tecuFunctionalities;
 	std::unique_ptr<isobus::ControlFunctionFunctionalities> tcFunctionalities;
 	std::shared_ptr<isobus::VirtualTerminalClient> vtClient;
@@ -113,9 +125,26 @@ private:
 	bool vtWasConnected = false;
 	bool vtConnectionWarningLogged = false;
 	bool vtCapabilitiesLogged = false;
+	/// The VT listeners run on the stack update thread, so they only store the event and main handles it.
+	/// Only the latest of each is kept, so a burst of events can't push out a config edit.
+	std::mutex vtEventsMutex;
+	std::optional<std::uint16_t> pendingVtSoftKey;
+	std::map<std::uint16_t, std::uint32_t> pendingVtValues; ///< Latest value per config object
 	std::uint8_t nmea2000SequenceIdentifier = 0;
 	std::uint32_t lastJ1939SpeedTransmit = 0;
 	std::uint32_t lastTCStatusTransmit = 0;
+
+	/// Longer than the 6 s a client waits for TC Status before it drops the connection and starts over
+	static constexpr std::uint32_t TC_QUIET_PERIOD_MS = 6500;
+	/// Minimum time between two quiet periods started for stale clients, so reconnecting clients get time to finish
+	static constexpr std::uint32_t STALE_CLIENT_RECOVERY_COOLDOWN_MS = 30000;
+	/// A client still stale after this many quiet periods does not reconnect this way; stop disturbing the others
+	static constexpr std::uint8_t MAX_STALE_CLIENT_RECOVERIES = 3;
+	bool tcQuiet = false;
+	std::uint32_t tcQuietUntilMs = 0; ///< Valid while tcQuiet
+	bool staleClientRecoveryStarted = false;
+	std::uint32_t lastStaleClientRecoveryMs = 0; ///< Valid once staleClientRecoveryStarted
+	std::map<std::uint64_t, std::uint8_t> staleClientRecoveries; ///< Quiet periods started per client NAME, reset once it reconnects
 	std::int32_t lastSpeedValue = 0;
 	std::int32_t lastXteValue = 0;
 	std::uint8_t gnssFixQuality = 0; ///< AOG fix quality (NMEA 2000 GNSS Method): 0=invalid, 1=GPS, 2=DGPS, 3=PPS, 4=RTK Fix, 5=Float, 6=Estimated, 7=Manual, 8=Simulated
@@ -138,6 +167,8 @@ private:
 
 	/// @brief Sends each rate channel's actual rate and total to RateController (PGN 0xF5), once a second
 	void send_rate_actuals();
+
+	bool tractorFacilitiesSentOnPowerUp = false;
 
 	/// @brief AOG opened a field: switch section control on, as if AOG's SC button was pressed (if enabled in settings)
 	/// @param how What showed the field opening, for the log
