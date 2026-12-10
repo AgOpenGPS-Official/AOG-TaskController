@@ -1176,6 +1176,7 @@ TEST_F(RateImplement, No158RcLostGetsNoZero)
 	both_active();
 	settle();
 
+	tc->update_rate_setpoint(2, rc[2].ddi, rc[2].value); // RC's last message: RATE_TIMEOUT_MS starts here, whatever the repeat phase
 	rc[2].silent = true;
 	pump(2500);
 	EXPECT_NE(RxState::Fallback, state_of(bin(2))) << "RC's last rate is resent until RATE_TIMEOUT_MS";
