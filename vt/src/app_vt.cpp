@@ -84,7 +84,7 @@ namespace
 		}
 	}
 
-	/// Caches only what the VT accepted, so a refused send is tried again
+	/// Caches what the stack queued. The VT's reply never reaches us, so a value the VT rejects is not sent again until it changes
 	template<typename Cache, typename Key, typename Value, typename Send>
 	bool send_if_changed(Cache &cache, const Key &key, const Value &value, Send &&send)
 	{

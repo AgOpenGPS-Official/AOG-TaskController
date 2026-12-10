@@ -159,3 +159,13 @@
 #define SectionsOffset_COLS 27
 #define SectionsHint_COLS 56
 #define AlarmText_COLS 37
+
+#define HomeSlot0_COUNT 64
+#define SectionsSlot0_COUNT 64
+#define SectionsNumber0_COUNT 64
+#define TapButton0_COUNT 64
+#define EventDot0_COUNT 8
+#define EventTime0_COUNT 8
+#define EventTitle0_COUNT 8
+#define EventDetail0_COUNT 8
+#define EventActive0_COUNT 8
