@@ -198,9 +198,28 @@ namespace
 
 	// Echoes what the TC set. Otherwise the client's first on-change report of DDI 160 = 0 can arrive after
 	// the TC has enabled auto and flip the TC back to manual.
+	std::set<std::pair<std::uint16_t, std::uint16_t>> implementSilent; // values the implement doesn't report yet
+
+	void set_implement_silent(std::uint16_t element, std::uint16_t ddi, bool silent)
+	{
+		std::lock_guard<std::mutex> lock(commandsMutex);
+		if (silent)
+		{
+			implementSilent.insert({ element, ddi });
+		}
+		else
+		{
+			implementSilent.erase({ element, ddi });
+		}
+	}
+
 	bool on_request_value(std::uint16_t element, std::uint16_t ddi, std::int32_t &value, void *)
 	{
 		std::lock_guard<std::mutex> lock(commandsMutex);
+		if (implementSilent.count({ element, ddi }) != 0)
+		{
+			return false; // no reply, and no on-change report
+		}
 		const auto it = implementState.find({ element, ddi });
 		value = (it == implementState.end()) ? 0 : it->second;
 		return true;
@@ -271,6 +290,7 @@ protected:
 			recordedInOrder.clear();
 			implementState.clear();
 			implementKeeps.clear();
+			implementSilent.clear();
 		}
 		isobus::SystemTiming::override_time_source(&fakeClock);
 
@@ -512,7 +532,8 @@ namespace
 		std::uint16_t ddi; ///< Settable rate DDI: 1, 6 or 11 (one per bin: a channel matches the one element of its type)
 		bool own158 = false; ///< DDI 158 on the bin itself
 		bool own287 = false; ///< DDI 287 on the bin itself
-		std::int32_t defaultRate = -1; ///< Default rate as a DDOP property (DDI 3 / 8 / 13), -1 = none
+		std::int32_t defaultRate = -1; ///< Default rate (DDI 3 / 8 / 13), -1 = none
+		bool liveDefault = false; ///< The default as process data the TC requests (else a DDOP property)
 	};
 
 	struct RateShape
@@ -568,7 +589,12 @@ namespace
 			{
 				add_process_data(DDI_RX_SOURCE, id);
 			}
-			if (bin.defaultRate >= 0)
+			if (bin.defaultRate >= 0 && bin.liveDefault)
+			{
+				add_process_data(static_cast<std::uint16_t>(bin.ddi + 2), id);
+				set_implement_state(static_cast<std::uint16_t>(FIRST_BIN_NUMBER + i), static_cast<std::uint16_t>(bin.ddi + 2), bin.defaultRate);
+			}
+			else if (bin.defaultRate >= 0)
 			{
 				const std::uint16_t propertyId = nextId++;
 				ok = ok && pool->add_device_property("Default", bin.defaultRate, static_cast<std::uint16_t>(bin.ddi + 2), isobus::NULL_OBJECT_ID, propertyId);
@@ -1102,4 +1128,44 @@ TEST_F(RateImplement, QuietPeriodSendsNothing)
 	EXPECT_EQ(1u, count(commands, bin(1), DDI_RX_STATE, 1)) << "RC's next repeat starts it";
 	EXPECT_LE(1u, count(commands, bin(1), 6, 1000));
 	EXPECT_EQ(RxState::Active, state_of(bin(1)));
+}
+
+// Review L2316: the default (process data) arrives after the element was handed back for want of one.
+TEST_F(RateImplement, DefaultArrivingOffTheMapIsApplied)
+{
+	set_implement_silent(bin(1), 8, true);
+	start({ .bins = { { .ddi = 6, .own158 = true, .defaultRate = 800, .liveDefault = true } } });
+	set_rate(1, 1000);
+	pump(3000);
+	ASSERT_EQ(RxState::Active, state_of(bin(1)));
+
+	off_map(1);
+	pump(3000);
+	EXPECT_EQ(RxState::Off, state_of(bin(1))) << "no default known yet: handed back";
+	settle();
+
+	set_implement_silent(bin(1), 8, false); // the implement reports its default now
+	pump(3000);
+	const auto commands = take_commands_in_order();
+	EXPECT_EQ(RxState::Default, state_of(bin(1)));
+	EXPECT_EQ(1u, count(commands, bin(1), DDI_RX_STATE, 1)) << "158 = 1 again, on its default";
+	EXPECT_EQ(1u, count(commands, bin(1), 6, 800));
+}
+
+TEST_F(RateImplement, DefaultArrivingAfterRcLostIsApplied)
+{
+	set_implement_silent(bin(1), 8, true);
+	start({ .bins = { { .ddi = 6, .defaultRate = 800, .liveDefault = true } } });
+	set_rate(1, 1000);
+	pump(2000);
+	rc[1].silent = true;
+	pump(4000);
+	ASSERT_EQ(RxState::Fallback, state_of(bin(1)));
+	EXPECT_NE(0, actuals(1).states & RateChannelState::No158LastRate);
+	settle();
+
+	set_implement_silent(bin(1), 8, false);
+	pump(2000);
+	EXPECT_EQ(1u, count(take_commands_in_order(), bin(1), 6, 800)) << "its default, once";
+	EXPECT_EQ(0, actuals(1).states & RateChannelState::No158LastRate) << "on its default, not the last rate";
 }

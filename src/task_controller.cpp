@@ -1407,6 +1407,7 @@ std::string MyTCServer::rate_element_to_default(std::shared_ptr<isobus::ControlF
 		element.rxState = newState;
 		element.rxWanted = 1;
 		element.heldRate = false;
+		element.no158Last = false; // on its default now, not on the last rate
 		ClientState &state = clients[client];
 		if (element.has287)
 		{
@@ -1935,14 +1936,26 @@ void MyTCServer::on_rx_value(std::shared_ptr<isobus::ControlFunction> client, Cl
 		{
 			// live default (Rx_HandBack_vs_OffMap_Design.md § 7.2): an element on its default rate (DEFAULT, FALLBACK, BLOCKED,
 			// NOT_RELEASED) gets the new one at once; only this element, so another product's setpoint never moves
-			const bool changed = !element.hasDefault || element.defaultRate != value;
+			const bool first = !element.hasDefault;
+			const bool changed = first || element.defaultRate != value;
 			element.hasDefault = true;
 			element.defaultRate = value;
 			if (element.rxState == RxState::Blocked || element.rxState == RxState::NotReleased)
 			{
 				element.heldRate = false;
 			}
-			if (changed && (element.rxState == RxState::Default || element.rxState == RxState::Fallback || element.rxState == RxState::Blocked || element.rxState == RxState::NotReleased))
+
+			// the first default after the element was handed back for want of one (off the map, or RC lost, before the
+			// requested default arrived; review L2316): now it goes to that default, as it would have with it known
+			const RateChannel *rate = (element.channel != 0) ? &rateChannels[element.channel - 1] : nullptr;
+			const bool waiting = first && rate && element.rxWanted == 0 && element.rxState != RxState::Refused;
+			if (waiting && (rate->lost || (rate->vrOn && rate->offMap)))
+			{
+				const RxState to = rate->lost ? RxState::Fallback : RxState::Default;
+				const std::string how = rate_element_to_default(client, element, to);
+				log("Rate") << rate_element_text(element) << ": default rate known, " << (rate->lost ? "fallback, " : "off the map, ") << how << std::endl;
+			}
+			else if (changed && (element.rxState == RxState::Default || element.rxState == RxState::Fallback || element.rxState == RxState::Blocked || element.rxState == RxState::NotReleased))
 			{
 				log("Rate") << rate_element_text(element) << ": default rate now " << value << ", sent" << std::endl;
 				send_element_rate(client, element);
