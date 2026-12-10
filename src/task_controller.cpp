@@ -414,6 +414,16 @@ void ClientState::set_track_control_level_sent(bool sent)
 	trackControlLevelSent = sent;
 }
 
+bool ClientState::are_track_control_ddis_mapped() const
+{
+	return trackControlDdisMapped;
+}
+
+void ClientState::mark_track_control_ddis_mapped()
+{
+	trackControlDdisMapped = true;
+}
+
 bool ClientState::is_track_negotiation_complete() const
 {
 	return trackNegotiationComplete;
@@ -964,6 +974,45 @@ std::map<std::shared_ptr<isobus::ControlFunction>, ClientState> MyTCServer::get_
 	return clients; // copy, taken while locked — see the declaration's comment
 }
 
+void MyTCServer::map_track_control_ddis(std::shared_ptr<isobus::ControlFunction> client, ClientState &state)
+{
+	// Unlike the guidance data, the implement reports these (supported levels, the echo of the level
+	// we write, its control state), so subscribe to them.
+	for (std::uint32_t i = 0; i < state.get_pool().size(); i++)
+	{
+		auto object = state.get_pool().get_object_by_index(i);
+		if (!object || object->get_object_type() != isobus::task_controller_object::ObjectTypes::DeviceProcessData)
+		{
+			continue;
+		}
+
+		auto processDataObject = std::dynamic_pointer_cast<isobus::task_controller_object::DeviceProcessDataObject>(object);
+		if (!processDataObject || !is_track_control_ddi(processDataObject->get_ddi()))
+		{
+			continue;
+		}
+
+		std::uint16_t elementNumber = 0;
+		if (!find_owning_element_number(state.get_pool(), *processDataObject, elementNumber))
+		{
+			continue;
+		}
+
+		const auto ddi = processDataObject->get_ddi();
+		const auto &entry = isobus::DataDictionary::get_entry(ddi);
+		state.set_element_number_for_ddi(static_cast<isobus::DataDescriptionIndex>(ddi), elementNumber);
+		if (processDataObject->has_trigger_method(isobus::task_controller_object::DeviceProcessDataObject::AvailableTriggerMethods::OnChange))
+		{
+			send_change_threshold_measurement_command(client, ddi, elementNumber, 1);
+			log() << "Subscribed (OnChange) to DDI " << ddi << " (" << entry.to_string() << ") for element " << elementNumber << std::endl;
+		}
+		else
+		{
+			log() << "Mapped (no OnChange) DDI " << ddi << " (" << entry.to_string() << ") to element " << elementNumber << std::endl;
+		}
+	}
+}
+
 void MyTCServer::request_measurement_commands()
 {
 	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
@@ -1097,42 +1146,6 @@ void MyTCServer::request_measurement_commands()
 				}
 			}
 
-			// Map the track control DDIs. Unlike the guidance data above, the implement reports these
-			// (supported levels, the echo of the level we write, its control state), so subscribe to them.
-			for (std::uint32_t i = 0; i < client.second.get_pool().size(); i++)
-			{
-				auto object = client.second.get_pool().get_object_by_index(i);
-				if (!object || object->get_object_type() != isobus::task_controller_object::ObjectTypes::DeviceProcessData)
-				{
-					continue;
-				}
-
-				auto processDataObject = std::dynamic_pointer_cast<isobus::task_controller_object::DeviceProcessDataObject>(object);
-				if (!processDataObject || !is_track_control_ddi(processDataObject->get_ddi()))
-				{
-					continue;
-				}
-
-				std::uint16_t elementNumber = 0;
-				if (!find_owning_element_number(client.second.get_pool(), *processDataObject, elementNumber))
-				{
-					continue;
-				}
-
-				const auto ddi = processDataObject->get_ddi();
-				const auto &entry = isobus::DataDictionary::get_entry(ddi);
-				client.second.set_element_number_for_ddi(static_cast<isobus::DataDescriptionIndex>(ddi), elementNumber);
-				if (processDataObject->has_trigger_method(isobus::task_controller_object::DeviceProcessDataObject::AvailableTriggerMethods::OnChange))
-				{
-					send_change_threshold_measurement_command(client.first, ddi, elementNumber, 1);
-					log() << "Subscribed (OnChange) to DDI " << ddi << " (" << entry.to_string() << ") for element " << elementNumber << std::endl;
-				}
-				else
-				{
-					log() << "Mapped (no OnChange) DDI " << ddi << " (" << entry.to_string() << ") to element " << elementNumber << std::endl;
-				}
-			}
-
 			log() << "Measurement commands sent." << std::endl;
 			client.second.mark_measurement_commands_sent();
 
@@ -1142,6 +1155,14 @@ void MyTCServer::request_measurement_commands()
 			{
 				client.second.schedule_initial_section_control(isobus::SystemTiming::get_timestamp_ms() + INITIAL_SECTION_CONTROL_DELAY_MS);
 			}
+		}
+
+		// Track control does not depend on sections, so this runs for every client. Only a pool that
+		// declares DDI 505, 506 or 515 gets measurement commands from it.
+		if (!client.second.are_track_control_ddis_mapped())
+		{
+			map_track_control_ddis(client.first, client.second);
+			client.second.mark_track_control_ddis_mapped();
 		}
 		if (client.second.take_due_initial_section_control(isobus::SystemTiming::get_timestamp_ms()))
 		{

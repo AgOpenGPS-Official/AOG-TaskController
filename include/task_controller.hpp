@@ -95,6 +95,8 @@ public:
 	void set_supported_track_control_levels(int levels);
 	bool is_track_control_level_sent() const;
 	void set_track_control_level_sent(bool sent);
+	bool are_track_control_ddis_mapped() const;
+	void mark_track_control_ddis_mapped();
 	bool is_track_negotiation_complete() const;
 	void set_track_negotiation_complete(bool complete);
 
@@ -122,6 +124,7 @@ private:
 	int supportedTrackControlLevels = 0; ///< Raw DDI 505 bitmask from the implement (bit 0 = Level 1, bit 1 = Level 2, bit 2 = Level 3)
 	bool trackControlLevelSent = false; ///< Whether DDI 506 has been written
 	bool trackNegotiationComplete = false; ///< Whether the implement confirmed the level written to DDI 506
+	bool trackControlDdisMapped = false; ///< Whether DDI 505/506/515 were mapped and subscribed to; independent of sections
 };
 
 // Create the task controller server object, this will handle all the ISOBUS communication for us
@@ -211,6 +214,8 @@ private:
 
 	/// @brief Sends every condensed setpoint block and DDI 289, even when unchanged (ISO 11783-10 F.3.5.3 b)
 	void send_all_section_setpoint_states(std::shared_ptr<isobus::ControlFunction> client);
+	/// @brief Maps DDI 505/506/515 to their elements and subscribes to them. Caller must hold clientsMutex.
+	void map_track_control_ddis(std::shared_ptr<isobus::ControlFunction> client, ClientState &state);
 	void send_section_setpoint_states(std::shared_ptr<isobus::ControlFunction> client, std::uint8_t ddiOffset, bool forceWorkState = false);
 	void send_section_control_state(std::shared_ptr<isobus::ControlFunction> client, bool enabled);
 	/// @brief Sets the local auto/manual flag and commands DDI 160 if the client supports it. Caller must hold clientsMutex.
