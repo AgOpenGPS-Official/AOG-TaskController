@@ -1427,8 +1427,29 @@ std::string MyTCServer::rate_element_to_default(std::shared_ptr<isobus::ControlF
 	else
 	{
 		element.rxState = newState;
-		send_set_value(client, element.ddi, element.elementNumber, 0);
-		how = "stopped (0)";
+		how = release_without_158(client, element, newState != RxState::Fallback); // FALLBACK raises its own "RC lost" alert
+	}
+	return how;
+}
+
+std::string MyTCServer::release_without_158(std::shared_ptr<isobus::ControlFunction> client, RateElement &element, bool alert)
+{
+	element.rxWanted = 0;
+	element.heldRate = false;
+	if (element.hasDefault)
+	{
+		send_set_value(client, element.ddi, element.elementNumber, element.defaultRate);
+		return "no 158, its default rate " + std::to_string(element.defaultRate) + " sent once";
+	}
+	const std::string how = "no 158 and no default rate: no setpoint sent, the implement keeps the last rate";
+	if (!element.no158Last)
+	{
+		element.no158Last = true;
+		log("Rate") << rate_element_text(element) << ": " << how << std::endl;
+		if (alert)
+		{
+			pendingRateAlerts.push_back(element.designator + ": no prescription on/off, keeps the last rate");
+		}
 	}
 	return how;
 }
@@ -1572,6 +1593,7 @@ void MyTCServer::start_rate_element(std::shared_ptr<isobus::ControlFunction> cli
 	(void)rate; // the setpoint is the channel's (send_element_rate)
 	element.rxWanted = 1;
 	element.heldRate = false;
+	element.no158Last = false; // the TC's rate again
 	ClientState &state = clients[client];
 	if (!element.has158)
 	{
@@ -1620,7 +1642,7 @@ void MyTCServer::hand_back_rate_element(std::shared_ptr<isobus::ControlFunction>
 	}
 	else
 	{
-		send_set_value(client, element.ddi, element.elementNumber, 0); // no 158 to hand back with: stop it
+		release_without_158(client, element, true); // never a 0 setpoint: that would stop it, not hand it back
 	}
 }
 
@@ -2554,6 +2576,10 @@ std::vector<RateChannelActuals> MyTCServer::get_rate_channel_actuals()
 				{
 					actuals.states |= RateChannelState::HeldRate;
 				}
+				if (element.no158Last)
+				{
+					actuals.states |= RateChannelState::No158LastRate;
+				}
 				if (element.has288 && !modeSeen)
 				{
 					modeSeen = true;
@@ -2761,7 +2787,7 @@ void MyTCServer::match_rate_elements(std::shared_ptr<isobus::ControlFunction> cl
 			RateElement &live = state.get_rate_elements_mutable()[i];
 			if (element.channel != 0 && live.rxWanted == 1)
 			{
-				// leaves its channel: back to its own rate (no 158: 0); it stays in its 158 group, so the hand-back is
+				// leaves its channel: back to its own rate (never a 0 setpoint); it stays in its 158 group, so the hand-back is
 				// confirmed, and it is BLOCKED while another element holds the shared 158 on
 				hand_back_rate_element(client, live, RxState::Off);
 			}

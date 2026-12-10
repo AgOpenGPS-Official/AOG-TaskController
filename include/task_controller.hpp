@@ -116,6 +116,7 @@ struct RateElement
 	std::int32_t modeReported = 0; ///< 288 as last reported, 0 = unknown
 	std::uint8_t rxWanted = 0; ///< What this element wants: 1 the TC's rate, 0 the implement's own rate (its 158 group decides what is sent)
 	bool heldRate = false; ///< Blocked or NotReleased without a default rate: the implement holds the last rate
+	bool no158Last = false; ///< No 158 and no default rate, handed back or RC lost: no setpoint sent, the implement keeps the last rate
 };
 
 /// @brief What one rate channel's elements report, for RateController (PGN 0xF5)
@@ -388,12 +389,16 @@ private:
 	/// resends 158 = 1 even when it was the last command, unless the implement reports it on. Caller must hold clientsMutex.
 	void start_rate_element(std::shared_ptr<isobus::ControlFunction> client, RateElement &element, const RateChannel &rate, bool freshRequest = true);
 	/// @brief The element wants the implement's own rate: its 158 group sends 158 = 0 once no member wants RC's rate,
-	/// else the element is BLOCKED; no 0 setpoint. Without 158, 0 (stop). Caller must hold clientsMutex.
+	/// else the element is BLOCKED; no 0 setpoint. Without 158, release_without_158 (never 0). Caller must hold clientsMutex.
 	void hand_back_rate_element(std::shared_ptr<isobus::ControlFunction> client, RateElement &element, RxState newState);
 	/// @brief RC's OffMap (newState DEFAULT) or RC lost (FALLBACK): the element's default rate with 287 = 2 (158 stays 1;
 	/// re-sent when the implement reports a new default, on_rx_value); without a default rate handed back (158 = 0, or
-	/// BLOCKED while another member holds the 158), without 158 either 0. Returns what was done, for the log. Caller must hold clientsMutex.
+	/// BLOCKED while another member holds the 158), without 158 either release_without_158 (never 0). Returns what was done, for the log. Caller must hold clientsMutex.
 	std::string rate_element_to_default(std::shared_ptr<isobus::ControlFunction> client, RateElement &element, RxState newState);
+	/// @brief Hands back an element without 158 (ISO 11783-10 F.3.4.4 / 6.8.5: a 0 setpoint is a command to apply nothing,
+	/// not a hand-back): no setpoint, its default rate once if it has one, else it keeps the last rate (no158Last, logged,
+	/// and one AOG alert per element when alert is set). Returns what was done, for the log. Caller must hold clientsMutex.
+	std::string release_without_158(std::shared_ptr<isobus::ControlFunction> client, RateElement &element, bool alert);
 	/// @brief Sends the element's own rate value: the channel's setpoint (STARTING / ACTIVE) or its default rate (DEFAULT,
 	/// FALLBACK, BLOCKED / NOT_RELEASED with a default); nothing else
 	void send_element_rate(std::shared_ptr<isobus::ControlFunction> client, const RateElement &element);
