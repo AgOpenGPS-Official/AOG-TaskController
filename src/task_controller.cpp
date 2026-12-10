@@ -1741,6 +1741,10 @@ void MyTCServer::update_rate_rx_request(std::uint8_t channel, std::int32_t value
 	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
 	RateChannel &rate = rateChannels[channel - 1];
 	rate.lastRcMs = std::max<std::uint32_t>(isobus::SystemTiming::get_timestamp_ms(), 1);
+	if (quiet)
+	{
+		return; // Implements are reconnecting; RC repeats its request every second, so it acts once they are back
+	}
 	rate.lost = false;
 
 	if (value == 0)
@@ -1833,6 +1837,11 @@ void MyTCServer::update_rate_setpoint(std::uint8_t channel, std::uint16_t ddi, s
 	RateChannel &rate = rateChannels[channel - 1];
 	const std::uint32_t now = std::max<std::uint32_t>(isobus::SystemTiming::get_timestamp_ms(), 1);
 	value = std::max<std::int32_t>(value, 0);
+	if (quiet)
+	{
+		rate.lastRcMs = now; // RC is there: no FALLBACK when the quiet period ends
+		return; // Implements are reconnecting; RC repeats its setpoint every second, so it is sent once they are back
+	}
 
 	if (rate.ddi != 0 && rate.ddi != ddi && !rate.lost)
 	{
@@ -1971,6 +1980,10 @@ void MyTCServer::update_rate_channel_info(std::uint8_t channel, std::uint16_t dd
 	}
 
 	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
+	if (quiet)
+	{
+		return; // Implements are reconnecting; RC repeats its channel info every 2 s, so a change acts once they are back
+	}
 	RateChannel &rate = rateChannels[channel - 1];
 	const std::uint16_t before = rate_channel_ddi(channel);
 	const bool first = !rate.infoReceived;
@@ -2219,20 +2232,20 @@ std::vector<RateChannelActuals> MyTCServer::get_rate_channel_actuals()
 					actuals.dvpText = element.dvpText;
 				}
 
-				// values the implement only sends on request
-				if (element.pollActual)
+				// values the implement only sends on request (none while quiet: implements are reconnecting)
+				if (element.pollActual && !quiet)
 				{
 					send_request_value(client.first, element.actualDdi, element.elementNumber);
 				}
-				if (element.pollTotal)
+				if (element.pollTotal && !quiet)
 				{
 					send_request_value(client.first, element.totalDdi, element.totalElement);
 				}
-				if (element.hasWidth && element.pollWidth)
+				if (element.hasWidth && element.pollWidth && !quiet)
 				{
 					send_request_value(client.first, static_cast<std::uint16_t>(isobus::DataDescriptionIndex::ActualWorkingWidth), element.widthElement);
 				}
-				if (element.hasArea && element.pollArea)
+				if (element.hasArea && element.pollArea && !quiet)
 				{
 					send_request_value(client.first, static_cast<std::uint16_t>(isobus::DataDescriptionIndex::TotalArea), element.areaElement);
 				}
