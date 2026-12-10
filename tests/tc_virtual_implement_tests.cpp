@@ -534,6 +534,7 @@ namespace
 		bool own287 = false; ///< DDI 287 on the bin itself
 		std::int32_t defaultRate = -1; ///< Default rate (DDI 3 / 8 / 13), -1 = none
 		bool liveDefault = false; ///< The default as process data the TC requests (else a DDOP property)
+		std::uint16_t totalDdi = 0; ///< With an actual rate (DDI + 1) and this total, both reported on change; 0 = neither
 	};
 
 	struct RateShape
@@ -588,6 +589,11 @@ namespace
 			if (bin.own287)
 			{
 				add_process_data(DDI_RX_SOURCE, id);
+			}
+			if (bin.totalDdi != 0)
+			{
+				add_process_data(static_cast<std::uint16_t>(bin.ddi + 1), id);
+				add_process_data(bin.totalDdi, id);
 			}
 			if (bin.defaultRate >= 0 && bin.liveDefault)
 			{
@@ -1168,4 +1174,24 @@ TEST_F(RateImplement, DefaultArrivingAfterRcLostIsApplied)
 	pump(2000);
 	EXPECT_EQ(1u, count(take_commands_in_order(), bin(1), 6, 800)) << "its default, once";
 	EXPECT_EQ(0, actuals(1).states & RateChannelState::No158LastRate) << "on its default, not the last rate";
+}
+
+// Review L2173: an actual and a total reported on change only stay valid while the value doesn't change.
+TEST_F(RateImplement, OnChangeActualsStayValid)
+{
+	set_implement_state(bin(1), 7, 950);
+	set_implement_state(bin(1), 352, 123456);
+	start({ .bins = { { .ddi = 6, .totalDdi = 352 } } });
+	set_rate(1, 1000);
+	pump(1000);
+	set_implement_state(bin(1), 7, 960); // a change, so the implement reports it
+	set_implement_state(bin(1), 352, 123500);
+	pump(500);
+
+	pump(6000); // steady: nothing reported for longer than RATE_ACTUAL_FRESH_MS
+	const auto actual = actuals(1);
+	EXPECT_NE(0, actual.flags & 0x01) << "rate still valid";
+	EXPECT_EQ(960, actual.rate);
+	EXPECT_NE(0, actual.flags & 0x02) << "total still valid";
+	EXPECT_EQ(123500, actual.total);
 }

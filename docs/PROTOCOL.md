@@ -200,7 +200,7 @@ What the implement reports for each RateController rate channel (see `0xF4`), so
 |---|---|---|
 | 0 | Channel | `1`–`5` |
 | 1–2 | Actual rate DDI | `2` volume, `7` mass, `12` count per area (the setpoint DDI + 1) |
-| 3–6 | Rate | `int32`, raw in that DDI's unit, from the channel's elements that reported in the last 3 s (see "Several elements on one channel") |
+| 3–6 | Rate | `int32`, raw in that DDI's unit, from the channel's elements that reported in the last 3 s, or at any time while connected for one reporting on change only (see "Several elements on one channel") |
 | 7–8 | Total DDI | `351` (mL), `352` (g) or `82` (count); `0` = no total |
 | 9–12 | Total | `int32`: sum of the elements' application totals in that unit (a total on a shared parent element counted once; DDI 80 (L) and 81 (kg) are converted to mL and g) |
 | 13 | Elements | Elements matched to the channel |
@@ -226,7 +226,7 @@ The frame is 35 + n bytes. A receiver should check that the length is at least 3
 - **Confirming 158:** a 158 command (ON or OFF) is waiting for its answer (see "Confirming 158"), before "no reply" (flags bit 5). A receiver should wait rather than call a mismatch a refusal.
 
 **Several elements on one channel.** A channel may drive several elements (e.g. two bins on one boom, or two implements). For now:
-- **Rate:** the mean of the elements that reported in the last 3 s.
+- **Rate:** the mean of the elements that reported in the last 3 s (an element reporting on change only counts with its last value while it is connected: a steady rate isn't sent again; the same for totals).
 - **Total:** the sum (a total on a shared parent element counted once).
 - **158 / no reply / 288:** as in the flags row and byte 15; 158 and no reply come from the 158 each element is under (one shared 158 counts once in effect: every element under it reports the same).
 - **Width and area:** see "Width and area" below.

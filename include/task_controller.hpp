@@ -84,6 +84,8 @@ struct RateElement
 	std::uint32_t totalMs = 0; ///< When it arrived, 0 = never
 	bool pollActual = false; ///< The implement offers no time-interval or on-change trigger: request it every second
 	bool pollTotal = false; ///< As pollActual, for the total
+	bool actualOnChange = false; ///< The actual is reported on change only: a steady value isn't resent, so it doesn't age (review L2173)
+	bool totalOnChange = false; ///< As actualOnChange, for the total
 
 	// working width and area (RC_Isobus_Mode_Design.md § 12b), each on the element or its nearest parent
 	bool hasWidth = false; ///< DDI 67 is declared on the element or a parent
@@ -441,7 +443,7 @@ private:
 	std::vector<std::string> pendingRateMessages; ///< Element-to-channel changes for AOG's hardware message. Guarded by clientsMutex
 	std::vector<std::string> pendingRateAlerts; ///< Refused / no reply / fallback, for AOG's alarm hardware message. Guarded by clientsMutex
 	std::array<bool, MAX_RATE_CHANNELS> actualsReported{}; ///< Channel had elements at the last get_rate_channel_actuals. Guarded by clientsMutex
-	static constexpr std::uint32_t RATE_ACTUAL_FRESH_MS = 3000; ///< An element's actual or total older than this isn't used
+	static constexpr std::uint32_t RATE_ACTUAL_FRESH_MS = 3000; ///< An element's actual or total older than this isn't used (not one reported on change only)
 	std::int32_t groundSpeedMmPerSecond = 0; ///< From AOG (set_ground_speed_mm_s). Guarded by clientsMutex
 	std::array<std::uint8_t, MAX_RATE_CHANNELS> widthAreaLoggedFlags{}; ///< Flags bits 6-7 at the last width / area log line
 	std::array<std::int32_t, MAX_RATE_CHANNELS> widthLoggedMm{}; ///< Width at the last width / area log line

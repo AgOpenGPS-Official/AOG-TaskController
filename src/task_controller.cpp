@@ -2397,7 +2397,7 @@ void MyTCServer::subscribe_rate_actuals(std::shared_ptr<isobus::ControlFunction>
 	auto &pool = state.get_pool();
 
 	// time interval 1 s if offered, else on change, else the caller requests it every second
-	auto subscribe = [&](isobus::task_controller_object::DeviceProcessDataObject &processData, std::uint16_t elementNumber, bool &poll) -> std::string {
+	auto subscribe = [&](isobus::task_controller_object::DeviceProcessDataObject &processData, std::uint16_t elementNumber, bool &poll, bool *onChange = nullptr) -> std::string {
 		std::string how;
 		if (processData.has_trigger_method(Trigger::TimeInterval))
 		{
@@ -2408,6 +2408,10 @@ void MyTCServer::subscribe_rate_actuals(std::shared_ptr<isobus::ControlFunction>
 		{
 			send_change_threshold_measurement_command(client, processData.get_ddi(), elementNumber, 1);
 			how = "on change";
+			if (onChange)
+			{
+				*onChange = true; // a steady value isn't sent again: valid while the implement is connected
+			}
 		}
 		else
 		{
@@ -2425,7 +2429,7 @@ void MyTCServer::subscribe_rate_actuals(std::shared_ptr<isobus::ControlFunction>
 		if (actual)
 		{
 			element.actualDdi = actual->get_ddi();
-			actualText = "actual DDI " + std::to_string(element.actualDdi) + " " + subscribe(*actual, element.elementNumber, element.pollActual);
+			actualText = "actual DDI " + std::to_string(element.actualDdi) + " " + subscribe(*actual, element.elementNumber, element.pollActual, &element.actualOnChange);
 		}
 	}
 
@@ -2455,7 +2459,7 @@ void MyTCServer::subscribe_rate_actuals(std::shared_ptr<isobus::ControlFunction>
 			{
 				element.totalDdi = ddi;
 				element.totalElement = level->get_element_number();
-				totalText = "total DDI " + std::to_string(ddi) + " on element " + std::to_string(element.totalElement) + " " + subscribe(*total, element.totalElement, element.pollTotal);
+				totalText = "total DDI " + std::to_string(ddi) + " on element " + std::to_string(element.totalElement) + " " + subscribe(*total, element.totalElement, element.pollTotal, &element.totalOnChange);
 			}
 		}
 
@@ -2656,7 +2660,7 @@ std::vector<RateChannelActuals> MyTCServer::get_rate_channel_actuals()
 					}
 				}
 
-				if (element.actualDdi != 0 && element.actualMs != 0 && !isobus::SystemTiming::time_expired_ms(element.actualMs, RATE_ACTUAL_FRESH_MS))
+				if (element.actualDdi != 0 && element.actualMs != 0 && (element.actualOnChange || !isobus::SystemTiming::time_expired_ms(element.actualMs, RATE_ACTUAL_FRESH_MS)))
 				{
 					actuals.actualDdi = element.actualDdi;
 					rateSum += element.actualValue;
@@ -2664,7 +2668,7 @@ std::vector<RateChannelActuals> MyTCServer::get_rate_channel_actuals()
 				}
 
 				const std::pair<isobus::ControlFunction *, std::uint32_t> totalKey(client.first.get(), (static_cast<std::uint32_t>(element.totalElement) << 16) | element.totalDdi);
-				if (element.totalDdi != 0 && element.totalMs != 0 && !isobus::SystemTiming::time_expired_ms(element.totalMs, RATE_ACTUAL_FRESH_MS) &&
+				if (element.totalDdi != 0 && element.totalMs != 0 && (element.totalOnChange || !isobus::SystemTiming::time_expired_ms(element.totalMs, RATE_ACTUAL_FRESH_MS)) &&
 				    std::find(totalsCounted.begin(), totalsCounted.end(), totalKey) == totalsCounted.end())
 				{
 					totalsCounted.push_back(totalKey);
