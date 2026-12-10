@@ -69,6 +69,7 @@ UiStatus compute_ui_status(const UiInputs &in)
 	UiStatus out;
 	const bool connected = in.aogSilentMs && *in.aogSilentMs < AOG_CONNECTED_MS;
 	const bool lost = in.aogSilentMs && !connected;
+	const bool ignored = !connected && !in.aogIgnoredSender.empty();
 
 	std::size_t mismatched = 0;
 	std::optional<std::size_t> firstMismatch;
@@ -93,6 +94,10 @@ UiStatus compute_ui_status(const UiInputs &in)
 	if (connected)
 	{
 		out.aog = { "Connected", UiColour::Green };
+	}
+	else if (ignored)
+	{
+		out.aog = { "Wrong subnet", UiColour::Red };
 	}
 	else if (lost)
 	{
@@ -228,6 +233,14 @@ UiStatus compute_ui_status(const UiInputs &in)
 	{
 		out.problem = "The implement is working, but\nAgOpenGPS asks for no sections.\nIs section Auto on in AgOpenGPS?";
 	}
+	else if (ignored)
+	{
+		out.problem = "AgOpenGPS is on another subnet.\nSent from: " + in.aogIgnoredSender + "\nListening on: " + in.aogSubnet + ".x\nSet the subnet in AgIO.";
+	}
+	else if (lost && !in.pcOnAogSubnet)
+	{
+		out.problem = in.pcAddress.empty() ? "AgOpenGPS stopped sending.\nThis PC has no network address.\nCheck the cable and the subnet\nin AgIO." : "AgOpenGPS stopped sending.\nThis PC is " + in.pcAddress + ", not\non " + in.aogSubnet + ".x. Check the\ncable and the subnet in AgIO.";
+	}
 	else if (lost)
 	{
 		out.problem = "AgOpenGPS stopped sending.\nCheck AgIO and the network cable.";
@@ -241,7 +254,14 @@ UiStatus compute_ui_status(const UiInputs &in)
 	{
 		if (!connected)
 		{
-			out.homeHint = "Waiting for AgOpenGPS. Check that\nAgIO is running.";
+			if (in.pcOnAogSubnet)
+			{
+				out.homeHint = "Waiting for AgOpenGPS on " + in.aogSubnet + ".x.\nCheck that AgIO is running.";
+			}
+			else
+			{
+				out.homeHint = in.pcAddress.empty() ? "This PC has no network address.\nCheck the network cable and the subnet in AgIO." : "This PC is " + in.pcAddress + ", not on " + in.aogSubnet + ".x.\nCheck the network cable and the subnet in AgIO.";
+			}
 		}
 		else if (!in.implementPresent)
 		{
