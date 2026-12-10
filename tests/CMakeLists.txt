@@ -57,6 +57,15 @@ aog_tc_add_test(
   LIBRARIES
   Threads::Threads)
 
+aog_tc_add_test(
+  tc_quiet_period_tests
+  SOURCES
+  tc_quiet_period_tests.cpp
+  ${AOG_TC_ROOT}/src/tc_quiet_period.cpp
+  ${AOG_TC_ROOT}/src/async_log.cpp
+  LIBRARIES
+  Threads::Threads)
+
 aog_tc_add_test(element_hierarchy_tests SOURCES element_hierarchy_tests.cpp
                 LIBRARIES isobus::Isobus isobus::Utility)
 
