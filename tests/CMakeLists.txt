@@ -1,0 +1,90 @@
+# Unit and integration tests, on GoogleTest like AgIsoStack++. Each TEST shows
+# up in CTest on its own, so a failure names the case that broke.
+
+include(FetchContent)
+FetchContent_Declare(
+  googletest
+  GIT_REPOSITORY https://github.com/google/googletest.git
+  GIT_TAG v1.17.0)
+# Windows: use the same runtime library as the rest of the build.
+set(gtest_force_shared_crt
+    ON
+    CACHE BOOL "" FORCE)
+set(INSTALL_GTEST
+    OFF
+    CACHE BOOL "" FORCE)
+set(BUILD_GMOCK
+    OFF
+    CACHE BOOL "" FORCE)
+FetchContent_MakeAvailable(googletest)
+
+include(GoogleTest)
+
+set(AOG_TC_ROOT ${CMAKE_CURRENT_LIST_DIR}/..)
+
+# All test executables, so CI can build them with one target.
+add_custom_target(aog_tc_tests COMMENT "Built every test executable")
+
+# Adds a GoogleTest executable with the project's include path and registers
+# each of its TESTs with CTest. Usage: aog_tc_add_test(name SOURCES ...
+# [LIBRARIES ...])
+function(aog_tc_add_test name)
+  cmake_parse_arguments(ARG "" "" "SOURCES;LIBRARIES" ${ARGN})
+  add_executable(${name} ${ARG_SOURCES})
+  target_compile_features(${name} PRIVATE cxx_std_20)
+  set_target_properties(${name} PROPERTIES CXX_EXTENSIONS OFF)
+  target_include_directories(${name} PRIVATE ${AOG_TC_ROOT}/include)
+  target_link_libraries(${name} PRIVATE GTest::gtest_main ${ARG_LIBRARIES})
+  add_dependencies(aog_tc_tests ${name})
+  # PRE_TEST lists the cases when CTest runs, so cross-compiled or slow-to-start
+  # executables do not break the build.
+  gtest_discover_tests(${name} DISCOVERY_MODE PRE_TEST)
+endfunction()
+
+aog_tc_add_test(aog_packet_parser_tests SOURCES aog_packet_parser_tests.cpp)
+
+aog_tc_add_test(distance_counter_tests SOURCES distance_counter_tests.cpp)
+
+aog_tc_add_test(async_log_tests SOURCES async_log_tests.cpp
+                ${AOG_TC_ROOT}/src/async_log.cpp LIBRARIES Threads::Threads)
+
+aog_tc_add_test(element_hierarchy_tests SOURCES element_hierarchy_tests.cpp
+                LIBRARIES isobus::Isobus isobus::Utility)
+
+aog_tc_add_test(
+  tractor_facilities_tests
+  SOURCES
+  tractor_facilities_tests.cpp
+  ${AOG_TC_ROOT}/src/tractor_facilities.cpp
+  LIBRARIES
+  isobus::Isobus
+  isobus::HardwareIntegration
+  isobus::Utility)
+
+# A stack TaskControllerClient connected to MyTCServer over a virtual CAN bus on
+# a fake clock, one parameterized case per pool shape.
+add_executable(
+  tc_virtual_implement_tests
+  tc_virtual_implement_tests.cpp ${AOG_TC_ROOT}/src/task_controller.cpp
+  ${AOG_TC_ROOT}/src/settings.cpp ${AOG_TC_ROOT}/src/async_log.cpp)
+target_compile_features(tc_virtual_implement_tests PRIVATE cxx_std_20)
+set_target_properties(tc_virtual_implement_tests PROPERTIES CXX_EXTENSIONS OFF)
+target_include_directories(tc_virtual_implement_tests
+                           PRIVATE ${AOG_TC_ROOT}/include)
+target_compile_definitions(
+  tc_virtual_implement_tests PUBLIC PROJECT_VERSION="${PROJECT_VERSION}"
+                                    PROJECT_NAME="${PROJECT_NAME}")
+target_link_libraries(
+  tc_virtual_implement_tests
+  PRIVATE GTest::gtest_main isobus::Isobus isobus::HardwareIntegration
+          isobus::Utility Threads::Threads nlohmann_json::nlohmann_json)
+add_dependencies(aog_tc_tests tc_virtual_implement_tests)
+# The TC reads its settings from the config directory, so it gets one of its own
+# instead of the developer's.
+gtest_discover_tests(
+  tc_virtual_implement_tests DISCOVERY_MODE PRE_TEST
+  PROPERTIES
+  TIMEOUT
+    60
+    ENVIRONMENT
+    "XDG_CONFIG_HOME=${CMAKE_CURRENT_BINARY_DIR}/tc_virtual_implement_config")
