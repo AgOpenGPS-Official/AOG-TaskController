@@ -819,7 +819,7 @@ TEST_F(RateImplement, SharedBoom158BothActiveSendsOneCommand)
 	EXPECT_EQ(0, actuals(1).states & RateChannelState::Confirming) << "confirmed";
 }
 
-// Decided 2026-12-10: under 158 = 1 the implement has no TC setpoint for a bin RC hasn't started, so it gets its default
+// Under 158 = 1 the implement has no TC setpoint for a bin RC hasn't started, so it gets its default
 // (else nothing: it holds its rate), never 0.
 TEST_F(RateImplement, SharedBoom158BinNotStartedIsBlockedAtItsDefault)
 {
@@ -1142,7 +1142,7 @@ TEST_F(RateImplement, QuietPeriodSendsNothing)
 	EXPECT_EQ(RxState::Active, state_of(bin(1)));
 }
 
-// Review L2316: the default (process data) arrives after the element was handed back for want of one.
+// The default (process data) arrives after the element was handed back for want of one.
 TEST_F(RateImplement, DefaultArrivingOffTheMapIsApplied)
 {
 	set_implement_silent(bin(1), 8, true);
@@ -1182,7 +1182,7 @@ TEST_F(RateImplement, DefaultArrivingAfterRcLostIsApplied)
 	EXPECT_EQ(0, actuals(1).states & RateChannelState::No158LastRate) << "on its default, not the last rate";
 }
 
-// Review L2173: an actual and a total reported on change only stay valid while the value doesn't change.
+// An actual and a total reported on change only stay valid while the value doesn't change.
 TEST_F(RateImplement, OnChangeActualsStayValid)
 {
 	set_implement_state(bin(1), 7, 950);
@@ -1202,7 +1202,7 @@ TEST_F(RateImplement, OnChangeActualsStayValid)
 	EXPECT_EQ(123500, actual.total);
 }
 
-// Review L1126: an AOG user without RateController gets no rate subscriptions and no rate messages; they start once RC is heard.
+// An AOG user without RateController gets no rate subscriptions and no rate messages; they start once RC is heard.
 TEST_F(RateImplement, NothingForRatesUntilRcIsHeard)
 {
 	set_implement_state(bin(1), 7, 950);
@@ -1228,7 +1228,7 @@ TEST_F(RateImplement, NothingForRatesUntilRcIsHeard)
 	EXPECT_EQ(0u, count_containing(tc->take_rate_messages(), "no RC product")) << "not repeated";
 }
 
-// Review nit L1588: a default rate on element 0 (the device element) was requested, but its reply was dropped.
+// A default rate on element 0 (the device element) is used (element 0 is not "none").
 TEST_F(RateImplement, DefaultOnElementZeroIsUsed)
 {
 	start({ .bins = { { .ddi = 6, .own158 = true } }, .deviceMassDefault = 700 });

@@ -757,7 +757,7 @@ void Application::setup_udp_connections()
 			else if (identifier == isobus::DataDescriptionIndex::ActualSpeed)
 			{
 				lastSpeedValue = value; // Store the full precision value
-				tcServer->set_ground_speed_mm_s(value); // area of implements without DDI 116 (§ 12b)
+				tcServer->set_ground_speed_mm_s(value); // for the area of implements without DDI 116 (width x speed x time)
 				std::uint16_t speed = std::abs(value);
 				auto direction = value < 0 ? isobus::MachineDirection::Reverse : isobus::MachineDirection::Forward;
 				if (speedMessagesInterface)

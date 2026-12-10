@@ -34,7 +34,7 @@ enum SectionState : std::uint8_t
 	NOT_INSTALLED = 3 ///< Section is not installed
 };
 
-/// @brief A rate element's prescription state (Group2_Step3_Prescription_State_Design.md § 5)
+/// @brief A rate element's prescription state (see PROTOCOL.md "Channel states, per element")
 enum class RxState : std::uint8_t
 {
 	Off = 0, ///< No RC rate: VR off or the channel not in use; the implement uses its own rate
@@ -42,7 +42,7 @@ enum class RxState : std::uint8_t
 	Active = 2, ///< The implement takes RC's rate (158 = 1, or the element has no 158)
 	Refused = 3, ///< The implement turned 158 off, refused it, reports an error, or never replied; only "Ask again" restarts it
 	Fallback = 4, ///< Nothing from RC for RATE_TIMEOUT_MS: its default rate (287 = 2), else handed back (158 = 0)
-	Default = 5, ///< RC's OffMap command (0xF2 [158][2], an RC value, not ISO 158 = 2): 158 kept at 1, the live default rate with 287 = 2 (Rx_HandBack_vs_OffMap_Design.md § 7.2)
+	Default = 5, ///< RC's OffMap command (0xF2 [158][2], an RC value, not ISO 158 = 2): 158 kept at 1, the live default rate with 287 = 2
 	Blocked = 6, ///< Wants the implement's own rate, but another element holds their shared 158 at 1: its default rate, else the last rate
 	NotReleased = 7 ///< The implement answered 1 or 2 to the 158 = 0 for it: rate as Blocked; ends with a later 0 or 3 from the implement
 };
@@ -92,10 +92,10 @@ struct RateElement
 	std::uint32_t totalMs = 0; ///< When it arrived, 0 = never
 	bool pollActual = false; ///< The implement offers no time-interval or on-change trigger: request it every second
 	bool pollTotal = false; ///< As pollActual, for the total
-	bool actualOnChange = false; ///< The actual is reported on change only: a steady value isn't resent, so it doesn't age (review L2173)
+	bool actualOnChange = false; ///< The actual is reported on change only: a steady value isn't resent, so it doesn't age
 	bool totalOnChange = false; ///< As actualOnChange, for the total
 
-	// working width and area (RC_Isobus_Mode_Design.md § 12b), each on the element or its nearest parent
+	// working width and area (see PROTOCOL.md "Width and area"), each on the element or its nearest parent
 	bool hasWidth = false; ///< DDI 67 is declared on the element or a parent
 	std::uint16_t widthElement = 0; ///< The element with DDI 67 Actual Working Width
 	std::int32_t widthValue = 0; ///< Last DDI 67, mm
@@ -208,7 +208,7 @@ public:
 	std::map<std::uint16_t, RxGroup> &get_rx_groups();
 	/// @brief The implement's DDI 287 groups by the element that has the 287 (cleared with the rate elements)
 	std::map<std::uint16_t, SourceGroup> &get_source_groups();
-	/// @brief Subscriptions found with the rate elements, waiting for RateController (review L1126; cleared with the rate elements)
+	/// @brief Subscriptions found with the rate elements, waiting for RateController: none are sent without it (cleared with the rate elements)
 	std::vector<RateSubscription> &get_rate_subscriptions();
 	/// @brief The rate elements' subscriptions have been sent (RateController was heard)
 	bool rateSubscribed = false;
@@ -394,7 +394,7 @@ private:
 	/// @param reportAll Log every element's result, not only changes (when the implement connects)
 	void match_rate_elements(std::shared_ptr<isobus::ControlFunction> client, ClientState &state, bool reportAll);
 	static constexpr std::uint32_t RATE_RESEND_MS = 1000;
-	static constexpr std::uint32_t RATE_TIMEOUT_MS = 3000; ///< Nothing from RC this long: FALLBACK (step 3 D1)
+	static constexpr std::uint32_t RATE_TIMEOUT_MS = 3000; ///< Nothing from RC this long: FALLBACK
 	static constexpr std::uint32_t RX_CONFIRM_MS = 1250; ///< 158 unconfirmed this long after a command: request it; again: resend (ISO 11783-3 5.12.2 / 6.8)
 	static constexpr std::uint8_t RX_TRIES = 3; ///< Commands without a reply before "no reply"
 
@@ -449,7 +449,7 @@ private:
 	std::map<std::shared_ptr<isobus::ControlFunction>, ClientState> clients;
 	std::map<std::shared_ptr<isobus::ControlFunction>, std::deque<std::vector<std::uint8_t>>> uploadedPools;
 	bool quiet = false; ///< See set_quiet(). Guarded by clientsMutex
-	bool rcHeard = false; ///< RateController has sent something (0xF2 / 0xF4): rate subscriptions and messages start (review L1126)
+	bool rcHeard = false; ///< RateController has sent something (0xF2 / 0xF4): rate subscriptions and messages start
 	std::uint32_t rcHeardMs = 0; ///< When it was first heard
 	static constexpr std::uint32_t RC_INFO_SETTLE_MS = 2500; ///< RC sends every channel's info within 2 s: then each element's match is reported
 	bool desiredSectionControlEnabled = false; ///< Applied to implements when they connect; follows AOG's ISOBUS SC button. Guarded by clientsMutex

@@ -762,7 +762,7 @@ bool MyTCServer::activate_object_pool(std::shared_ptr<isobus::ControlFunction> p
 		for (std::uint8_t i = 0; i < numberOfSections && i < sectionElementNumbers.size(); i++)
 		{
 			state.set_element_number_for_section(i, sectionElementNumbers[i]);
-			// the DDOP width (DDI 68), for the working width of an implement without DDI 67 (§ 12b)
+			// the DDOP width (DDI 68), for the working width of an implement without DDI 67 (see PROTOCOL.md "Width and area")
 			if (i < geometryRows.size() && geometryRows[i].section.width_mm.exists())
 			{
 				state.set_section_width_mm(i, geometryRows[i].section.width_mm.get());
@@ -1148,7 +1148,7 @@ void MyTCServer::request_measurement_commands()
 			}
 
 			// List the settable rate DDIs (1/6/11); match_rate_elements() puts each on the channel of the same type.
-			// Interim until channels can be assigned per element (Group2_Step1_Channels_Design.md, RateController).
+			// Interim until RateController can assign a channel per element.
 			client.second.clear_rate_elements();
 			for (std::uint32_t i = 0; i < client.second.get_pool().size(); i++)
 			{
@@ -1389,7 +1389,7 @@ std::string MyTCServer::rate_element_text(const RateElement &element)
 std::string MyTCServer::rate_element_to_default(std::shared_ptr<isobus::ControlFunction> client, RateElement &element, RxState newState)
 {
 	std::string how;
-	// ISO (Rx_HandBack_vs_OffMap_Design.md § 6): 158 stays 1, 287 = 2 labels the setpoint, the implement applies it.
+	// ISO 11783-10 DDI 287 = 2 (Prescription Default): 158 stays 1, 287 = 2 labels the setpoint, the implement applies it.
 	// Shares (later): the default x the module's share, so a 0% module gets 287 = 2 and 0.
 	if (element.hasDefault)
 	{
@@ -1407,7 +1407,7 @@ std::string MyTCServer::rate_element_to_default(std::shared_ptr<isobus::ControlF
 		{
 			update_rx_group(client, state, element.rxElement); // 158 = 1 again after VR off; nothing when it already is
 		}
-		// RC lost (D1): no 158 command, as before
+		// RC lost (FALLBACK): no 158 command, the 158 stays as it is
 		send_element_rate(client, element);
 	}
 	else if (element.has158)
@@ -1597,7 +1597,7 @@ void MyTCServer::start_rate_element(std::shared_ptr<isobus::ControlFunction> cli
 		return;
 	}
 
-	// ON in this order (step 3 § 5): 287 = 1 (TC rate), 158 = 1, then the setpoint straight after, without waiting
+	// ON in this order: 287 = 1 (TC rate), 158 = 1, then the setpoint straight after, without waiting
 	element.rxState = RxState::Starting;
 	if (element.has287)
 	{
@@ -1788,7 +1788,7 @@ void MyTCServer::on_rx_group_value(std::shared_ptr<isobus::ControlFunction> clie
 		}
 		else
 		{
-			// the implement keeps prescription control (gunicsba point 2): not "no reply"; the OFF isn't resent by itself
+			// the implement keeps prescription control: an answer, not "no reply"; the OFF isn't resent by itself
 			std::string names;
 			for (auto &member : state.get_rate_elements_mutable())
 			{
@@ -1924,7 +1924,7 @@ void MyTCServer::on_rx_value(std::shared_ptr<isobus::ControlFunction> client, Cl
 
 		if (element.liveDefault && element.defaultElement == elementNumber && ddi == element.ddi + 2) // 1 -> 3, 6 -> 8, 11 -> 13
 		{
-			// live default (Rx_HandBack_vs_OffMap_Design.md § 7.2): an element on its default rate (DEFAULT, FALLBACK, BLOCKED,
+			// live default (DDI 3 / 8 / 13 as process data, e.g. edited on the implement's VT): an element on its default rate (DEFAULT, FALLBACK, BLOCKED,
 			// NOT_RELEASED) gets the new one at once; only this element, so another product's setpoint never moves
 			const bool first = !element.hasDefault;
 			const bool changed = first || element.defaultRate != value;
@@ -1936,7 +1936,7 @@ void MyTCServer::on_rx_value(std::shared_ptr<isobus::ControlFunction> client, Cl
 			}
 
 			// the first default after the element was handed back for want of one (off the map, or RC lost, before the
-			// requested default arrived; review L2316): now it goes to that default, as it would have with it known
+			// requested default arrived): now it goes to that default, as it would have with it known
 			const RateChannel *rate = (element.channel != 0) ? &rateChannels[element.channel - 1] : nullptr;
 			const bool waiting = first && rate && element.rxWanted == 0 && element.rxState != RxState::Refused;
 			if (waiting && (rate->lost || (rate->vrOn && rate->offMap)))
@@ -2045,7 +2045,7 @@ void MyTCServer::find_rx_ddis(std::shared_ptr<isobus::ControlFunction> client, C
 					element.defaultElement = number;
 					element.liveDefault = true;
 					state.get_rate_subscriptions().push_back({ defaultDdi, number, 2 });
-					onChange(*processData, number); // live: a VT base-rate edit arrives without a DDOP re-upload (§ 7.2)
+					onChange(*processData, number); // live: a VT base-rate edit arrives without a DDOP re-upload
 				}
 			}
 		}
@@ -2131,7 +2131,7 @@ void MyTCServer::update_rate_rx_request(std::uint8_t channel, std::int32_t value
 	}
 	else if (value == 2)
 	{
-		// RC's OffMap (Rx_HandBack_vs_OffMap_Design.md § 7.2; an RC value, not ISO 158 = 2): 158 stays 1, each element on its
+		// RC's OffMap (see PROTOCOL.md; an RC value, not ISO 158 = 2): 158 stays 1, each element on its
 		// default rate (287 = 2). Not a hand-back, so the implement shows no fault. Sent every
 		// second; only the first acts. REFUSED stays until "Ask again".
 		if (!rate.offMap)
@@ -2252,7 +2252,7 @@ void MyTCServer::update_rate_setpoints()
 	const std::uint32_t now = isobus::SystemTiming::get_timestamp_ms();
 	for (auto &client : clients)
 	{
-		update_rate_subscriptions(client.first, client.second); // once RC is heard (review L1126)
+		update_rate_subscriptions(client.first, client.second); // once RC is heard: none without RateController
 	}
 
 	// confirm 158 after each command, whatever RC is doing: per 158 group, also for members off any channel (an element
@@ -2277,8 +2277,8 @@ void MyTCServer::update_rate_setpoints()
 
 		if (isobus::SystemTiming::time_expired_ms(rate.lastRcMs, RATE_TIMEOUT_MS))
 		{
-			// FALLBACK (step 3 D1): nothing from RC (no setpoint, no 158 = 0). Per element on RC's rate: its default
-			// rate with 287 = 2 if the DDOP has one, else hand back (158 = 0); without either, 0 (stop)
+			// FALLBACK: nothing from RC (no setpoint, no 158 = 0). Per element on RC's rate: its default rate with 287 = 2 if
+			// the DDOP has one, else hand back (158 = 0, or BLOCKED); without 158 either, no setpoint: it keeps the last rate
 			// (rate_element_to_default). OFF, REFUSED and DEFAULT (already on the default rate) stay as they are.
 			log("Rate") << "Channel " << int(channel) << ": nothing from RateController for " << RATE_TIMEOUT_MS / 1000 << " s, fallback" << std::endl;
 			rate.lost = true;
@@ -2512,7 +2512,7 @@ void MyTCServer::subscribe_rate_actuals(std::shared_ptr<isobus::ControlFunction>
 	});
 
 	// working width (DDI 67, usually on the boom) and area (DDI 116), each on the element or the nearest parent that
-	// has it (RC_Isobus_Mode_Design.md § 12b); without them the TC uses the sections' widths and counts the area itself
+	// has it (see PROTOCOL.md "Width and area"); without them the TC uses the sections' widths and counts the area itself
 	auto findUp = [&](std::uint16_t ddi, bool &found, std::uint16_t &foundElement, bool &poll, const char *name) -> std::string {
 		std::string text = std::string("no ") + name + " (TC works it out)";
 		element_hierarchy::any_in_chain(state.get_element_parents(), element.elementNumber, [&](std::uint16_t number) {
@@ -2552,7 +2552,7 @@ std::vector<RateChannelActuals> MyTCServer::get_rate_channel_actuals()
 	std::vector<RateChannelActuals> result;
 
 	// each implement's own area count (used for elements without DDI 116): its width (DDI 67 if it reports it,
-	// else the DDOP widths of the sections on) x the tractor's speed x time (§ 12b)
+	// else the DDOP widths of the sections on) x the tractor's speed x time
 	for (auto &client : clients)
 	{
 		std::int32_t widthMm = client.second.get_active_section_width_mm();
@@ -2885,7 +2885,6 @@ void MyTCServer::match_rate_elements(std::shared_ptr<isobus::ControlFunction> cl
 			}
 			log("Rate") << logText << std::endl;
 			// without a channel, shown on AOG only once RC's channels are known: an AOG user without RateController sees nothing
-			// (review L1126)
 			if (channel != 0 || (rcHeard && isobus::SystemTiming::time_expired_ms(rcHeardMs, RC_INFO_SETTLE_MS)))
 			{
 				pendingRateMessages.push_back(messageText);
