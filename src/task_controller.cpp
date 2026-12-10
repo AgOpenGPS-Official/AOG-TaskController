@@ -10,6 +10,7 @@
 #include "logging_utils.hpp"
 #include "settings.hpp"
 
+#include "isobus/isobus/can_network_manager.hpp"
 #include "isobus/isobus/isobus_device_descriptor_object_pool_helpers.hpp"
 #include "isobus/isobus/isobus_task_controller_server.hpp"
 #include "isobus/utility/system_timing.hpp"
@@ -20,6 +21,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <numeric>
 #include <sstream>
 
 /// Delay between pool activation and applying the initial section control state, so the implement
@@ -434,6 +436,88 @@ MyTCServer::MyTCServer(std::shared_ptr<isobus::InternalControlFunction> internal
 {
 }
 
+MyTCServer::~MyTCServer()
+{
+	if (staleClientDetectionStarted)
+	{
+		isobus::CANNetworkManager::CANNetwork.remove_any_control_function_parameter_group_number_callback(
+		  static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::ProcessData), on_process_data_for_stale_check, this);
+	}
+}
+
+void MyTCServer::start_stale_client_detection()
+{
+	if (!staleClientDetectionStarted)
+	{
+		isobus::CANNetworkManager::CANNetwork.add_any_control_function_parameter_group_number_callback(
+		  static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::ProcessData), on_process_data_for_stale_check, this);
+		staleClientDetectionStarted = true;
+	}
+}
+
+void MyTCServer::on_process_data_for_stale_check(const isobus::CANMessage &message, void *parentPointer)
+{
+	// Runs on the CAN thread: only collect here, the active client list is checked on the update() thread
+	auto server = static_cast<MyTCServer *>(parentPointer);
+	if ((nullptr == server) ||
+	    (isobus::CAN_DATA_LENGTH != message.get_data_length()) ||
+	    (nullptr == message.get_source_control_function()) ||
+	    (server->serverControlFunction != message.get_destination_control_function()))
+	{
+		return;
+	}
+
+	// A client sends these only once it considers itself connected
+	const auto command = static_cast<ProcessDataCommands>(message.get_data()[0] & 0x0F);
+	if ((ProcessDataCommands::ClientTask == command) ||
+	    (ProcessDataCommands::Value == command) ||
+	    (ProcessDataCommands::SetValueAndAcknowledge == command))
+	{
+		std::lock_guard<std::mutex> lock(server->staleCandidatesMutex);
+		if (server->staleCandidates.end() == std::find(server->staleCandidates.begin(), server->staleCandidates.end(), message.get_source_control_function()))
+		{
+			server->staleCandidates.push_back(message.get_source_control_function());
+		}
+	}
+}
+
+std::vector<std::shared_ptr<isobus::ControlFunction>> MyTCServer::take_stale_client_candidates()
+{
+	std::vector<std::shared_ptr<isobus::ControlFunction>> candidates;
+	std::lock_guard<std::mutex> lock(staleCandidatesMutex);
+	candidates.swap(staleCandidates);
+	return candidates;
+}
+
+std::vector<std::shared_ptr<isobus::ControlFunction>> MyTCServer::find_stale_clients(const std::vector<std::shared_ptr<isobus::ControlFunction>> &candidates)
+{
+	// The candidates were taken before update(), which has now processed everything that arrived before
+	// them, so a client that just reconnected is already active
+	std::vector<std::shared_ptr<isobus::ControlFunction>> staleClients;
+	for (const auto &candidate : candidates)
+	{
+		if (candidate->get_address_valid() && (nullptr == get_active_client(candidate)))
+		{
+			staleClients.push_back(candidate);
+		}
+	}
+	return staleClients;
+}
+
+void MyTCServer::clear_stale_clients()
+{
+	std::lock_guard<std::mutex> lock(staleCandidatesMutex);
+	staleCandidates.clear();
+}
+
+void MyTCServer::discard_queued_messages()
+{
+#if !defined CAN_STACK_DISABLE_THREADS && !defined ARDUINO
+	const std::lock_guard<std::mutex> lock(messagesMutex);
+#endif
+	rxMessageQueue.clear();
+}
+
 bool MyTCServer::activate_object_pool(std::shared_ptr<isobus::ControlFunction> partnerCF, ObjectPoolActivationError &activationError, ObjectPoolErrorCodes &objectPoolError, std::uint16_t &parentObjectIDOfFaultyObject, std::uint16_t &faultyObjectID)
 {
 	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
@@ -468,7 +552,7 @@ bool MyTCServer::activate_object_pool(std::shared_ptr<isobus::ControlFunction> p
 	while (!uploadedPools[partnerCF].empty())
 	{
 		auto binaryPool = uploadedPools[partnerCF].front();
-		uploadedPools[partnerCF].pop();
+		uploadedPools[partnerCF].pop_front();
 		receivedPool.insert(receivedPool.end(), binaryPool.begin(), binaryPool.end());
 		receivedChunkSizes.push_back(binaryPool.size());
 		deserialized = state.get_pool().deserialize_binary_object_pool(binaryPool.data(), static_cast<std::uint32_t>(binaryPool.size()), partnerCF->get_NAME());
@@ -704,9 +788,9 @@ bool MyTCServer::get_is_stored_device_descriptor_object_pool_by_localization_lab
 	return false;
 }
 
-bool MyTCServer::get_is_enough_memory_available(std::uint32_t)
+bool MyTCServer::get_is_enough_memory_available(std::uint32_t numberBytesRequired)
 {
-	return true;
+	return numberBytesRequired <= MAX_POOL_BYTES;
 }
 
 void MyTCServer::identify_task_controller(std::uint8_t tcNumber)
@@ -862,7 +946,15 @@ bool MyTCServer::store_device_descriptor_object_pool(std::shared_ptr<isobus::Con
 {
 	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
 	log("TC Server") << "Client " << partnerCF->get_NAME().get_full_name() << " requesting object pool transfer of " << binaryPool.size() << " bytes" << std::endl;
-	uploadedPools[partnerCF].push(binaryPool);
+	auto &chunks = uploadedPools[partnerCF];
+	const std::size_t queuedBytes = std::accumulate(chunks.begin(), chunks.end(), binaryPool.size(), [](std::size_t sum, const auto &chunk) { return sum + chunk.size(); });
+	if (queuedBytes > MAX_POOL_BYTES)
+	{
+		log("TC Server") << "Client " << partnerCF->get_NAME().get_full_name() << " uploaded more than " << MAX_POOL_BYTES << " bytes without activating, dropping its upload" << std::endl;
+		uploadedPools.erase(partnerCF);
+		return false;
+	}
+	chunks.push_back(binaryPool);
 	return true;
 }
 
@@ -1068,6 +1160,10 @@ void MyTCServer::update_section_states(std::vector<bool> &sectionStates)
 	{
 		lastSectionDemandMs = 1; // 0 means "never"
 	}
+	if (quiet)
+	{
+		return; // Only record the demand; implements get it when they reconnect
+	}
 	for (auto &client : clients)
 	{
 		auto &state = client.second;
@@ -1111,10 +1207,20 @@ void MyTCServer::update_section_states(std::vector<bool> &sectionStates)
 	}
 }
 
+void MyTCServer::set_quiet(bool isQuiet)
+{
+	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
+	quiet = isQuiet;
+}
+
 void MyTCServer::update_section_control_enabled(bool enabled)
 {
 	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
 	desiredSectionControlEnabled = enabled;
+	if (quiet)
+	{
+		return; // Implements are reconnecting; they get the desired state when they connect
+	}
 	for (auto &client : clients)
 	{
 		apply_section_control_state(client.first, client.second, enabled);
@@ -1175,6 +1281,10 @@ void MyTCServer::send_gnss_quality(std::uint8_t quality)
 {
 	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
 	constexpr auto DDI = isobus::DataDescriptionIndex::GNSSQuality;
+	if (quiet)
+	{
+		return;
+	}
 	for (auto &client : clients)
 	{
 		if (client.second.has_element_number_for_ddi(DDI))
