@@ -1358,6 +1358,10 @@ void MyTCServer::update_track_control_enabled(bool enabled)
 {
 	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
 	constexpr auto DDI = isobus::DataDescriptionIndex::TrackControlState;
+	if (quiet)
+	{
+		return;
+	}
 	for (auto &client : clients)
 	{
 		// Only clients that agreed on a track control level get commanded.

@@ -563,6 +563,17 @@ TEST_P(TrackControl, LevelIsWrittenOnce)
 	EXPECT_EQ(std::set<Command>{}, take_commands());
 }
 
+// While the TC is quiet nothing goes to implements (#105); track control state included
+TEST_P(TrackControl, NothingIsSentWhileQuiet)
+{
+	take_commands();
+	tc->set_quiet(true);
+	tc->update_track_control_enabled(true);
+	pump(1000);
+
+	EXPECT_EQ(std::set<Command>{}, take_commands());
+}
+
 INSTANTIATE_TEST_SUITE_P(TrackShapes, TrackControl, testing::ValuesIn(TRACK_CASES), [](const testing::TestParamInfo<PoolCase> &info) {
 	return std::string(info.param.name);
 });
