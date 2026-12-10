@@ -96,8 +96,7 @@ private:
 	void handle_vt_numeric_value(std::uint16_t objectID, std::uint32_t value);
 	void try_start_vt_client();
 	void handle_vt_disconnected();
-	void log_vt_capabilities_once();
-	void sync_vt_config_once();
+	void log_vt_capabilities();
 
 	void add_event(UiEvent event);
 	void update_events();
@@ -155,10 +154,8 @@ private:
 	std::shared_ptr<isobus::VirtualTerminalClient> vtClient;
 	std::vector<std::uint8_t> vtObjectPool;
 	bool vtClientStarted = false;
-	bool vtConfigSynced = false;
 	bool vtWasConnected = false;
 	bool vtConnectionWarningLogged = false;
-	bool vtCapabilitiesLogged = false;
 	/// The VT listeners run on the stack update thread, so they only store the event and main handles it.
 	/// Only the latest value of each config object is kept, so a burst of events can't push out a config edit.
 	std::mutex vtEventsMutex;

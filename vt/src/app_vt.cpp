@@ -100,6 +100,14 @@ namespace
 		cache[key] = value;
 		return true;
 	}
+
+	std::string describe_vt(isobus::VirtualTerminalClient &vt)
+	{
+		return "screen=" + std::to_string(vt.get_number_x_pixels()) + "x" + std::to_string(vt.get_number_y_pixels()) +
+		  ", softkey=" + std::to_string(vt.get_softkey_x_axis_pixels()) + "x" + std::to_string(vt.get_softkey_y_axis_pixels()) +
+		  ", virtual softkeys=" + std::to_string(vt.get_number_virtual_softkeys()) +
+		  ", physical softkeys=" + std::to_string(vt.get_number_physical_softkeys());
+	}
 } // namespace
 
 void Application::setup_vt_client()
@@ -167,17 +175,17 @@ void Application::update_vt_client()
 		return;
 	}
 
-	if (!vtWasConnected)
+	const bool firstRun = !vtWasConnected;
+	if (firstRun)
 	{
 		vtWasConnected = true;
 		vtDisconnectedSinceMs = 0;
 		vtConnectionWarningLogged = false;
+		log_vt_capabilities();
+		vtClient->send_enable_disable_object(
+		  SetNmea,
+		  nmea2000MessageInterface ? isobus::VirtualTerminalClient::EnableDisableObjectCommand::EnableObject : isobus::VirtualTerminalClient::EnableDisableObjectCommand::DisableObject);
 	}
-
-	log_vt_capabilities_once();
-
-	const bool firstRun = !vtConfigSynced;
-	sync_vt_config_once();
 
 	if (firstRun || isobus::SystemTiming::time_expired_ms(lastVtStatusUpdateMs, VT_REFRESH_MS))
 	{
@@ -339,7 +347,6 @@ void Application::handle_vt_disconnected()
 	{
 		vtDisconnectedSinceMs = isobus::SystemTiming::get_timestamp_ms();
 		vtConnectionWarningLogged = false;
-		vtCapabilitiesLogged = false;
 	}
 	else if (vtDisconnectedSinceMs == 0)
 	{
@@ -351,10 +358,7 @@ void Application::handle_vt_disconnected()
 	    isobus::SystemTiming::time_expired_ms(vtDisconnectedSinceMs, 30000))
 	{
 		log("VT") << "WARNING: VT address was detected, but the client did not connect within 30 seconds. "
-		          << "Reported VT capabilities: screen=" << vtClient->get_number_x_pixels() << "x" << vtClient->get_number_y_pixels()
-		          << ", softkey=" << static_cast<int>(vtClient->get_softkey_x_axis_pixels()) << "x" << static_cast<int>(vtClient->get_softkey_y_axis_pixels())
-		          << ", virtual softkeys=" << static_cast<int>(vtClient->get_number_virtual_softkeys())
-		          << ", physical softkeys=" << static_cast<int>(vtClient->get_number_physical_softkeys())
+		          << "Reported VT capabilities: " << describe_vt(*vtClient)
 		          << ". The pool requires six navigation softkeys. Check VT paging support and clear the terminal's cached/stored object pool before retrying."
 		          << std::endl;
 		vtConnectionWarningLogged = true;
@@ -383,45 +387,23 @@ void Application::handle_vt_disconnected()
 			const std::lock_guard<std::mutex> lock(vtEventsMutex);
 			pendingVtKeys.clear();
 		}
-		vtConfigSynced = false;
 	}
 }
 
-void Application::log_vt_capabilities_once()
+void Application::log_vt_capabilities()
 {
-	if (!vtCapabilitiesLogged)
+	const auto virtualSoftkeys = vtClient->get_number_virtual_softkeys();
+	const auto physicalSoftkeys = vtClient->get_number_physical_softkeys();
+	log("VT") << "Connected to VT version " << static_cast<int>(vtClient->get_connected_vt_version()) << ": " << describe_vt(*vtClient) << std::endl;
+	if (virtualSoftkeys < 6)
 	{
-		const auto virtualSoftkeys = vtClient->get_number_virtual_softkeys();
-		const auto physicalSoftkeys = vtClient->get_number_physical_softkeys();
-		log("VT") << "Connected to VT version "
-		          << static_cast<int>(vtClient->get_connected_vt_version())
-		          << ": screen=" << vtClient->get_number_x_pixels() << "x" << vtClient->get_number_y_pixels()
-		          << ", softkey=" << static_cast<int>(vtClient->get_softkey_x_axis_pixels()) << "x" << static_cast<int>(vtClient->get_softkey_y_axis_pixels())
-		          << ", virtual softkeys=" << static_cast<int>(virtualSoftkeys)
-		          << ", physical softkeys=" << static_cast<int>(physicalSoftkeys)
-		          << std::endl;
-		if (virtualSoftkeys < 6)
-		{
-			log("VT") << "WARNING: This object pool requires six virtual softkeys, but the VT reports "
-			          << static_cast<int>(virtualSoftkeys) << "." << std::endl;
-		}
-		else if (physicalSoftkeys < 6)
-		{
-			log("VT") << "NOTICE: This object pool uses six navigation softkeys; this VT must provide softkey paging because it reports only "
-			          << static_cast<int>(physicalSoftkeys) << " physical softkeys." << std::endl;
-		}
-		vtCapabilitiesLogged = true;
+		log("VT") << "WARNING: This object pool requires six virtual softkeys, but the VT reports "
+		          << static_cast<int>(virtualSoftkeys) << "." << std::endl;
 	}
-}
-
-void Application::sync_vt_config_once()
-{
-	if (!vtConfigSynced)
+	else if (physicalSoftkeys < 6)
 	{
-		vtClient->send_enable_disable_object(
-		  SetNmea,
-		  nmea2000MessageInterface ? isobus::VirtualTerminalClient::EnableDisableObjectCommand::EnableObject : isobus::VirtualTerminalClient::EnableDisableObjectCommand::DisableObject);
-		vtConfigSynced = true;
+		log("VT") << "NOTICE: This object pool uses six navigation softkeys; this VT must provide softkey paging because it reports only "
+		          << static_cast<int>(physicalSoftkeys) << " physical softkeys." << std::endl;
 	}
 }
 
