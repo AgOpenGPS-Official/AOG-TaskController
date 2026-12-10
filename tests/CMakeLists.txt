@@ -61,6 +61,12 @@ aog_tc_add_test(
   isobus::HardwareIntegration
   isobus::Utility)
 
+# The VT text capacities come from the pool header.
+aog_tc_add_test(ui_status_tests SOURCES ui_status_tests.cpp
+                ${AOG_TC_ROOT}/vt/src/ui_status.cpp)
+target_include_directories(ui_status_tests PRIVATE ${AOG_TC_ROOT}/vt/include
+                                                   ${AOG_TC_ROOT}/vt/pool)
+
 # A stack TaskControllerClient connected to MyTCServer over a virtual CAN bus on
 # a fake clock, one parameterized case per pool shape.
 add_executable(

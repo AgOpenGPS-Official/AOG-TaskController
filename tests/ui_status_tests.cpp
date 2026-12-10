@@ -1,0 +1,537 @@
+/**
+ * @brief Unit tests for the VT status logic: rows, header, problems, section mismatch, bar layout, events and text helpers.
+ */
+
+#include "AOG_TC.iop.h"
+#include "ui_status.hpp"
+
+#include <gtest/gtest.h>
+
+#include <sstream>
+
+using namespace testing;
+
+namespace
+{
+	UiInputs working_inputs()
+	{
+		UiInputs in;
+		in.aogSilentMs = 100;
+		in.aogSendsFieldName = true;
+		in.fieldName = "North";
+		in.sectionDemandArriving = true;
+		in.xteRaw = 3000;
+		in.implementPresent = true;
+		in.implementName = "Planter";
+		in.sectionCount = 6;
+		in.sections.assign(6, SectionView::Off);
+		in.sectionControlOn = true;
+		return in;
+	}
+
+	void check_row(const UiRow &row, const std::string &text, UiColour colour, const char *label)
+	{
+		EXPECT_EQ(text, row.text) << label;
+		EXPECT_EQ(colour, row.colour) << label;
+	}
+
+	std::vector<int> label_numbers(const BarLayout &layout)
+	{
+		std::vector<int> numbers;
+		for (std::size_t i = 0; i < layout.labelBelow.size(); ++i)
+		{
+			if (layout.labelBelow[i])
+			{
+				numbers.push_back(static_cast<int>(i) + 1);
+			}
+		}
+		return numbers;
+	}
+
+	AssertionResult lines_fit(const std::string &text, std::size_t columns)
+	{
+		std::istringstream stream(text);
+		std::string line;
+		while (std::getline(stream, line))
+		{
+			if (line.size() > columns)
+			{
+				return AssertionFailure() << "line too long (" << line.size() << " > " << columns << "): \"" << line << "\"";
+			}
+		}
+		return AssertionSuccess();
+	}
+
+	void expect_texts_fit(const UiInputs &inputs, const char *label)
+	{
+		const UiStatus status = compute_ui_status(inputs);
+		EXPECT_TRUE(status.aog.text.size() <= RowAogValue_LEN) << label;
+		EXPECT_TRUE(status.sectionControl.text.size() <= RowSectionControlValue_LEN) << label;
+		EXPECT_TRUE(status.field.text.size() <= RowFieldValue_LEN) << label;
+		EXPECT_TRUE(status.guidance.text.size() <= RowGuidanceValue_LEN) << label;
+		EXPECT_TRUE(status.sectionsOn.text.size() <= RowSectionsOnValue_LEN) << label;
+		EXPECT_TRUE(status.header.text.size() <= HeaderStatus_LEN) << label;
+		EXPECT_TRUE(lines_fit(status.problem, ProblemText_COLS)) << label;
+		EXPECT_TRUE(status.problem.size() <= ProblemText_LEN) << label;
+		EXPECT_TRUE(lines_fit(status.homeHint, HomeHint_COLS)) << label;
+		EXPECT_TRUE(status.homeHint.size() <= HomeHint_LEN) << label;
+	}
+} // namespace
+
+TEST(UiStatus, AogRow)
+{
+	UiInputs in = working_inputs();
+	check_row(compute_ui_status(in).aog, "Connected", UiColour::Green, "connected");
+	in.aogSilentMs.reset();
+	check_row(compute_ui_status(in).aog, "No data yet", UiColour::Grey, "never seen");
+	in.aogSilentMs = 8000;
+	check_row(compute_ui_status(in).aog, "No data for 8 s", UiColour::Red, "silent 8 s");
+	in.aogSilentMs = 150'000;
+	check_row(compute_ui_status(in).aog, "No data for 99+ s", UiColour::Red, "silent over 99 s");
+	in.aogSilentMs = AOG_CONNECTED_MS - 1;
+	check_row(compute_ui_status(in).aog, "Connected", UiColour::Green, "2999 ms is still connected");
+	in.aogSilentMs = AOG_CONNECTED_MS;
+	check_row(compute_ui_status(in).aog, "No data for 3 s", UiColour::Red, "lost at the timeout");
+}
+
+TEST(UiStatus, ImplementRow)
+{
+	UiInputs in = working_inputs();
+	check_row(compute_ui_status(in).implement, "Planter", UiColour::Green, "implement name");
+	in.implementName = "\xE6\x92\xAD\xE7\xA7\x8D\xE6\x9C\xBA";
+	check_row(compute_ui_status(in).implement, "???", UiColour::Green, "implement name goes through to_latin1");
+	in.implementName.clear();
+	check_row(compute_ui_status(in).implement, "Implement", UiColour::Green, "empty name");
+	in.implementPresent = false;
+	check_row(compute_ui_status(in).implement, "None connected", UiColour::Grey, "no implement");
+}
+
+TEST(UiStatus, SectionControlRow)
+{
+	UiInputs in = working_inputs();
+	check_row(compute_ui_status(in).sectionControl, "On", UiColour::Green, "on");
+
+	in.sectionDemandArriving = false;
+	check_row(compute_ui_status(in).sectionControl, "On, waiting for a field", UiColour::Grey, "no PGN 229");
+	in.sectionDemandArriving = true;
+
+	in.aogSilentMs = 8000;
+	check_row(compute_ui_status(in).sectionControl, "On, waiting for AgOpenGPS", UiColour::Grey, "lost, none on");
+	in.aogSilentMs.reset();
+	check_row(compute_ui_status(in).sectionControl, "On, waiting for AgOpenGPS", UiColour::Grey, "never seen, none on");
+	in.aogSilentMs = 8000;
+	in.sections[1] = SectionView::On;
+	check_row(compute_ui_status(in).sectionControl, "On, last state held", UiColour::Amber, "lost, one on");
+	in.aogSilentMs = 100;
+
+	in.sectionControlOn = false;
+	check_row(compute_ui_status(in).sectionControl, "Off", UiColour::Grey, "off");
+	in.sectionControlOn = true;
+
+	in.sections[2] = SectionView::ShouldBeOn;
+	check_row(compute_ui_status(in).sectionControl, "Section 3 not following", UiColour::Red, "one mismatch");
+	in.sectionControlOn = false;
+	check_row(compute_ui_status(in).sectionControl, "Section 3 not following", UiColour::Red, "mismatch beats off");
+	in.sectionControlOn = true;
+	in.sections[4] = SectionView::ShouldBeOff;
+	check_row(compute_ui_status(in).sectionControl, "2 sections not following", UiColour::Red, "both kinds are counted");
+
+	in.sectionCount = 0;
+	check_row(compute_ui_status(in).sectionControl, "No sections", UiColour::Grey, "no sections");
+	in.implementPresent = false;
+	check_row(compute_ui_status(in).sectionControl, "None connected", UiColour::Grey, "no implement");
+}
+
+TEST(UiStatus, FieldRow)
+{
+	UiInputs in = working_inputs();
+	check_row(compute_ui_status(in).field, "North", UiColour::Green, "name");
+	in.fieldName.clear();
+	in.aogSendsFieldName = false;
+	check_row(compute_ui_status(in).field, "Open", UiColour::Green, "older AgOpenGPS with a field open");
+	in.sectionDemandArriving = false;
+	check_row(compute_ui_status(in).field, "None open", UiColour::Grey, "none open");
+	in.aogSilentMs = 8000;
+	in.fieldName = "North";
+	check_row(compute_ui_status(in).field, "Unknown", UiColour::Grey, "lost");
+	in.aogSilentMs.reset();
+	check_row(compute_ui_status(in).field, "Unknown", UiColour::Grey, "never seen");
+}
+
+TEST(UiStatus, GuidanceRow)
+{
+	UiInputs in = working_inputs();
+	check_row(compute_ui_status(in).guidance, "3 cm left of line", UiColour::Green, "left");
+	in.xteRaw = -3000;
+	check_row(compute_ui_status(in).guidance, "3 cm right of line", UiColour::Green, "right");
+	in.xteRaw = 900;
+	check_row(compute_ui_status(in).guidance, "On the line", UiColour::Green, "on the line");
+	in.xteRaw = -900;
+	check_row(compute_ui_status(in).guidance, "On the line", UiColour::Green, "on the line, negative");
+	in.xteRaw = 3'200'000;
+	check_row(compute_ui_status(in).guidance, "No guidance line", UiColour::Grey, "no line");
+	in.xteRaw = 3'202'000;
+	check_row(compute_ui_status(in).guidance, "Autosteer off", UiColour::Grey, "autosteer off");
+	in.xteRaw.reset();
+	check_row(compute_ui_status(in).guidance, "Unknown", UiColour::Grey, "none received");
+	in.xteRaw = 3000;
+	in.aogSilentMs = 8000;
+	check_row(compute_ui_status(in).guidance, "Unknown", UiColour::Grey, "lost");
+}
+
+TEST(UiStatus, SectionsOnRow)
+{
+	UiInputs in = working_inputs();
+	check_row(compute_ui_status(in).sectionsOn, "0 of 6", UiColour::Grey, "none on");
+	in.sections[0] = SectionView::On;
+	in.sections[1] = SectionView::ShouldBeOff;
+	check_row(compute_ui_status(in).sectionsOn, "2 of 6", UiColour::Red, "mismatch is red");
+	in.sections[1] = SectionView::On;
+	in.sections[3] = SectionView::On;
+	check_row(compute_ui_status(in).sectionsOn, "3 of 6", UiColour::Green, "some on");
+	EXPECT_EQ(3, compute_ui_status(in).sectionsReportedOn) << "reported on";
+	in.sectionCount = 100;
+	EXPECT_EQ("3 of 100", compute_ui_status(in).sectionsOn.text) << "count past 64 is shown";
+	in.implementPresent = false;
+	check_row(compute_ui_status(in).sectionsOn, "None connected", UiColour::Grey, "no implement");
+}
+
+TEST(UiStatus, Header)
+{
+	UiInputs in = working_inputs();
+	check_row(compute_ui_status(in).header, "Ready", UiColour::Green, "ready");
+	in.sections[0] = SectionView::On;
+	check_row(compute_ui_status(in).header, "Working", UiColour::Green, "working");
+	in.testSpeedMmPerS = 2500;
+	check_row(compute_ui_status(in).header, "Test speed", UiColour::Amber, "test speed beats working");
+	in.aogSilentMs = 8000;
+	check_row(compute_ui_status(in).header, "Problem", UiColour::Red, "problem beats test speed");
+
+	in = working_inputs();
+	in.sectionControlOn = false;
+	in.sections[0] = SectionView::On;
+	check_row(compute_ui_status(in).header, "Ready", UiColour::Green, "section control off is ready");
+	in.aogSilentMs.reset();
+	check_row(compute_ui_status(in).header, "Waiting", UiColour::Grey, "never seen is waiting");
+	in = working_inputs();
+	in.implementPresent = false;
+	check_row(compute_ui_status(in).header, "Waiting", UiColour::Grey, "no implement is waiting");
+
+	in = working_inputs();
+	in.tecuClaimFailed = true;
+	check_row(compute_ui_status(in).header, "Problem", UiColour::Red, "TECU claim failure alone");
+	in = working_inputs();
+	in.tcAddressOk = false;
+	check_row(compute_ui_status(in).header, "Problem", UiColour::Red, "TC address failure alone");
+	in = working_inputs();
+	in.sections[0] = SectionView::On;
+	in.workingWithoutDemand = true;
+	check_row(compute_ui_status(in).header, "Problem", UiColour::Red, "working without demand alone");
+}
+
+TEST(UiStatus, ProblemOrder)
+{
+	UiInputs in = working_inputs();
+	EXPECT_EQ("", compute_ui_status(in).problem) << "no problem";
+
+	in.tecuClaimFailed = true;
+	EXPECT_EQ("The Tractor ECU could not claim\naddress 240. Implements get no\nspeed from this task controller.", compute_ui_status(in).problem) << "TECU";
+	in.aogSilentMs = 8000;
+	EXPECT_EQ("AgOpenGPS stopped sending.\nCheck AgIO and the network cable.", compute_ui_status(in).problem) << "lost beats TECU";
+	in.workingWithoutDemand = true;
+	EXPECT_EQ("The implement is working, but\nAgOpenGPS asks for no sections.\nIs section Auto on in AgOpenGPS?", compute_ui_status(in).problem) << "working without demand beats lost";
+	in.sections[2] = SectionView::ShouldBeOn;
+	EXPECT_EQ("Section 3 reports off, but\nAgOpenGPS asks for it on. Check\nthe implement's section switches.", compute_ui_status(in).problem) << "mismatch beats working without demand";
+	in.sections[0] = SectionView::On;
+	EXPECT_EQ("AgOpenGPS stopped sending.\nImplement reports 1 section on.\nCheck AgIO and the cable.", compute_ui_status(in).problem) << "lost with a section on beats mismatch";
+	in.sections[1] = SectionView::On;
+	EXPECT_EQ("AgOpenGPS stopped sending.\nImplement reports 2 sections on.\nCheck AgIO and the cable.", compute_ui_status(in).problem) << "lost with two sections on";
+	in.tcAddressOk = false;
+	EXPECT_EQ("This task controller could not\nclaim address 247. Another device\nmay use it.", compute_ui_status(in).problem) << "TC address beats everything";
+
+	in = working_inputs();
+	in.aogSilentMs.reset();
+	EXPECT_EQ("", compute_ui_status(in).problem) << "never seen is not a problem";
+}
+
+TEST(UiStatus, MismatchText)
+{
+	UiInputs in = working_inputs();
+	in.sections[2] = SectionView::ShouldBeOn;
+	EXPECT_EQ("Section 3 reports off, but\nAgOpenGPS asks for it on. Check\nthe implement's section switches.", compute_ui_status(in).problem) << "one section, should be on";
+
+	in.sections[4] = SectionView::ShouldBeOn;
+	EXPECT_EQ("Sections 3, 5 report off, but\nAgOpenGPS asks for them on. Check\nthe implement's section switches.", compute_ui_status(in).problem) << "two sections";
+
+	in.sections[0] = SectionView::ShouldBeOn;
+	in.sections[5] = SectionView::ShouldBeOn;
+	EXPECT_EQ("4 sections report off, but\nAgOpenGPS asks for them on. Check\nthe implement's section switches.", compute_ui_status(in).problem) << "four sections";
+
+	in = working_inputs();
+	in.sections[0] = SectionView::ShouldBeOn;
+	in.sections[2] = SectionView::ShouldBeOn;
+	in.sections[4] = SectionView::ShouldBeOn;
+	EXPECT_EQ("3 sections report off, but\nAgOpenGPS asks for them on. Check\nthe implement's section switches.", compute_ui_status(in).problem) << "exactly three sections";
+
+	in = working_inputs();
+	in.sections[2] = SectionView::ShouldBeOff;
+	in.sections[4] = SectionView::ShouldBeOff;
+	EXPECT_EQ("Sections 3, 5 report on, but\nAgOpenGPS asks for them off. Check\nthe implement's section switches.", compute_ui_status(in).problem) << "two sections, should be off";
+
+	in = working_inputs();
+	in.sections[1] = SectionView::ShouldBeOff;
+	EXPECT_EQ("Section 2 reports on, but\nAgOpenGPS asks for it off. Check\nthe implement's section switches.", compute_ui_status(in).problem) << "one section, should be off";
+	in.sections[0] = SectionView::ShouldBeOn;
+	EXPECT_EQ("Section 1 reports off, but\nAgOpenGPS asks for it on. Check\nthe implement's section switches.", compute_ui_status(in).problem) << "the lowest section picks the kind";
+}
+
+TEST(UiStatus, Hint)
+{
+	UiInputs in = working_inputs();
+	EXPECT_EQ("Sections follow AgOpenGPS.", compute_ui_status(in).homeHint) << "following";
+	in.sectionDemandArriving = false;
+	EXPECT_EQ("Open a field in AgOpenGPS to start.", compute_ui_status(in).homeHint) << "no PGN 229";
+	in.sectionControlOn = false;
+	EXPECT_EQ("Turn section control on in AgOpenGPS.", compute_ui_status(in).homeHint) << "section control off";
+	in.implementPresent = false;
+	EXPECT_EQ("Waiting for an implement to connect.", compute_ui_status(in).homeHint) << "no implement";
+	in.aogSilentMs.reset();
+	EXPECT_EQ("Waiting for AgOpenGPS. Check that\nAgIO is running.", compute_ui_status(in).homeHint) << "never seen";
+	in.aogSilentMs = 8000;
+	EXPECT_EQ("", compute_ui_status(in).homeHint) << "no hint while a problem shows";
+}
+
+TEST(UiStatus, SectionsHintText)
+{
+	EXPECT_EQ("Filled is on, empty is off, as the implement reports.", sections_hint(false, 0, 6)) << "not simulating";
+	EXPECT_EQ("Filled is on, empty is off, as the implement reports.", sections_hint(false, 0xFF, 6)) << "forced bits are not shown when not simulating";
+	EXPECT_EQ("Simulation: tap a section to force it off.", sections_hint(true, 0, 6)) << "nothing forced";
+	EXPECT_EQ("Simulation: 4, 6 forced off. Tap again to release.", sections_hint(true, 0b101000, 6)) << "two forced";
+	EXPECT_EQ("Simulation: 3 forced off. Tap again to release.", sections_hint(true, 0b100, 6)) << "one forced";
+	EXPECT_EQ("Simulation: tap a section to force it off.", sections_hint(true, 0b1000000, 6)) << "bits above the section count are ignored";
+	EXPECT_EQ("Simulation: 4 forced off. Tap again to release.", sections_hint(true, 0b1001000, 6)) << "only the bits below the section count are listed";
+	EXPECT_EQ("Simulation: 64 sections forced off. Tap again to release.", sections_hint(true, ~0ULL, 64)) << "all 64 forced gives the count";
+	EXPECT_EQ("Simulation: 40 sections forced off. Tap again to release.", sections_hint(true, ~0ULL, 40)) << "40 forced gives the count";
+	EXPECT_EQ("Simulation: tap a section to force it off.", sections_hint(true, 0b101, 0)) << "no sections";
+	EXPECT_TRUE(sections_hint(true, ~0ULL, 64).size() <= SectionsHint_LEN) << "the count form fits";
+}
+
+TEST(UiStatus, Alarm)
+{
+	UiInputs in = working_inputs();
+	in.aogSilentMs = 8000;
+	EXPECT_FALSE(compute_ui_status(in).alarm) << "lost with none on is no alarm";
+	in.sections[0] = SectionView::On;
+	EXPECT_TRUE(compute_ui_status(in).alarm) << "lost with a section on";
+	in.sectionControlOn = false;
+	EXPECT_FALSE(compute_ui_status(in).alarm) << "section control off";
+	in.sectionControlOn = true;
+	in.aogSilentMs.reset();
+	EXPECT_FALSE(compute_ui_status(in).alarm) << "never seen is no alarm";
+	in.aogSilentMs = 100;
+	EXPECT_FALSE(compute_ui_status(in).alarm) << "connected is no alarm";
+
+	in = working_inputs();
+	in.sectionCount = 65;
+	in.sections.assign(64, SectionView::Off);
+	in.reportedOnBeyondBars = 1;
+	in.aogSilentMs = 4000;
+	const UiStatus beyond = compute_ui_status(in);
+	EXPECT_TRUE(beyond.alarm) << "a section past the bars on is an alarm";
+	EXPECT_EQ(1, beyond.sectionsReportedOn) << "a section past the bars counts as on";
+}
+
+TEST(UiStatus, Tracker)
+{
+	SectionMismatchTracker tracker;
+	const std::vector<bool> on{ true };
+	const std::vector<bool> off{ false };
+
+	EXPECT_EQ(SectionView::Off, tracker.update(on, off, true, 0)[0]) << "setpoint on, actual off at 0 ms";
+	EXPECT_EQ(SectionView::Off, tracker.update(on, off, true, 2999)[0]) << "still Off at 2999 ms";
+	EXPECT_EQ(SectionView::ShouldBeOn, tracker.update(on, off, true, 3000)[0]) << "ShouldBeOn at 3000 ms";
+	EXPECT_EQ(SectionView::On, tracker.update(on, on, true, 3001)[0]) << "agreeing on";
+	EXPECT_EQ(SectionView::Off, tracker.update(off, off, true, 3002)[0]) << "agreeing off";
+
+	EXPECT_EQ(SectionView::On, tracker.update(off, on, true, 4000)[0]) << "setpoint off, actual on at 4000 ms";
+	EXPECT_EQ(SectionView::On, tracker.update(off, on, true, 6999)[0]) << "still On at 6999 ms";
+	EXPECT_EQ(SectionView::ShouldBeOff, tracker.update(off, on, true, 7000)[0]) << "ShouldBeOff at 3000 ms";
+
+	SectionMismatchTracker restart;
+	restart.update(on, off, true, 0);
+	EXPECT_EQ(SectionView::On, restart.update(on, on, true, 2000)[0]) << "actual flips at 2000 ms";
+	EXPECT_EQ(SectionView::Off, restart.update(on, off, true, 2500)[0]) << "actual flips back, timer restarts";
+	EXPECT_EQ(SectionView::Off, restart.update(on, off, true, 5499)[0]) << "3 s after the restart minus 1 ms";
+	EXPECT_EQ(SectionView::ShouldBeOn, restart.update(on, off, true, 5500)[0]) << "3 s after the restart";
+
+	SectionMismatchTracker unchecked;
+	unchecked.update(on, off, true, 0);
+	EXPECT_EQ(SectionView::Off, unchecked.update(on, off, false, 4000)[0]) << "not checking gives plain Off";
+	EXPECT_EQ(SectionView::On, unchecked.update(off, on, false, 4001)[0]) << "not checking gives plain On";
+	EXPECT_EQ(SectionView::Off, unchecked.update(on, off, true, 4002)[0]) << "the timer was reset";
+	EXPECT_EQ(SectionView::Off, unchecked.update(on, off, true, 7001)[0]) << "3 s minus 1 ms after the reset";
+	EXPECT_EQ(SectionView::ShouldBeOn, unchecked.update(on, off, true, 7002)[0]) << "3 s after the reset";
+
+	SectionMismatchTracker shortSetpoint;
+	const auto views = shortSetpoint.update({}, { true, false }, true, 0);
+	EXPECT_TRUE(2 == views.size() && SectionView::On == views[0] && SectionView::Off == views[1]) << "a missing setpoint counts as off";
+}
+
+TEST(UiStatus, LayoutBar)
+{
+	BarLayout layout = layout_bar(1);
+	EXPECT_TRUE(445 == layout.width && 5 == layout.gap && 1 == layout.x.size() && 0 == layout.x[0]) << "1 section";
+
+	layout = layout_bar(6);
+	EXPECT_TRUE(70 == layout.width && 5 == layout.gap && 0 == layout.x[0] && 75 == layout.x[1]) << "6 sections";
+	EXPECT_TRUE(layout.numbersInside && label_numbers(layout).empty()) << "6 sections number inside";
+
+	layout = layout_bar(17);
+	EXPECT_TRUE(24 == layout.width && 2 == layout.gap && 2 == layout.x[0]) << "17 sections";
+	EXPECT_TRUE(layout.numbersInside && label_numbers(layout).empty()) << "17 sections number inside";
+
+	layout = layout_bar(24);
+	EXPECT_TRUE(16 == layout.width && 2 == layout.gap && 7 == layout.x[0] && !layout.numbersInside) << "24 sections";
+	EXPECT_EQ((std::vector<int>{ 1, 4, 8, 12, 16, 20, 24 }), label_numbers(layout)) << "24 sections labels";
+
+	layout = layout_bar(12);
+	EXPECT_TRUE(33 == layout.width && 4 == layout.gap && layout.numbersInside) << "12 sections";
+
+	layout = layout_bar(18);
+	EXPECT_TRUE(22 == layout.width && 2 == layout.gap && !layout.numbersInside) << "18 sections";
+	EXPECT_EQ((std::vector<int>{ 1, 4, 8, 12, 18 }), label_numbers(layout)) << "18 sections skip 16, within two of the last";
+
+	layout = layout_bar(33);
+	EXPECT_TRUE(1 == layout.gap && !layout.numbersInside) << "33 sections";
+	EXPECT_EQ((std::vector<int>{ 1, 8, 16, 24, 33 }), label_numbers(layout)) << "33 sections skip 32, within two of the last";
+
+	layout = layout_bar(22);
+	EXPECT_EQ((std::vector<int>{ 1, 4, 8, 12, 16, 22 }), label_numbers(layout)) << "22 sections skip the label near the last";
+
+	layout = layout_bar(64);
+	EXPECT_TRUE(5 == layout.width && 1 == layout.gap && 31 == layout.x[0] && !layout.numbersInside) << "64 sections";
+	EXPECT_EQ((std::vector<int>{ 1, 8, 16, 24, 32, 40, 48, 56, 64 }), label_numbers(layout)) << "64 sections labels";
+	EXPECT_TRUE(64 == layout.x.size() && 64 == layout.labelBelow.size()) << "64 sections sizes";
+
+	layout = layout_bar(0);
+	EXPECT_TRUE(0 == layout.width && 0 == layout.gap && layout.x.empty() && !layout.numbersInside) << "0 sections";
+}
+
+TEST(UiStatus, EventList)
+{
+	EventList list;
+	for (int i = 0; i < 9; ++i)
+	{
+		UiEvent event;
+		event.title = std::to_string(i);
+		event.activeKey = 0 == i % 2 ? "aog" : "implement";
+		event.active = true;
+		list.add(event);
+	}
+	EXPECT_EQ(8, list.rows().size()) << "keeps 8";
+	EXPECT_TRUE("8" == list.rows().front().title && "1" == list.rows().back().title) << "newest first, oldest dropped";
+
+	list.resolve("aog");
+	bool onlyAog = true;
+	for (const UiEvent &event : list.rows())
+	{
+		onlyAog = onlyAog && (event.active == ("implement" == event.activeKey));
+	}
+	EXPECT_TRUE(onlyAog) << "resolve clears only that key";
+}
+
+TEST(UiStatus, TextHelpers)
+{
+	EXPECT_EQ("D\xFCngerstreuer", to_latin1("D\xC3\xBCngerstreuer")) << "u with diaeresis becomes 0xFC";
+	EXPECT_EQ("???", to_latin1("\xE6\x92\xAD\xE7\xA7\x8D\xE6\x9C\xBA")) << "CJK becomes ???";
+	EXPECT_EQ("?", to_latin1("\xC3")) << "lone lead byte";
+	EXPECT_EQ("a?z", to_latin1("a\xC3z")) << "lead byte before ASCII";
+	EXPECT_EQ("?", to_latin1("\xC4\x80")) << "code point above 0xFF";
+	EXPECT_EQ("?x", to_latin1("\xF0\x9F\x98\x80x")) << "four-byte sequence";
+	EXPECT_EQ("?", to_latin1("\x80")) << "stray continuation byte";
+	EXPECT_EQ("??", to_latin1("\xE6\x92")) << "truncated three-byte sequence";
+
+	EXPECT_EQ("9.0 km/h", format_speed(2500)) << "9.0 km/h";
+	EXPECT_EQ("Rev 3.0 km/h", format_speed(-833)) << "reverse";
+	EXPECT_EQ("0.0 km/h", format_speed(0)) << "stopped";
+	EXPECT_EQ("0.0 km/h", format_speed(-10)) << "reverse rounding to zero has no prefix";
+	EXPECT_EQ("0.1 km/h", format_speed(14)) << "rounds to the nearest tenth";
+	EXPECT_EQ("0.2 km/h", format_speed(49)) << "rounds up";
+	EXPECT_EQ("9.14 m", format_metres(9144)) << "9.14 m";
+	EXPECT_EQ("0.01 m", format_metres(5)) << "rounds to the nearest centimetre";
+
+	EXPECT_EQ("1.20 m behind hitch\ncentred", offset_text(-1500, 0, -300)) << "behind the hitch";
+	EXPECT_EQ("0.40 m ahead of reference point\n0.30 m right", offset_text(400, 300, std::nullopt)) << "ahead of the reference point";
+	EXPECT_EQ("0.30 m ahead of hitch\n0.30 m left", offset_text(400, -300, 100)) << "left of the hitch";
+	EXPECT_EQ("At hitch", offset_text(-300, std::nullopt, -300)) << "at the hitch, no Y";
+	EXPECT_EQ("At reference point", offset_text(0, std::nullopt, std::nullopt)) << "at the reference point";
+	EXPECT_EQ("Offset not given", offset_text(std::nullopt, 300, -300)) << "no X";
+
+	EXPECT_STREQ("Implement", device_class_name(0)) << "class 0";
+	EXPECT_STREQ("Seeder", device_class_name(4)) << "class 4";
+	EXPECT_STREQ("Sprayer", device_class_name(6)) << "class 6";
+	EXPECT_STREQ("Sensor system", device_class_name(17)) << "class 17";
+	EXPECT_STREQ("Implement", device_class_name(18)) << "class 18 is not assigned";
+	EXPECT_STREQ("Timber harvester", device_class_name(19)) << "class 19";
+	EXPECT_STREQ("Weeder", device_class_name(27)) << "class 27";
+	EXPECT_STREQ("Implement", device_class_name(28)) << "class 28";
+	EXPECT_STREQ("Implement", device_class_name(255)) << "class 255";
+}
+
+TEST(UiStatus, Capacity)
+{
+	UiInputs in = working_inputs();
+	in.sectionCount = 64;
+	in.sections.assign(64, SectionView::Off);
+
+	expect_texts_fit(in, "baseline");
+
+	in.fieldName.clear();
+	in.aogSilentMs = 150'000;
+	expect_texts_fit(in, "lost 99+");
+	in.sections[0] = SectionView::On;
+	expect_texts_fit(in, "lost with a section on");
+	in.sections.assign(64, SectionView::On);
+	expect_texts_fit(in, "lost with 64 sections on");
+	in.aogSilentMs = 100;
+
+	in.sections.assign(64, SectionView::Off);
+	in.sections[62] = SectionView::ShouldBeOn;
+	in.sections[63] = SectionView::ShouldBeOn;
+	expect_texts_fit(in, "sections 63 and 64 should be on");
+	in.sections[62] = SectionView::ShouldBeOff;
+	in.sections[63] = SectionView::ShouldBeOff;
+	expect_texts_fit(in, "sections 63 and 64 should be off");
+	in.sections.assign(64, SectionView::ShouldBeOff);
+	expect_texts_fit(in, "64 sections should be off");
+	in.sections.assign(64, SectionView::ShouldBeOn);
+	expect_texts_fit(in, "64 sections should be on");
+	in.sections.assign(64, SectionView::Off);
+	in.sections[62] = SectionView::ShouldBeOn;
+	expect_texts_fit(in, "one section 63 should be on");
+
+	in.sections.assign(64, SectionView::Off);
+	in.workingWithoutDemand = true;
+	expect_texts_fit(in, "working without demand");
+	in.workingWithoutDemand = false;
+	in.tecuClaimFailed = true;
+	expect_texts_fit(in, "TECU");
+	in.tcAddressOk = false;
+	expect_texts_fit(in, "TC address");
+	in.tcAddressOk = true;
+	in.tecuClaimFailed = false;
+	in.testSpeedMmPerS = 1;
+	expect_texts_fit(in, "test speed");
+	in.testSpeedMmPerS = 0;
+
+	in.sectionDemandArriving = false;
+	expect_texts_fit(in, "waiting for a field");
+	in.sectionControlOn = false;
+	expect_texts_fit(in, "section control off");
+	in.implementPresent = false;
+	expect_texts_fit(in, "no implement");
+	in.aogSilentMs.reset();
+	expect_texts_fit(in, "never seen");
+	in.aogSilentMs = 8000;
+	expect_texts_fit(in, "lost with no sections on");
+}
