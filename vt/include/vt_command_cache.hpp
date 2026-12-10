@@ -12,6 +12,23 @@
 
 #include "isobus/isobus/isobus_virtual_terminal_client.hpp"
 
+/// Caches only what the VT accepted, so a refused send is tried again
+template<typename Cache, typename Key, typename Value, typename Send>
+bool send_if_changed(Cache &cache, const Key &key, const Value &value, Send &&send)
+{
+	const auto cached = cache.find(key);
+	if (cached != cache.end() && cached->second == value)
+	{
+		return true;
+	}
+	if (!send())
+	{
+		return false;
+	}
+	cache[key] = value;
+	return true;
+}
+
 class VtCommandCache
 {
 public:

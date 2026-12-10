@@ -67,6 +67,11 @@ aog_tc_add_test(ui_status_tests SOURCES ui_status_tests.cpp
 target_include_directories(ui_status_tests PRIVATE ${AOG_TC_ROOT}/vt/include
                                                    ${AOG_TC_ROOT}/vt/pool)
 
+aog_tc_add_test(vt_command_cache_tests SOURCES vt_command_cache_tests.cpp
+                LIBRARIES isobus::Isobus isobus::Utility)
+target_include_directories(vt_command_cache_tests
+                           PRIVATE ${AOG_TC_ROOT}/vt/include)
+
 # A stack TaskControllerClient connected to MyTCServer over a virtual CAN bus on
 # a fake clock, one parameterized case per pool shape.
 add_executable(

@@ -4,26 +4,6 @@
 
 #include <utility>
 
-namespace
-{
-	/// Caches only what the VT accepted, so a refused send is tried again
-	template<typename Cache, typename Key, typename Value, typename Send>
-	bool send_if_changed(Cache &cache, const Key &key, const Value &value, Send &&send)
-	{
-		const auto cached = cache.find(key);
-		if (cached != cache.end() && cached->second == value)
-		{
-			return true;
-		}
-		if (!send())
-		{
-			return false;
-		}
-		cache[key] = value;
-		return true;
-	}
-} // namespace
-
 VtCommandCache::VtCommandCache(std::shared_ptr<isobus::VirtualTerminalClient> client, std::uint16_t workingSet) :
   client(std::move(client)),
   workingSet(workingSet)
