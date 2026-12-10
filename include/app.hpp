@@ -32,6 +32,7 @@
 #include "tractor_facilities.hpp"
 #include "udp_connections.hpp"
 #include "ui_status.hpp"
+#include "vt_command_cache.hpp"
 
 // git.h defines a non-inline function, so only main.cpp can include it
 extern "C" const char *git_Describe();
@@ -122,16 +123,6 @@ private:
 	void update_vt_devices(ClientState *implement, const std::shared_ptr<isobus::ControlFunction> &implementCF);
 	void update_vt_settings();
 
-	/// @brief The senders below send only what differs from the last value the VT accepted, and return true when the VT shows the value.
-	/// @param latin1 ISO 8859-1 bytes, cut to the capacity of the VT object
-	bool vt_string(std::uint16_t id, const std::string &latin1, std::size_t capacity);
-	bool vt_number(std::uint16_t id, std::uint32_t value);
-	bool vt_attribute(std::uint16_t id, std::uint8_t aid, std::uint32_t value);
-	bool vt_position(std::uint16_t id, std::uint16_t parent, std::int16_t x, std::int16_t y);
-	bool vt_size(std::uint16_t id, std::uint16_t w, std::uint16_t h);
-	bool vt_shown(std::uint16_t id, bool shown);
-	bool vt_active_mask(std::uint16_t mask);
-
 	void send_hardware_message(const std::string &text, std::uint8_t duration, std::uint8_t color);
 	ImplementDetails derive_implement_details(ClientState &state) const;
 
@@ -152,6 +143,7 @@ private:
 	std::unique_ptr<isobus::ControlFunctionFunctionalities> tecuFunctionalities;
 	std::unique_ptr<isobus::ControlFunctionFunctionalities> tcFunctionalities;
 	std::shared_ptr<isobus::VirtualTerminalClient> vtClient;
+	std::unique_ptr<VtCommandCache> vtCommands;
 	std::vector<std::uint8_t> vtObjectPool;
 	bool vtClientStarted = false;
 	bool vtWasConnected = false;
@@ -215,17 +207,6 @@ private:
 	bool tecuAddressClaimFailed = false;
 	bool tecuClaimFailed = false; ///< Stays set for the VT; tecuAddressClaimFailed is cleared once the banner went out
 	std::map<std::uint64_t, ImplementSnapshot> implementSnapshots;
-
-	struct VtSent
-	{
-		std::map<std::uint16_t, std::string> strings;
-		std::map<std::uint16_t, std::uint32_t> numbers;
-		std::map<std::uint32_t, std::uint32_t> attributes; ///< Key: id << 8 | attribute id
-		std::map<std::uint32_t, std::uint32_t> positions; ///< Key: id << 16 | parent, value: x << 16 | y
-		std::map<std::uint16_t, std::uint32_t> sizes; ///< Value: width << 16 | height
-		std::map<std::uint16_t, bool> shown;
-		std::uint16_t activeMask = 0; ///< 0 = not sent yet
-	} vtSent;
 	std::uint16_t vtDataMask = 0; ///< The data mask to show when no alarm is up
 	std::uint8_t barSections = 0xFF; ///< The section count the bars are laid out for, 0xFF = not laid out
 	std::uint16_t barMask = 0; ///< The data mask whose bar was last brought up to date
