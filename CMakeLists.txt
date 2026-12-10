@@ -166,6 +166,17 @@ if(AOG_TC_VALIDATE_IOP)
   add_test(NAME object_pool_attributes_in_range COMMAND iop_validator
                                                         "${AOG_TC_IOP_SOURCE}")
 
+  # Prints the condensed-DDI owners and section grouping for captured DDOPs. Not
+  # a test; validate-iop.yml builds it so it keeps compiling.
+  add_executable(describe_section_layout
+                 ${CMAKE_CURRENT_LIST_DIR}/tools/describe_section_layout.cpp)
+  target_compile_features(describe_section_layout PRIVATE cxx_std_20)
+  set_target_properties(describe_section_layout PROPERTIES CXX_EXTENSIONS OFF)
+  target_include_directories(describe_section_layout
+                             PRIVATE ${CMAKE_CURRENT_LIST_DIR}/include)
+  target_link_libraries(describe_section_layout PRIVATE isobus::Isobus
+                                                        isobus::Utility)
+
   # A deliberately broken pool, so the suite asserts more than "today's pool
   # passes". One case per message, since a shared exit code stays green as long
   # as any one check still fires.
