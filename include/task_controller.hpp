@@ -42,7 +42,30 @@ enum class RxState : std::uint8_t
 	Active = 2, ///< The implement takes RC's rate (158 = 1, or the element has no 158)
 	Refused = 3, ///< The implement turned 158 off, refused it, reports an error, or never replied; only "Ask again" restarts it
 	Fallback = 4, ///< Nothing from RC for RATE_TIMEOUT_MS: its default rate (287 = 2), else handed back (158 = 0)
-	Default = 5 ///< RC's OffMap command (0xF2 [158][2], an RC value, not ISO 158 = 2): 158 kept at 1, the live default rate with 287 = 2 (Rx_HandBack_vs_OffMap_Design.md § 7.2)
+	Default = 5, ///< RC's OffMap command (0xF2 [158][2], an RC value, not ISO 158 = 2): 158 kept at 1, the live default rate with 287 = 2 (Rx_HandBack_vs_OffMap_Design.md § 7.2)
+	Blocked = 6, ///< Wants the implement's own rate, but another element holds their shared 158 at 1: its default rate, else the last rate
+	NotReleased = 7 ///< The implement answered 1 or 2 to the 158 = 0 for it: rate as Blocked; ends with a later 0 or 3 from the implement
+};
+
+/// @brief One DDI 158 on the implement, shared by every rate element under it (often one per bin, or one on the boom for
+/// several bins). The 158 command, its confirm and the reported value belong here, not to the elements.
+struct RxGroup
+{
+	std::int8_t commanded = -1; ///< 158 last commanded: 1 on, 0 off, -1 never
+	bool confirming = false; ///< Waiting for the implement to confirm commanded
+	std::uint32_t commandMs = 0; ///< When commanded was last sent
+	bool asked = false; ///< 158 requested since the last command
+	std::uint32_t askedMs = 0; ///< When it was requested
+	std::uint8_t tries = 0; ///< Commands sent for this request (RX_TRIES without a reply = no reply)
+	bool noReply = false; ///< No reply after the resends; cleared when 158 is reported or a new command goes out
+	std::int32_t reported = -1; ///< 158 as the implement last reported it, -1 = never
+	std::uint32_t reportedMs = 0; ///< When, 0 = never
+};
+
+/// @brief One DDI 287 on the implement, shared by every rate element under it
+struct SourceGroup
+{
+	std::int8_t sent = -1; ///< 287 last sent: 1 TC rate, 2 Prescription Default, -1 never
 };
 
 /// @brief An implement element that takes a rate setpoint, and the rate channel that drives it
@@ -90,16 +113,9 @@ struct RateElement
 	std::string dvpText; ///< The DVP's unit text (e.g. "US Gal/ac"), at most 32 characters; empty = no DVP
 
 	RxState rxState = RxState::Off;
-	std::int32_t rxReported = -1; ///< 158 as the implement last reported it, -1 = never
-	std::uint32_t rxReportedMs = 0; ///< When, 0 = never
 	std::int32_t modeReported = 0; ///< 288 as last reported, 0 = unknown
-	std::uint8_t rxWanted = 0; ///< The 158 value last commanded (1 on, 0 off)
-	bool rxConfirming = false; ///< Waiting for the implement to confirm rxWanted
-	std::uint32_t rxCommandMs = 0; ///< When rxWanted was last commanded
-	bool rxAsked = false; ///< 158 requested since the last command
-	std::uint32_t rxAskedMs = 0; ///< When it was requested
-	std::uint8_t rxTries = 0; ///< Commands sent for this request (RX_TRIES without a reply = no reply)
-	bool noReply = false; ///< No reply to 158 after the resends; cleared when it reports 158 or a new request starts
+	std::uint8_t rxWanted = 0; ///< What this element wants: 1 the TC's rate, 0 the implement's own rate (its 158 group decides what is sent)
+	bool heldRate = false; ///< Blocked or NotReleased without a default rate: the implement holds the last rate
 };
 
 /// @brief What one rate channel's elements report, for RateController (PGN 0xF5)
@@ -176,6 +192,10 @@ public:
 	const std::vector<RateElement> &get_rate_elements() const;
 	std::vector<RateElement> &get_rate_elements_mutable();
 	void set_rate_element_channel(std::size_t index, std::uint8_t channel);
+	/// @brief The implement's DDI 158 groups by the element that has the 158 (cleared with the rate elements)
+	std::map<std::uint16_t, RxGroup> &get_rx_groups();
+	/// @brief The implement's DDI 287 groups by the element that has the 287 (cleared with the rate elements)
+	std::map<std::uint16_t, SourceGroup> &get_source_groups();
 	/// @brief Stores an actual rate or total the implement reported for one of the rate elements
 	void store_rate_value(std::uint16_t elementNumber, std::uint16_t ddi, std::int32_t value, std::uint32_t nowMs);
 	/// @brief A section's width from the DDOP, mm (for the width fallback)
@@ -206,6 +226,8 @@ private:
 	bool usesPerElementControl = false; ///< Legacy mode: use per-element setpoint instead of condensed
 	std::uint16_t perElementSetpointDDI = 0; ///< The DDI to use for per-element setpoints (289 or 141), 0 if not applicable
 	std::vector<RateElement> rateElements; ///< Elements with a settable rate DDI (an element may appear more than once)
+	std::map<std::uint16_t, RxGroup> rxGroups; ///< DDI 158 groups, by the element that has the 158
+	std::map<std::uint16_t, SourceGroup> sourceGroups; ///< DDI 287 groups, by the element that has the 287
 	std::vector<std::int32_t> sectionWidthsMm; ///< Each section's DDOP width, mm, 0 = not given
 	double fallbackAreaM2 = 0.0; ///< Width x speed x time since the implement connected (no DDI 116)
 	std::uint32_t fallbackAreaMs = 0; ///< When the fallback area was last counted, 0 = never
@@ -361,20 +383,31 @@ private:
 	/// (STARTING or ACTIVE). Caller must hold clientsMutex.
 	void send_rate_to_elements(std::uint8_t channel, std::uint16_t ddi, std::int32_t value);
 
-	/// @brief A fresh request for RC's rate: 287 = 1, 158 = 1, the setpoint, then confirm. An element without 158 is
-	/// ACTIVE at once. Caller must hold clientsMutex.
-	void start_rate_element(std::shared_ptr<isobus::ControlFunction> client, RateElement &element, const RateChannel &rate);
-	/// @brief Hand back to the implement's own rate: 158 = 0 (confirmed), no 0 setpoint; without 158, 0 (stop).
-	/// Caller must hold clientsMutex.
+	/// @brief The element wants RC's rate: 287 = 1 and 158 = 1 through its groups, then the setpoint. ACTIVE at once when
+	/// it has no 158 or its group already has 158 = 1 confirmed, else STARTING. freshRequest ("Ask again", VR back on)
+	/// resends 158 = 1 even when it was the last command, unless the implement reports it on. Caller must hold clientsMutex.
+	void start_rate_element(std::shared_ptr<isobus::ControlFunction> client, RateElement &element, const RateChannel &rate, bool freshRequest = true);
+	/// @brief The element wants the implement's own rate: its 158 group sends 158 = 0 once no member wants RC's rate,
+	/// else the element is BLOCKED; no 0 setpoint. Without 158, 0 (stop). Caller must hold clientsMutex.
 	void hand_back_rate_element(std::shared_ptr<isobus::ControlFunction> client, RateElement &element, RxState newState);
 	/// @brief RC's OffMap (newState DEFAULT) or RC lost (FALLBACK): the element's default rate with 287 = 2 (158 stays 1;
-	/// re-sent when the implement reports a new default, on_rx_value); without a default rate handed back (158 = 0),
-	/// without 158 either 0. Returns what was done, for the log. Caller must hold clientsMutex.
+	/// re-sent when the implement reports a new default, on_rx_value); without a default rate handed back (158 = 0, or
+	/// BLOCKED while another member holds the 158), without 158 either 0. Returns what was done, for the log. Caller must hold clientsMutex.
 	std::string rate_element_to_default(std::shared_ptr<isobus::ControlFunction> client, RateElement &element, RxState newState);
-	/// @brief Sends element.rxWanted (with 287 and the setpoint for ON; DEFAULT: 287 = 2 and the default rate) and starts the confirm timer
-	void send_rx_command(std::shared_ptr<isobus::ControlFunction> client, RateElement &element, const RateChannel *rate);
-	/// @brief Confirms 158 after a command: request after RX_CONFIRM_MS, resend after another, "no reply" after RX_TRIES
-	void update_rx_confirm(std::shared_ptr<isobus::ControlFunction> client, RateElement &element, std::uint32_t now);
+	/// @brief Sends the element's own rate value: the channel's setpoint (STARTING / ACTIVE) or its default rate (DEFAULT,
+	/// FALLBACK, BLOCKED / NOT_RELEASED with a default); nothing else
+	void send_element_rate(std::shared_ptr<isobus::ControlFunction> client, const RateElement &element);
+	/// @brief The 158 group of an element's 158: 158 = 1 while any member wants RC's rate (not REFUSED), 0 once none does,
+	/// sent only on a change (or freshRequest) and then confirmed. Members that want the implement's own rate while it stays
+	/// 1 are BLOCKED (their default rate, else the last rate); when it goes 0 they are OFF. Caller must hold clientsMutex.
+	void update_rx_group(std::shared_ptr<isobus::ControlFunction> client, ClientState &state, std::uint16_t groupElement, bool freshRequest = false);
+	/// @brief The 287 group of an element's 287: 1 while any member under RC's control is on RC's rate (STARTING / ACTIVE),
+	/// 2 while all of them are on their default rate; sent only on a change, or always with force (a resend)
+	void update_source_group(std::shared_ptr<isobus::ControlFunction> client, ClientState &state, std::uint16_t groupElement, bool force = false);
+	/// @brief Confirms a 158 group's command: request after RX_CONFIRM_MS, resend after another, "no reply" after RX_TRIES
+	void update_rx_confirm(std::shared_ptr<isobus::ControlFunction> client, ClientState &state, std::uint16_t groupElement, std::uint32_t now);
+	/// @brief The 158 group's answer or unsolicited change, judged once for all its members
+	void on_rx_group_value(std::shared_ptr<isobus::ControlFunction> client, ClientState &state, std::uint16_t groupElement, std::int32_t value);
 	/// @brief The implement reported 158 or 288 for an element: state changes, logs and alarms; a REFUSED element whose
 	/// implement turns 158 back on goes ACTIVE and gets the channel's setpoint. Caller must hold clientsMutex.
 	void on_rx_value(std::shared_ptr<isobus::ControlFunction> client, ClientState &state, std::uint16_t ddi, std::uint16_t elementNumber, std::int32_t value);

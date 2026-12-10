@@ -411,6 +411,18 @@ bool ClientState::try_get_element_work_state(std::uint16_t elementNumber, bool &
 void ClientState::clear_rate_elements()
 {
 	rateElements.clear();
+	rxGroups.clear();
+	sourceGroups.clear();
+}
+
+std::map<std::uint16_t, RxGroup> &ClientState::get_rx_groups()
+{
+	return rxGroups;
+}
+
+std::map<std::uint16_t, SourceGroup> &ClientState::get_source_groups()
+{
+	return sourceGroups;
 }
 
 void ClientState::add_rate_element(const RateElement &element)
@@ -1386,7 +1398,6 @@ std::string MyTCServer::rate_element_text(const RateElement &element)
 
 std::string MyTCServer::rate_element_to_default(std::shared_ptr<isobus::ControlFunction> client, RateElement &element, RxState newState)
 {
-	constexpr std::uint16_t DDI_RX_SOURCE = 287;
 	std::string how;
 	// ISO (Rx_HandBack_vs_OffMap_Design.md § 6): 158 stays 1, 287 = 2 labels the setpoint, the implement applies it.
 	// Shares (later): the default x the module's share, so a 0% module gets 287 = 2 and 0.
@@ -1394,147 +1405,486 @@ std::string MyTCServer::rate_element_to_default(std::shared_ptr<isobus::ControlF
 	{
 		how = "default rate " + std::to_string(element.defaultRate);
 		element.rxState = newState;
-		element.noReply = false;
-		element.rxTries = 0;
 		element.rxWanted = 1;
-		if (newState == RxState::Default)
+		element.heldRate = false;
+		ClientState &state = clients[client];
+		if (element.has287)
 		{
-			send_rx_command(client, element, nullptr); // 287, 158 = 1 (on again after VR off), the rate; confirmed
+			update_source_group(client, state, element.sourceElement); // 2 once no member of the 287 is on RC's rate
 		}
-		else
+		if (element.has158 && newState == RxState::Default)
 		{
-			// RC lost (D1): no 158 command, as before
-			element.rxConfirming = false;
-			if (element.has287)
-			{
-				send_set_value(client, DDI_RX_SOURCE, element.sourceElement, 2); // 2 = Prescription Default
-			}
-			send_set_value(client, element.ddi, element.elementNumber, element.defaultRate);
+			update_rx_group(client, state, element.rxElement); // 158 = 1 again after VR off; nothing when it already is
 		}
+		// RC lost (D1): no 158 command, as before
+		send_element_rate(client, element);
 	}
 	else if (element.has158)
 	{
 		hand_back_rate_element(client, element, (newState == RxState::Default) ? RxState::Off : newState);
-		how = "handed back (158 = 0)";
+		how = (element.rxState == RxState::Blocked) ? "blocked (158 shared with an element on RC's rate), holds the last rate" : "handed back (158 = 0)";
 	}
 	else
 	{
 		element.rxState = newState;
-		element.rxConfirming = false;
 		send_set_value(client, element.ddi, element.elementNumber, 0);
 		how = "stopped (0)";
 	}
 	return how;
 }
 
-void MyTCServer::send_rx_command(std::shared_ptr<isobus::ControlFunction> client, RateElement &element, const RateChannel *rate)
+void MyTCServer::send_element_rate(std::shared_ptr<isobus::ControlFunction> client, const RateElement &element)
 {
-	constexpr std::uint16_t DDI_RX_STATE = 158; // Prescription Control State
-	constexpr std::uint16_t DDI_RX_SOURCE = 287; // Setpoint Prescription Mode
-	if (element.rxWanted == 1)
+	switch (element.rxState)
 	{
-		// ON in this order (step 3 § 5): 287 = 1 (TC rate), 158 = 1, then the setpoint straight after, without waiting.
-		// DEFAULT (RC's OffMap): 287 = 2 (Prescription Default) and the default rate instead.
-		const bool onDefault = element.rxState == RxState::Default;
-		if (element.has287)
-		{
-			send_set_value(client, DDI_RX_SOURCE, element.sourceElement, onDefault ? 2 : 1);
-		}
-		if (element.has158)
-		{
-			send_set_value(client, DDI_RX_STATE, element.rxElement, 1);
-		}
-		if (onDefault)
-		{
-			send_set_value(client, element.ddi, element.elementNumber, element.defaultRate);
-		}
-		else if (rate && rate->ddi == element.ddi && rate->lastReceivedMs != 0)
-		{
-			send_set_value(client, element.ddi, element.elementNumber, rate->value);
-		}
-	}
-	else if (element.has158)
-	{
-		send_set_value(client, DDI_RX_STATE, element.rxElement, 0);
-	}
+		case RxState::Starting:
+		case RxState::Active:
+			if (element.channel != 0)
+			{
+				const RateChannel &rate = rateChannels[element.channel - 1];
+				if (rate.ddi == element.ddi && rate.lastReceivedMs != 0)
+				{
+					send_set_value(client, element.ddi, element.elementNumber, rate.value);
+				}
+			}
+			break;
 
-	element.rxTries++;
-	element.rxConfirming = element.has158;
-	element.rxCommandMs = std::max<std::uint32_t>(isobus::SystemTiming::get_timestamp_ms(), 1);
-	element.rxAsked = false;
+		case RxState::Default:
+		case RxState::Fallback:
+		case RxState::Blocked:
+		case RxState::NotReleased:
+			if (element.hasDefault)
+			{
+				send_set_value(client, element.ddi, element.elementNumber, element.defaultRate);
+			}
+			break;
+
+		default:
+			break;
+	}
 }
 
-void MyTCServer::start_rate_element(std::shared_ptr<isobus::ControlFunction> client, RateElement &element, const RateChannel &rate)
+void MyTCServer::update_source_group(std::shared_ptr<isobus::ControlFunction> client, ClientState &state, std::uint16_t groupElement, bool force)
 {
-	element.noReply = false;
-	element.rxTries = 0;
-	element.rxWanted = 1;
-	if (element.has158) // a 158 = 3 (not installed) reply is a refusal, like 0 or 2
+	constexpr std::uint16_t DDI_RX_SOURCE = 287; // Setpoint Prescription Mode
+	bool onRate = false;
+	bool onDefault = false;
+	for (const auto &member : state.get_rate_elements())
 	{
-		element.rxState = RxState::Starting;
-		log("Rate") << rate_element_text(element) << ": asking for prescription control (287 = 1, 158 = 1)" << std::endl;
+		if (!member.has287 || member.sourceElement != groupElement)
+		{
+			continue;
+		}
+		switch (member.rxState)
+		{
+			case RxState::Starting:
+			case RxState::Active:
+				onRate = true;
+				break;
+
+			case RxState::Default:
+			case RxState::Fallback:
+			case RxState::Blocked:
+			case RxState::NotReleased:
+				onDefault = onDefault || member.hasDefault;
+				break;
+
+			default:
+				break;
+		}
+	}
+
+	SourceGroup &group = state.get_source_groups()[groupElement];
+	// one 287 for several elements: 1 while any of them is on RC's rate; an element on its default meanwhile gets the
+	// default as its setpoint under 287 = 1 (the numbers are right, only its label isn't)
+	const std::int8_t wanted = onRate ? 1 : (onDefault ? 2 : -1);
+	if (wanted == -1)
+	{
+		group.sent = -1; // nothing under RC's control: leave it, and send it again when something is
+		return;
+	}
+	if (wanted != group.sent || force)
+	{
+		send_set_value(client, DDI_RX_SOURCE, groupElement, wanted);
+		group.sent = wanted;
+	}
+}
+
+void MyTCServer::update_rx_group(std::shared_ptr<isobus::ControlFunction> client, ClientState &state, std::uint16_t groupElement, bool freshRequest)
+{
+	constexpr std::uint16_t DDI_RX_STATE = 158; // Prescription Control State
+	RxGroup &group = state.get_rx_groups()[groupElement];
+
+	bool anyWants = false;
+	for (const auto &member : state.get_rate_elements())
+	{
+		if (member.has158 && member.rxElement == groupElement && member.rxWanted == 1 && member.rxState != RxState::Refused)
+		{
+			anyWants = true;
+		}
+	}
+
+	// one command for the whole group: 1 while any member wants RC's rate, 0 only when none does
+	const std::int8_t desired = anyWants ? 1 : 0;
+	const bool alreadyOn = (group.reported == 1) && !group.confirming;
+	if (desired != group.commanded || (freshRequest && desired == 1 && !alreadyOn))
+	{
+		send_set_value(client, DDI_RX_STATE, groupElement, desired);
+		group.commanded = desired;
+		group.confirming = true;
+		group.commandMs = std::max<std::uint32_t>(isobus::SystemTiming::get_timestamp_ms(), 1);
+		group.asked = false;
+		group.tries = 1;
+		group.noReply = false;
+		log("Rate") << "158 on element " << groupElement << ": " << int(desired) << " sent" << std::endl;
+	}
+
+	// members that want the implement's own rate: blocked while the 158 stays 1, off with it
+	for (auto &member : state.get_rate_elements_mutable())
+	{
+		if (!member.has158 || member.rxElement != groupElement || member.rxWanted != 0 || member.rxState == RxState::Refused)
+		{
+			continue;
+		}
+		if (desired == 1 && member.rxState != RxState::Blocked)
+		{
+			member.rxState = RxState::Blocked;
+			member.heldRate = !member.hasDefault;
+			log("Rate") << rate_element_text(member) << ": blocked, 158 on element " << groupElement << " stays on for another element, "
+			            << (member.hasDefault ? "its default rate " + std::to_string(member.defaultRate) : std::string("holds the last rate")) << std::endl;
+			if (member.has287)
+			{
+				update_source_group(client, state, member.sourceElement);
+			}
+			send_element_rate(client, member);
+		}
+		else if (desired == 0 && member.rxState == RxState::Blocked)
+		{
+			member.rxState = RxState::Off;
+			member.heldRate = false;
+			log("Rate") << rate_element_text(member) << ": off with 158 on element " << groupElement << std::endl;
+		}
+	}
+}
+
+void MyTCServer::start_rate_element(std::shared_ptr<isobus::ControlFunction> client, RateElement &element, const RateChannel &rate, bool freshRequest)
+{
+	(void)rate; // the setpoint is the channel's (send_element_rate)
+	element.rxWanted = 1;
+	element.heldRate = false;
+	ClientState &state = clients[client];
+	if (!element.has158)
+	{
+		element.rxState = RxState::Active;
+		if (element.has287)
+		{
+			update_source_group(client, state, element.sourceElement);
+		}
+		send_element_rate(client, element);
+		return;
+	}
+
+	// ON in this order (step 3 § 5): 287 = 1 (TC rate), 158 = 1, then the setpoint straight after, without waiting
+	element.rxState = RxState::Starting;
+	if (element.has287)
+	{
+		update_source_group(client, state, element.sourceElement);
+	}
+	update_rx_group(client, state, element.rxElement, freshRequest);
+	const RxGroup &group = state.get_rx_groups()[element.rxElement];
+	if (group.commanded == 1 && !group.confirming && group.reported == 1)
+	{
+		element.rxState = RxState::Active; // its 158 is shared and already on
+		log("Rate") << rate_element_text(element) << ": on RC's rate (158 on element " << element.rxElement << " already on)" << std::endl;
 	}
 	else
 	{
-		element.rxState = RxState::Active;
+		log("Rate") << rate_element_text(element) << ": asking for prescription control (287 = 1, 158 = 1)" << std::endl;
 	}
-	send_rx_command(client, element, &rate);
+	send_element_rate(client, element);
 }
 
 void MyTCServer::hand_back_rate_element(std::shared_ptr<isobus::ControlFunction> client, RateElement &element, RxState newState)
 {
 	element.rxState = newState;
-	element.noReply = false;
-	element.rxTries = 0;
 	element.rxWanted = 0;
+	element.heldRate = false;
 	if (element.has158)
 	{
-		send_rx_command(client, element, nullptr); // no 0 setpoint: in manual the implement uses its own rate
+		ClientState &state = clients[client];
+		if (element.has287)
+		{
+			update_source_group(client, state, element.sourceElement);
+		}
+		update_rx_group(client, state, element.rxElement); // no 0 setpoint: in manual the implement uses its own rate
 	}
 	else
 	{
-		element.rxConfirming = false;
 		send_set_value(client, element.ddi, element.elementNumber, 0); // no 158 to hand back with: stop it
 	}
 }
 
-void MyTCServer::update_rx_confirm(std::shared_ptr<isobus::ControlFunction> client, RateElement &element, std::uint32_t now)
+void MyTCServer::update_rx_confirm(std::shared_ptr<isobus::ControlFunction> client, ClientState &state, std::uint16_t groupElement, std::uint32_t now)
 {
 	constexpr std::uint16_t DDI_RX_STATE = 158;
-	if (!element.rxConfirming)
+	RxGroup &group = state.get_rx_groups()[groupElement];
+	if (!group.confirming)
 	{
 		return;
 	}
 
-	if (!element.rxAsked)
+	if (!group.asked)
 	{
-		if (isobus::SystemTiming::time_expired_ms(element.rxCommandMs, RX_CONFIRM_MS))
+		if (isobus::SystemTiming::time_expired_ms(group.commandMs, RX_CONFIRM_MS))
 		{
 			// a lost command causes no change, so the implement wouldn't report anything: ask for it
-			send_request_value(client, DDI_RX_STATE, element.rxElement);
-			element.rxAsked = true;
-			element.rxAskedMs = std::max<std::uint32_t>(now, 1);
+			send_request_value(client, DDI_RX_STATE, groupElement);
+			group.asked = true;
+			group.askedMs = std::max<std::uint32_t>(now, 1);
 		}
 	}
-	else if (isobus::SystemTiming::time_expired_ms(element.rxAskedMs, RX_CONFIRM_MS))
+	else if (isobus::SystemTiming::time_expired_ms(group.askedMs, RX_CONFIRM_MS))
 	{
-		if (element.rxTries < RX_TRIES)
+		if (group.tries < RX_TRIES)
 		{
-			const auto &rate = rateChannels[element.channel == 0 ? 0 : element.channel - 1];
-			send_rx_command(client, element, element.channel == 0 ? nullptr : &rate); // not answered: resend
+			// not answered: resend; for ON also each member's 287 and rate (as the first command)
+			send_set_value(client, DDI_RX_STATE, groupElement, group.commanded);
+			group.tries++;
+			group.commandMs = std::max<std::uint32_t>(now, 1);
+			group.asked = false;
+			if (group.commanded == 1)
+			{
+				for (auto &member : state.get_rate_elements_mutable())
+				{
+					if (member.has158 && member.rxElement == groupElement && member.rxWanted == 1 && member.rxState != RxState::Refused)
+					{
+						if (member.has287)
+						{
+							update_source_group(client, state, member.sourceElement, true);
+						}
+						send_element_rate(client, member);
+					}
+				}
+			}
 		}
 		else
 		{
-			element.rxConfirming = false;
-			element.noReply = true;
-			log("Rate") << rate_element_text(element) << ": no reply to prescription control state" << std::endl;
-			if (element.rxWanted == 1)
+			group.confirming = false;
+			group.noReply = true;
+			log("Rate") << "158 on element " << groupElement << ": no reply to prescription control state" << std::endl;
+			if (group.commanded == 1)
 			{
-				element.rxState = RxState::Refused;
-				pendingRateAlerts.push_back(element.designator + ": no reply to prescription control");
+				std::string names;
+				for (auto &member : state.get_rate_elements_mutable())
+				{
+					if (member.has158 && member.rxElement == groupElement && member.rxWanted == 1 && member.rxState != RxState::Refused)
+					{
+						member.rxState = RxState::Refused;
+						names += (names.empty() ? "" : ", ") + member.designator;
+					}
+				}
+				group.commanded = -1; // unknown: the next request sends 158 = 1 again
+				if (!names.empty())
+				{
+					pendingRateAlerts.push_back(names + ": no reply to prescription control");
+				}
 			}
-			// for OFF: stays OFF, setpoints stop anyway
+			// for OFF: the members stay OFF, setpoints stop anyway
 		}
+	}
+}
+
+void MyTCServer::on_rx_group_value(std::shared_ptr<isobus::ControlFunction> client, ClientState &state, std::uint16_t groupElement, std::int32_t value)
+{
+	RxGroup &group = state.get_rx_groups()[groupElement];
+	const std::int32_t before = group.reported;
+	group.reported = value;
+	group.reportedMs = std::max<std::uint32_t>(isobus::SystemTiming::get_timestamp_ms(), 1);
+	group.noReply = false;
+
+	auto isMember = [groupElement](const RateElement &element) {
+		return element.has158 && element.rxElement == groupElement;
+	};
+	auto underRc = [](const RateElement &element) {
+		return element.rxWanted == 1 && element.rxState != RxState::Refused;
+	};
+	auto valueText = [value](bool wasOn) {
+		if (value == 2)
+		{
+			return std::string("reports a prescription control error");
+		}
+		if (value == 3)
+		{
+			return std::string("reports prescription control not installed");
+		}
+		return std::string(wasOn ? "turned prescription control off" : "refused prescription control");
+	};
+
+	if (group.confirming)
+	{
+		const bool matches = (value == group.commanded) || (group.commanded == 0 && value == 3); // 3 = not installed answers OFF too
+		if (!matches && !group.asked)
+		{
+			// no sequence number on the bus: before our request this report may predate the command, so it is only stored
+			if (before != value)
+			{
+				log("Rate") << "158 on element " << groupElement << ": " << value << " reported before the answer to " << int(group.commanded) << ", waiting" << std::endl;
+			}
+			return;
+		}
+		group.confirming = false;
+
+		if (group.commanded == 1)
+		{
+			if (value == 1)
+			{
+				for (auto &member : state.get_rate_elements_mutable())
+				{
+					if (isMember(member) && member.rxState == RxState::Starting)
+					{
+						member.rxState = RxState::Active;
+						log("Rate") << rate_element_text(member) << ": prescription control on" << std::endl;
+					}
+				}
+			}
+			else
+			{
+				// refused (a refusal is an answer): every member that wanted RC's rate, one alert. Never asked again by itself.
+				std::string names;
+				bool wasOn = false;
+				for (auto &member : state.get_rate_elements_mutable())
+				{
+					if (isMember(member) && underRc(member))
+					{
+						wasOn = wasOn || member.rxState != RxState::Starting;
+						member.rxState = RxState::Refused;
+						names += (names.empty() ? "" : ", ") + member.designator;
+					}
+				}
+				group.commanded = 0; // the implement's choice; "Ask again" sends 1 again
+				log("Rate") << "158 on element " << groupElement << ": implement " << valueText(wasOn) << " (" << names << ")" << std::endl;
+				if (!names.empty())
+				{
+					pendingRateAlerts.push_back(names + ": " + valueText(wasOn));
+				}
+			}
+		}
+		else if (value == 0 || value == 3)
+		{
+			log("Rate") << "158 on element " << groupElement << ": prescription control off" << std::endl;
+		}
+		else
+		{
+			// the implement keeps prescription control (gunicsba point 2): not "no reply"; the OFF isn't resent by itself
+			std::string names;
+			for (auto &member : state.get_rate_elements_mutable())
+			{
+				if (isMember(member) && member.rxWanted == 0 && member.rxState != RxState::Refused)
+				{
+					member.rxState = RxState::NotReleased;
+					member.heldRate = !member.hasDefault;
+					names += (names.empty() ? "" : ", ") + member.designator;
+					if (member.has287)
+					{
+						update_source_group(client, state, member.sourceElement);
+					}
+					send_element_rate(client, member);
+				}
+			}
+			log("Rate") << "158 on element " << groupElement << ": implement answered " << value << " to 158 = 0, keeps prescription control (" << names << ")" << std::endl;
+			if (!names.empty())
+			{
+				pendingRateAlerts.push_back(names + ": implement keeps prescription control");
+			}
+		}
+		return;
+	}
+
+	if (before == value)
+	{
+		return;
+	}
+
+	if (value == 1)
+	{
+		// the implement or its operator turned prescription control on. A REFUSED member follows RC's setpoints again while
+		// RC's VR is on (setpoints only go to STARTING / ACTIVE elements), starting with the current one.
+		bool reactivated = false;
+		for (auto &member : state.get_rate_elements_mutable())
+		{
+			if (!isMember(member) || member.rxState != RxState::Refused || member.channel == 0)
+			{
+				continue;
+			}
+			const RateChannel &rate = rateChannels[member.channel - 1];
+			if (!rate.vrOn || rate.lost)
+			{
+				continue;
+			}
+			if (!reactivated)
+			{
+				group.commanded = 1; // already on: no 158 command for it
+				reactivated = true;
+			}
+			if (rate.offMap)
+			{
+				log("Rate") << rate_element_text(member) << ": implement turned prescription control on, off the map" << std::endl;
+				rate_element_to_default(client, member, RxState::Default);
+			}
+			else
+			{
+				member.rxState = RxState::Active;
+				member.rxWanted = 1;
+				log("Rate") << rate_element_text(member) << ": implement turned prescription control on" << std::endl;
+				if (member.has287)
+				{
+					update_source_group(client, state, member.sourceElement);
+				}
+				send_element_rate(client, member);
+			}
+		}
+		if (reactivated)
+		{
+			update_rx_group(client, state, groupElement); // members that want their own rate are blocked now
+		}
+		else
+		{
+			log("Rate") << "158 on element " << groupElement << ": prescription control state 1" << std::endl;
+		}
+		return;
+	}
+
+	// 0, 2 or 3 with nothing pending: the implement or its operator chose this, for the whole group
+	std::string names;
+	bool wasOn = false;
+	for (auto &member : state.get_rate_elements_mutable())
+	{
+		if (!isMember(member))
+		{
+			continue;
+		}
+		if (underRc(member) && member.rxState != RxState::Off)
+		{
+			wasOn = wasOn || member.rxState != RxState::Starting;
+			member.rxState = RxState::Refused;
+			names += (names.empty() ? "" : ", ") + member.designator;
+		}
+		else if (member.rxState == RxState::Blocked || (member.rxState == RxState::NotReleased && value != 2))
+		{
+			member.rxState = RxState::Off; // wanted its own rate: has it now
+			member.heldRate = false;
+			log("Rate") << rate_element_text(member) << ": off, the implement turned 158 on element " << groupElement << " to " << value << std::endl;
+		}
+	}
+	group.commanded = 0;
+	if (!names.empty())
+	{
+		log("Rate") << "158 on element " << groupElement << ": implement " << valueText(wasOn) << " (" << names << ")" << std::endl;
+		pendingRateAlerts.push_back(names + ": " + valueText(wasOn));
+	}
+	else
+	{
+		log("Rate") << "158 on element " << groupElement << ": prescription control state " << value << std::endl;
 	}
 }
 
@@ -1542,7 +1892,15 @@ void MyTCServer::on_rx_value(std::shared_ptr<isobus::ControlFunction> client, Cl
 {
 	constexpr std::uint16_t DDI_RX_STATE = 158;
 	constexpr std::uint16_t DDI_RX_MODE = 288; // Actual Prescription Mode
-	const std::uint32_t now = std::max<std::uint32_t>(isobus::SystemTiming::get_timestamp_ms(), 1);
+
+	if (ddi == DDI_RX_STATE)
+	{
+		if (state.get_rx_groups().count(elementNumber) != 0)
+		{
+			on_rx_group_value(client, state, elementNumber, value); // once for the 158, not per element under it
+		}
+		return;
+	}
 
 	for (auto &element : state.get_rate_elements_mutable())
 	{
@@ -1553,82 +1911,20 @@ void MyTCServer::on_rx_value(std::shared_ptr<isobus::ControlFunction> client, Cl
 
 		if (element.defaultElement != 0 && element.defaultElement == elementNumber && ddi == element.ddi + 2) // 1 -> 3, 6 -> 8, 11 -> 13
 		{
-			// live default (Rx_HandBack_vs_OffMap_Design.md § 7.2): an element on its default rate (DEFAULT, FALLBACK) gets the
-			// new one at once; only this element, so another product's setpoint never moves
+			// live default (Rx_HandBack_vs_OffMap_Design.md § 7.2): an element on its default rate (DEFAULT, FALLBACK, BLOCKED,
+			// NOT_RELEASED) gets the new one at once; only this element, so another product's setpoint never moves
 			const bool changed = !element.hasDefault || element.defaultRate != value;
 			element.hasDefault = true;
 			element.defaultRate = value;
-			if (changed && (element.rxState == RxState::Default || element.rxState == RxState::Fallback))
+			if (element.rxState == RxState::Blocked || element.rxState == RxState::NotReleased)
+			{
+				element.heldRate = false;
+			}
+			if (changed && (element.rxState == RxState::Default || element.rxState == RxState::Fallback || element.rxState == RxState::Blocked || element.rxState == RxState::NotReleased))
 			{
 				log("Rate") << rate_element_text(element) << ": default rate now " << value << ", sent" << std::endl;
-				send_set_value(client, element.ddi, element.elementNumber, value);
+				send_element_rate(client, element);
 			}
-		}
-
-		if (ddi != DDI_RX_STATE || !element.has158 || element.rxElement != elementNumber)
-		{
-			continue;
-		}
-
-		const std::int32_t before = element.rxReported;
-		element.rxReported = value;
-		element.rxReportedMs = now;
-		element.noReply = false;
-		if (element.rxConfirming && (value == element.rxWanted || element.rxWanted == 1 || value == 3))
-		{
-			element.rxConfirming = false; // answered (a refusal is an answer too; 3 = not installed answers OFF too)
-		}
-
-		if (value == 1)
-		{
-			if (element.rxState == RxState::Starting)
-			{
-				element.rxState = RxState::Active;
-				log("Rate") << rate_element_text(element) << ": prescription control on" << std::endl;
-			}
-			else if (before != 1 && element.rxState == RxState::Refused && element.channel != 0)
-			{
-				// the implement or its operator turned prescription control back on: while RC's VR is on, follow RC's
-				// setpoints again, starting with the current one (setpoints only go to STARTING / ACTIVE elements)
-				const RateChannel &rate = rateChannels[element.channel - 1];
-				if (rate.vrOn && !rate.lost && rate.offMap)
-				{
-					log("Rate") << rate_element_text(element) << ": implement turned prescription control on, off the map" << std::endl;
-					rate_element_to_default(client, element, RxState::Default);
-				}
-				else if (rate.vrOn && !rate.lost)
-				{
-					element.rxState = RxState::Active;
-					element.rxWanted = 1;
-					element.noReply = false;
-					log("Rate") << rate_element_text(element) << ": implement turned prescription control on" << std::endl;
-					if (rate.ddi == element.ddi && rate.lastReceivedMs != 0)
-					{
-						send_set_value(client, element.ddi, element.elementNumber, rate.value);
-					}
-				}
-			}
-		}
-		else if (element.rxState == RxState::Starting || element.rxState == RxState::Active || element.rxState == RxState::Default)
-		{
-			// 0, 2 or 3 (not installed): the implement or its operator chose this. Never asked again by itself.
-			const bool wasActive = element.rxState != RxState::Starting;
-			element.rxState = RxState::Refused;
-			std::string what = wasActive ? "turned prescription control off" : "refused prescription control";
-			if (value == 2)
-			{
-				what = "reports a prescription control error";
-			}
-			else if (value == 3)
-			{
-				what = "reports prescription control not installed";
-			}
-			log("Rate") << rate_element_text(element) << ": implement " << what << std::endl;
-			pendingRateAlerts.push_back(element.designator + ": " + what);
-		}
-		else if (before != value)
-		{
-			log("Rate") << rate_element_text(element) << ": prescription control state " << value << std::endl;
 		}
 	}
 }
@@ -1665,7 +1961,16 @@ void MyTCServer::find_rx_ddis(std::shared_ptr<isobus::ControlFunction> client, C
 			{
 				element.has158 = true;
 				element.rxElement = number;
-				onChange(*processData, number);
+				// one group per 158: an element under a 158 another rate element already has joins its group
+				if (state.get_rx_groups().count(number) == 0)
+				{
+					state.get_rx_groups()[number] = RxGroup{};
+					onChange(*processData, number);
+				}
+				else
+				{
+					log("Rate") << rate_element_text(element) << ": shares 158 on element " << number << " with another rate element" << std::endl;
+				}
 			}
 		}
 		if (!element.has287)
@@ -1675,6 +1980,7 @@ void MyTCServer::find_rx_ddis(std::shared_ptr<isobus::ControlFunction> client, C
 			{
 				element.has287 = true;
 				element.sourceElement = number;
+				state.get_source_groups()[number]; // its 287 group (shared when another rate element is under the same 287)
 			}
 		}
 		if (!element.has288)
@@ -1761,9 +2067,15 @@ void MyTCServer::update_rate_rx_request(std::uint8_t channel, std::int32_t value
 		{
 			for (auto &element : client.second.get_rate_elements_mutable())
 			{
-				// also an element that is OFF but never commanded (just connected) and not known to be off
-				const bool neverCommanded = element.rxState == RxState::Off && element.rxTries == 0 && element.has158 && element.rxReported != 0;
-				if (element.channel == channel && (element.rxState != RxState::Off || neverCommanded))
+				// also an element that is OFF but never commanded (just connected) and not known to be off; one that already
+				// wants its own rate (OFF, BLOCKED, NOT_RELEASED) stays as it is
+				bool neverCommanded = false;
+				if (element.has158 && element.rxState == RxState::Off)
+				{
+					const RxGroup &group = client.second.get_rx_groups()[element.rxElement];
+					neverCommanded = (group.commanded == -1) && (group.reported != 0);
+				}
+				if (element.channel == channel && (element.rxWanted == 1 || neverCommanded))
 				{
 					hand_back_rate_element(client.first, element, RxState::Off);
 				}
@@ -1772,13 +2084,15 @@ void MyTCServer::update_rate_rx_request(std::uint8_t channel, std::int32_t value
 	}
 	else if (value == 1)
 	{
-		// "Ask again": a fresh request for elements that refused or didn't reply
+		// "Ask again": a fresh request for elements that refused, didn't reply, or are blocked / not released
 		log("Rate") << "Channel " << int(channel) << ": RateController asks again for prescription control" << std::endl;
 		for (auto &client : clients)
 		{
 			for (auto &element : client.second.get_rate_elements_mutable())
 			{
-				if (element.channel == channel && (element.rxState == RxState::Refused || element.noReply))
+				const bool noReply = element.has158 && client.second.get_rx_groups()[element.rxElement].noReply;
+				const bool waiting = element.rxState == RxState::Refused || element.rxState == RxState::Blocked || element.rxState == RxState::NotReleased;
+				if (element.channel == channel && (waiting || noReply))
 				{
 					if (rate.offMap)
 					{
@@ -1845,7 +2159,17 @@ void MyTCServer::update_rate_setpoint(std::uint8_t channel, std::uint16_t ddi, s
 
 	if (rate.ddi != 0 && rate.ddi != ddi && !rate.lost)
 	{
-		send_rate_to_elements(channel, rate.ddi, 0); // the channel changed DDI: stop the elements on the old one
+		// the channel changed DDI: the elements on the old one go back to their own rate, as when they leave a channel
+		for (auto &client : clients)
+		{
+			for (auto &element : client.second.get_rate_elements_mutable())
+			{
+				if (element.channel == channel && element.ddi == rate.ddi && element.rxWanted == 1)
+				{
+					hand_back_rate_element(client.first, element, RxState::Off);
+				}
+			}
+		}
 	}
 
 	const bool changed = (rate.lastReceivedMs == 0) || rate.lost || (rate.ddi != ddi) || (rate.value != value);
@@ -1882,16 +2206,17 @@ void MyTCServer::update_rate_setpoint(std::uint8_t channel, std::uint16_t ddi, s
 		rate.lastSentMs = now;
 	}
 
-	// OFF (VR was off, or a new implement / DDOP), FALLBACK and DEFAULT (back on the map: 287 = 1 again) start a fresh
-	// request; REFUSED waits for "Ask again"
+	// OFF (VR was off, or a new implement / DDOP), FALLBACK, DEFAULT (back on the map: 287 = 1 again), BLOCKED and
+	// NOT_RELEASED want RC's rate again; REFUSED waits for "Ask again"
 	for (auto &client : clients)
 	{
 		for (auto &element : client.second.get_rate_elements_mutable())
 		{
 			if (element.channel == channel && element.ddi == ddi &&
-			    (element.rxState == RxState::Off || element.rxState == RxState::Fallback || element.rxState == RxState::Default))
+			    (element.rxState == RxState::Off || element.rxState == RxState::Fallback || element.rxState == RxState::Default ||
+			     element.rxState == RxState::Blocked || element.rxState == RxState::NotReleased))
 			{
-				start_rate_element(client.first, element, rate);
+				start_rate_element(client.first, element, rate, false);
 			}
 		}
 	}
@@ -1901,22 +2226,20 @@ void MyTCServer::update_rate_setpoints()
 {
 	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
 	const std::uint32_t now = isobus::SystemTiming::get_timestamp_ms();
+	// confirm 158 after each command, whatever RC is doing: per 158 group, also for members off any channel (an element
+	// that left its channel keeps its group, so its hand-back is confirmed too)
+	for (auto &client : clients)
+	{
+		for (auto &group : client.second.get_rx_groups())
+		{
+			update_rx_confirm(client.first, client.second, group.first, now);
+		}
+	}
+
 	for (std::uint8_t i = 0; i < MAX_RATE_CHANNELS; i++)
 	{
 		RateChannel &rate = rateChannels[i];
 		const std::uint8_t channel = i + 1;
-
-		// confirm 158 after each command, whatever RC is doing
-		for (auto &client : clients)
-		{
-			for (auto &element : client.second.get_rate_elements_mutable())
-			{
-				if (element.channel == channel)
-				{
-					update_rx_confirm(client.first, element, now);
-				}
-			}
-		}
 
 		if (rate.lastRcMs == 0 || rate.lost)
 		{
@@ -2206,17 +2529,30 @@ std::vector<RateChannelActuals> MyTCServer::get_rate_channel_actuals()
 				if (element.has158)
 				{
 					any158 = true;
-					const std::int32_t reported = (element.rxReported < 0) ? 0 : element.rxReported;
+					const RxGroup &group = client.second.get_rx_groups()[element.rxElement]; // the 158 the element is under
+					const std::int32_t reported = (group.reported < 0) ? 0 : group.reported;
 					if (reported != 1)
 					{
 						all158On = false;
 						lowestOther = std::min(lowestOther, reported);
 					}
+					noReply = noReply || group.noReply;
+					if (group.confirming)
+					{
+						actuals.states |= RateChannelState::Confirming; // ON or OFF, until answered or "no reply"
+					}
 				}
-				noReply = noReply || element.noReply;
-				if (element.rxConfirming)
+				if (element.rxState == RxState::Blocked)
 				{
-					actuals.states |= RateChannelState::Confirming; // ON or OFF, until answered or "no reply"
+					actuals.states |= RateChannelState::Blocked;
+				}
+				if (element.rxState == RxState::NotReleased)
+				{
+					actuals.states |= RateChannelState::NotReleased;
+				}
+				if (element.heldRate)
+				{
+					actuals.states |= RateChannelState::HeldRate;
 				}
 				if (element.has288 && !modeSeen)
 				{
@@ -2423,9 +2759,11 @@ void MyTCServer::match_rate_elements(std::shared_ptr<isobus::ControlFunction> cl
 		if (changed)
 		{
 			RateElement &live = state.get_rate_elements_mutable()[i];
-			if (element.channel != 0 && live.rxState != RxState::Off)
+			if (element.channel != 0 && live.rxWanted == 1)
 			{
-				hand_back_rate_element(client, live, RxState::Off); // leaves its channel: back to its own rate (no 158: 0)
+				// leaves its channel: back to its own rate (no 158: 0); it stays in its 158 group, so the hand-back is
+				// confirmed, and it is BLOCKED while another element holds the shared 158 on
+				hand_back_rate_element(client, live, RxState::Off);
 			}
 			state.set_rate_element_channel(i, channel);
 
