@@ -533,7 +533,7 @@ UiInputs Application::gather_ui_inputs(ClientState *implement, std::uint64_t imp
 	}
 	inputs.aogSendsFieldName = aogSendsFieldName;
 	inputs.fieldName = openFieldName;
-	inputs.sectionDemandArriving = sectionDemandArriving;
+	inputs.sectionDemandArriving = sectionDemand.is_arriving();
 	inputs.xteRaw = lastXteValue;
 	inputs.tcAddressOk = tcCF && tcCF->get_address_valid() && (tcCF->get_address() == PREFERRED_TC_ADDRESS);
 	inputs.tecuClaimFailed = tecuClaimFailed;
@@ -563,12 +563,11 @@ UiInputs Application::gather_ui_inputs(ClientState *implement, std::uint64_t imp
 				++inputs.reportedOnBeyondBars;
 			}
 		}
-		const auto withoutDemand = workingWithoutDemand.find(implementName);
-		inputs.workingWithoutDemand = (withoutDemand != workingWithoutDemand.end()) && withoutDemand->second.warned;
+		inputs.workingWithoutDemand = sectionDemand.is_warned(implementName);
 	}
 
 	const bool aogConnected = inputs.aogSilentMs && (*inputs.aogSilentMs < AOG_CONNECTED_MS);
-	const bool checking = inputs.sectionControlOn && aogConnected && sectionDemandArriving;
+	const bool checking = inputs.sectionControlOn && aogConnected && inputs.sectionDemandArriving;
 	inputs.sections = mismatchTracker.update(setpoint, actual, checking, isobus::SystemTiming::get_timestamp_ms());
 	return inputs;
 }

@@ -54,6 +54,15 @@ aog_tc_add_test(distance_counter_tests SOURCES distance_counter_tests.cpp)
 aog_tc_add_test(async_log_tests SOURCES async_log_tests.cpp
                 ${AOG_TC_ROOT}/src/async_log.cpp LIBRARIES Threads::Threads)
 
+aog_tc_add_test(
+  section_demand_tests
+  SOURCES
+  section_demand_tests.cpp
+  ${AOG_TC_ROOT}/src/section_demand.cpp
+  ${AOG_TC_ROOT}/src/async_log.cpp
+  LIBRARIES
+  Threads::Threads)
+
 aog_tc_add_test(element_hierarchy_tests SOURCES element_hierarchy_tests.cpp
                 LIBRARIES ${STACK_LIBS})
 
