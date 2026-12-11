@@ -279,7 +279,7 @@ void Application::handle_vt_numeric_value(std::uint16_t objectID, std::uint32_t 
 				saved = settings->set_nmea_send_enabled(enabled);
 				if (saved)
 				{
-					nmea2000MessageInterface->set_enable_sending_cog_sog_cyclically(enabled);
+					nmea2000MessageInterface->set_enable_sending_cog_sog_cyclically(enabled && tecuPlan.sends(TecuMessage::CogSogRapidUpdate));
 				}
 			}
 			else
@@ -813,14 +813,19 @@ void Application::update_vt_devices(ClientState *implement, const std::shared_pt
 	if (tecuClaimFailed)
 	{
 		tecuColour = UiColour::Red;
-		tecuLine1 = "Could not claim address 240";
+		tecuLine1 = "Could not claim an address";
 		tecuLine2.clear();
 	}
-	else if (!speedMessagesInterface)
+	else if (!speedMessagesInterface || !tecuCF || !tecuCF->get_address_valid())
 	{
 		tecuColour = UiColour::Grey;
-		tecuLine1 = "Turned off in Settings";
+		tecuLine1 = "Not running";
 		tecuLine2.clear();
+	}
+	else if (TecuRole::Secondary == tecuRole)
+	{
+		// The tractor's own Tractor ECU leads; ours only sends what it lacks (ISO 11783-9 4.4.2.1)
+		tecuLine1 = "Address " + std::to_string(tecuCF->get_address()) + " · fills the tractor's gaps";
 	}
 	vtCommands->attribute(DevTecuDot, FILL_ATTRIBUTE, fill_for(tecuColour));
 	vtCommands->string(DevTecuLine1, to_latin1(tecuLine1), DevTecuLine1_LEN);
@@ -881,7 +886,7 @@ void Application::update_vt_settings()
 	vtCommands->number(SetScOnField, settings->is_section_control_on_field_open());
 	vtCommands->number(SetTecu, settings->is_tecu_enabled());
 	vtCommands->number(SetNmea, settings->is_nmea_send_enabled());
-	vtCommands->string(SetTecuDetail, speedMessagesInterface && !settings->is_tecu_enabled() ? "Stays on until the task controller restarts" : "Applies after a restart", SetTecuDetail_LEN);
+	vtCommands->string(SetTecuDetail, settings->is_tecu_enabled() ? "Applies after a restart" : "Off: fills the tractor's gaps, after a restart", SetTecuDetail_LEN);
 	vtCommands->string(SetAbout1, to_latin1("AOG Task Controller " + std::string(git_Describe())), SetAbout1_LEN);
 	vtCommands->string(SetAbout2, to_latin1("AgOpenGPS network " + subnet_text(settings->get_subnet()) + ".x · This PC " + (udpConnections->has_address_on_subnet() ? udpConnections->get_local_ip_address() : "not on it")), SetAbout2_LEN);
 }

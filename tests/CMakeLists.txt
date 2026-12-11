@@ -51,6 +51,15 @@ aog_tc_add_test(aog_packet_parser_tests SOURCES aog_packet_parser_tests.cpp)
 
 aog_tc_add_test(distance_counter_tests SOURCES distance_counter_tests.cpp)
 
+aog_tc_add_test(
+  guidance_track_tests
+  SOURCES
+  guidance_track_tests.cpp
+  ${AOG_TC_ROOT}/src/guidance_track_context.cpp
+  ${AOG_TC_ROOT}/src/async_log.cpp
+  LIBRARIES
+  Threads::Threads)
+
 aog_tc_add_test(async_log_tests SOURCES async_log_tests.cpp
                 ${AOG_TC_ROOT}/src/async_log.cpp LIBRARIES Threads::Threads)
 
@@ -79,6 +88,17 @@ aog_tc_add_test(
   tractor_facilities_tests
   SOURCES
   tractor_facilities_tests.cpp
+  ${AOG_TC_ROOT}/src/tractor_facilities.cpp
+  LIBRARIES
+  ${STACK_LIBS}
+  isobus::HardwareIntegration)
+
+# Sharing the bus with other Tractor ECUs (ISO 11783-9 4.4.2.1)
+aog_tc_add_test(
+  tecu_coexistence_tests
+  SOURCES
+  tecu_coexistence_tests.cpp
+  ${AOG_TC_ROOT}/src/tecu_coexistence.cpp
   ${AOG_TC_ROOT}/src/tractor_facilities.cpp
   LIBRARIES
   ${STACK_LIBS}

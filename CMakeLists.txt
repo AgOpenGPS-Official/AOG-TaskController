@@ -45,10 +45,12 @@ if(NOT DEFINED CAN_DRIVER)
     list(APPEND CAN_DRIVER "TouCAN")
     list(APPEND CAN_DRIVER "SYS_TEC")
     list(APPEND CAN_DRIVER "WindowsCandleLight")
+    list(APPEND CAN_DRIVER "proemion")
   elseif(APPLE)
     set(CAN_DRIVER "MacCANPCAN")
   else()
     set(CAN_DRIVER "SocketCAN")
+    list(APPEND CAN_DRIVER "proemion")
   endif()
 endif()
 
@@ -71,8 +73,8 @@ FetchContent_MakeAvailable(Boost)
 
 FetchContent_Declare(
   isobus
-  GIT_REPOSITORY https://github.com/Open-Agriculture/AgIsoStack-plus-plus.git
-  GIT_TAG d059951157348f3d7a43ed552906d88095298fa4
+  GIT_REPOSITORY https://github.com/gunicsba/AgIsoStack-plus-plus.git
+  GIT_TAG 50b7663eccf7260a3b26d497492c04545bc26f74
   DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
 FetchContent_MakeAvailable(isobus)
 

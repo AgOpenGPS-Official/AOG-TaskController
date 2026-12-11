@@ -10,6 +10,7 @@
 #pragma once
 
 #include "element_hierarchy.hpp"
+#include "guidance_track_context.hpp"
 #include "isobus/isobus/isobus_data_dictionary.hpp"
 #include "isobus/isobus/isobus_device_descriptor_object_pool.hpp"
 #include "isobus/isobus/isobus_standard_data_description_indices.hpp"
@@ -32,6 +33,16 @@ enum SectionState : std::uint8_t
 	ON = 1, ///< Section is on
 	ERROR_SATE = 2, ///< Section is in an error state
 	NOT_INSTALLED = 3 ///< Section is not installed
+};
+
+/// @brief Track control levels, as the bits an implement sets in DDI 505 for the levels it supports.
+/// Only Level 1 is implemented by the TC.
+enum class TrackControlLevel : std::uint8_t
+{
+	None = 0,
+	Level1 = 1,
+	Level2 = 2,
+	Level3 = 4
 };
 
 /// @brief A rate element's prescription state (see PROTOCOL.md "Channel states, per element")
@@ -225,6 +236,23 @@ public:
 	/// @brief The area counted by add_fallback_area since the implement connected, m2
 	std::int32_t get_fallback_area_m2() const;
 
+	/// @brief Advances the DDI 507 sequence number if the track or reference line differs from the
+	/// last one announced to this client, and remembers the new values.
+	/// @returns The sequence number to announce.
+	std::uint32_t update_guidance_track_sequence(std::int32_t trackNumber, std::uint32_t referenceLineId);
+
+	// Track control level negotiation. The implement reports the levels it supports in DDI 505,
+	// the TC answers by writing the level it wants to use to DDI 506, and the implement's echo of
+	// that completes the negotiation.
+	int get_supported_track_control_levels() const;
+	void set_supported_track_control_levels(int levels);
+	bool is_track_control_level_sent() const;
+	void set_track_control_level_sent(bool sent);
+	bool are_track_control_ddis_mapped() const;
+	void mark_track_control_ddis_mapped();
+	bool is_track_negotiation_complete() const;
+	void set_track_negotiation_complete(bool complete);
+
 private:
 	isobus::DeviceDescriptorObjectPool pool; ///< The device descriptor object pool (DDOP) for the TC
 	bool areMeasurementCommandsSent = false; ///< Whether or not the measurement commands have been sent
@@ -243,6 +271,13 @@ private:
 	bool isSectionControlEnabled = false; ///< Stores auto vs manual mode setting
 	bool usesPerElementControl = false; ///< Legacy mode: use per-element setpoint instead of condensed
 	std::uint16_t perElementSetpointDDI = 0; ///< The DDI to use for per-element setpoints (289 or 141), 0 if not applicable
+	std::int32_t lastSentTrackNumber = 0; ///< Last track number announced, for DDI 507 change detection
+	std::uint32_t lastSentReferenceLineId = 0; ///< Last reference line ID announced, for DDI 507 change detection
+	std::uint32_t guidanceTrackSequenceNumber = 0; ///< Per-client DDI 507 sequence number
+	int supportedTrackControlLevels = 0; ///< Raw DDI 505 bitmask from the implement (bit 0 = Level 1, bit 1 = Level 2, bit 2 = Level 3)
+	bool trackControlLevelSent = false; ///< Whether DDI 506 has been written
+	bool trackNegotiationComplete = false; ///< Whether the implement confirmed the level written to DDI 506
+	bool trackControlDdisMapped = false; ///< Whether DDI 505/506/515 were mapped and subscribed to; independent of sections
 	std::vector<RateElement> rateElements; ///< Elements with a settable rate DDI (an element may appear more than once)
 	std::map<std::uint16_t, RxGroup> rxGroups; ///< DDI 158 groups, by the element that has the 158
 	std::map<std::uint16_t, SourceGroup> sourceGroups; ///< DDI 287 groups, by the element that has the 287
@@ -307,6 +342,16 @@ public:
 	/// @param quality NMEA 2000 GNSS Method: 0=No GNSS, 1=GNSS, 2=DGNSS, 3=Precise, 4=RTK Fixed, 5=RTK Float, 6=Estimated, 7=Manual, 8=Simulated
 	void send_gnss_quality(std::uint8_t quality);
 
+	/// @brief Announces the current guidance track (DDI 507-511) and line deviation (DDI 513) to every
+	/// client that declares those DDIs. Does nothing while the context is not valid.
+	/// @param ctx Current guidance track state from AOG
+	/// @param lineDeviationMm Deviation from the guidance line in mm; DDI 513 is not sent without one
+	void send_guidance_track_data(const GuidanceTrackContext &ctx, std::optional<std::int32_t> lineDeviationMm);
+
+	/// @brief Writes the track control state (DDI 515) to every client that has finished negotiating
+	/// a track control level and declares that DDI.
+	/// @param enabled true = automatic, false = manual/off
+	void update_track_control_enabled(bool enabled);
 	static constexpr std::uint8_t MAX_RATE_CHANNELS = 5; ///< RateController's rate products
 
 	/// @brief True for the rate setpoint DDIs a rate channel can carry: 1 (volume), 6 (mass), 11 (count) per area
@@ -451,6 +496,8 @@ private:
 
 	/// @brief Sends every condensed setpoint block and DDI 289, even when unchanged (ISO 11783-10 F.3.5.3 b)
 	void send_all_section_setpoint_states(std::shared_ptr<isobus::ControlFunction> client);
+	/// @brief Maps DDI 505/506/515 to their elements and subscribes to them. Caller must hold clientsMutex.
+	void map_track_control_ddis(std::shared_ptr<isobus::ControlFunction> client, ClientState &state);
 	void send_section_setpoint_states(std::shared_ptr<isobus::ControlFunction> client, std::uint8_t ddiOffset, bool forceWorkState = false);
 	void send_section_control_state(std::shared_ptr<isobus::ControlFunction> client, bool enabled);
 	/// @brief Sets the local auto/manual flag and commands DDI 160 if the client supports it. Caller must hold clientsMutex.

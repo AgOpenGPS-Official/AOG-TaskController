@@ -25,10 +25,13 @@
 #include "logging_utils.hpp"
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cstring>
 #include <iomanip>
 #include <iostream>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <span>
 #include <sstream>
@@ -41,6 +44,43 @@ static std::string format_hex_address(std::uint8_t address)
 	std::ostringstream value;
 	value << "0x" << std::hex << std::uppercase << std::setw(2) << std::setfill('0') << static_cast<int>(address);
 	return value.str();
+}
+
+// Requests to Send with a global destination are invalid and ignored by the stack. Its per-message warning
+// has no source address, so count them per source here (CAN thread) and report once per minute from update().
+static std::array<std::atomic<std::uint32_t>, 256> globalRtsCountBySource{};
+
+static void count_global_rts(const isobus::CANMessageFrame &frame)
+{
+	// Extended data page, data page and PDU format (identifier bits 25-16) of TP.CM, PGN 0xEC00
+	constexpr std::uint32_t TP_CONNECTION_MANAGEMENT_EDP_DP_PF = 0x0EC;
+	constexpr std::uint8_t TP_REQUEST_TO_SEND = 16;
+	if (frame.isExtendedFrame && (frame.dataLength > 0) &&
+	    (((frame.identifier >> 16) & 0x3FF) == TP_CONNECTION_MANAGEMENT_EDP_DP_PF) &&
+	    (((frame.identifier >> 8) & 0xFF) == 0xFF) &&
+	    (frame.data[0] == TP_REQUEST_TO_SEND))
+	{
+		globalRtsCountBySource[frame.identifier & 0xFF]++;
+	}
+}
+
+static void report_global_rts_counts()
+{
+	std::ostringstream sources;
+	std::uint32_t total = 0;
+	for (std::size_t source = 0; source < globalRtsCountBySource.size(); source++)
+	{
+		const std::uint32_t count = globalRtsCountBySource[source].exchange(0);
+		if (count > 0)
+		{
+			sources << (total > 0 ? ", " : "") << format_hex_address(static_cast<std::uint8_t>(source)) << " (" << count << ")";
+			total += count;
+		}
+	}
+	if (total > 0)
+	{
+		log("TP") << "Ignored " << total << " Request to Send message(s) with a global destination in the last minute, from source address(es) " << sources.str() << std::endl;
+	}
 }
 
 // Repetition-rate diagnostics are logged once per (source address, PGN,
@@ -220,6 +260,50 @@ static bool check_tc_address_conflict(const std::shared_ptr<isobus::InternalCont
 	return conflictActive;
 }
 
+// TC function instances claimed on the bus during discovery, one per TC number. Static because the
+// stack can still run a frame listener once after it has been removed.
+static std::array<std::atomic_bool, 32> tcInstancesSeen{};
+
+// Reads the claims straight from the frames. The stack's table isn't enough: its roll-call after our
+// request can mark a CF offline that has just answered, depending on thread timing.
+static void record_tc_claim(const isobus::CANMessageFrame &frame)
+{
+	if ((8 != frame.dataLength) || (static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::AddressClaim) != isobus::CANIdentifier(frame.identifier).get_parameter_group_number()))
+	{
+		return;
+	}
+
+	std::uint64_t rawName = 0;
+	for (std::size_t i = 0; i < 8; i++)
+	{
+		rawName |= static_cast<std::uint64_t>(frame.data[i]) << (8 * i);
+	}
+
+	const isobus::NAME name(rawName);
+	if ((static_cast<std::uint8_t>(isobus::NAME::Function::TaskController) == name.get_function_code()) && (name.get_function_instance() < tcInstancesSeen.size()))
+	{
+		tcInstancesSeen[name.get_function_instance()] = true;
+	}
+}
+
+// Lowest function instance not claimed by a TC during discovery, if there is one.
+static std::optional<std::uint8_t> find_free_tc_function_instance()
+{
+	std::optional<std::uint8_t> freeInstance;
+	for (std::uint8_t instance = 0; instance < tcInstancesSeen.size(); instance++)
+	{
+		if (tcInstancesSeen[instance])
+		{
+			log("TC Discovery") << "Existing Task Controller with function instance " << static_cast<int>(instance) << std::endl;
+		}
+		else if (!freeInstance)
+		{
+			freeInstance = instance;
+		}
+	}
+	return freeInstance;
+}
+
 Application::Application(std::shared_ptr<isobus::CANHardwarePlugin> canDriver, bool simulate) :
   canDriver(canDriver),
   simulate(simulate)
@@ -267,6 +351,7 @@ bool Application::setup_can_hardware()
 	}
 	isobus::CANHardwareInterface::set_number_of_can_channels(1);
 	isobus::CANHardwareInterface::assign_can_channel_frame_handler(0, canDriver);
+	isobus::CANHardwareInterface::get_can_frame_received_event_dispatcher().add_listener(count_global_rts);
 
 	if ((!isobus::CANHardwareInterface::start()) || (!canDriver->get_is_valid()))
 	{
@@ -277,9 +362,27 @@ bool Application::setup_can_hardware()
 
 	isobus::CANNetworkManager::CANNetwork.get_configuration().set_number_of_packets_per_cts_message(255);
 
+	// A TC that claimed its address before we started says nothing about its NAME unless asked
+	const bool discoverTcNumbers = settings->is_tc_number_automatic();
+	isobus::EventCallbackHandle tcClaimListener = 0;
+	if (discoverTcNumbers)
+	{
+		tcClaimListener = isobus::CANHardwareInterface::get_can_frame_received_event_dispatcher().add_listener(record_tc_claim);
+	}
+	if (discoverTcNumbers && !isobus::CANNetworkManager::CANNetwork.send_request_for_address_claim(0))
+	{
+		log("TC Discovery") << "Could not request address claims, TCs already on the bus may be missed" << std::endl;
+	}
+
 	// start() runs CANNetwork.update() on the stack's own thread; calling it from here as well would run it on two
-	// threads at once. Waiting is enough for that thread to see the control functions already on the bus.
-	std::this_thread::sleep_for(std::chrono::milliseconds(100));
+	// threads at once. Waiting is enough for that thread to see the control functions already on the bus, and,
+	// with automatic TC numbers, the address claims answering the request above.
+	std::this_thread::sleep_for(std::chrono::milliseconds(discoverTcNumbers ? 1500 : 100));
+
+	if (discoverTcNumbers)
+	{
+		isobus::CANHardwareInterface::get_can_frame_received_event_dispatcher().remove_listener(tcClaimListener);
+	}
 
 	return true;
 }
@@ -295,19 +398,32 @@ bool Application::setup_control_functions()
 	ourNAME.set_device_class(0);
 	ourNAME.set_identity_number(20);
 	ourNAME.set_ecu_instance(0);
-	ourNAME.set_function_instance(0); // TC #1. If you want to change the TC number, change this.
+	ourNAME.set_function_instance(0);
 	ourNAME.set_device_class_instance(0);
 	ourNAME.set_manufacturer_code(1407);
 
 	isobus::NAME tcNAME = ourNAME;
 	tcNAME.set_function_code(static_cast<std::uint8_t>(isobus::NAME::Function::TaskController));
+	// ISO 11783-10: the TC number is the TC's NAME function instance + 1 (TC #1 = instance 0)
+	std::uint8_t tcNumber = settings->get_tc_number();
+	if (settings->is_tc_number_automatic())
+	{
+		const auto freeInstance = find_free_tc_function_instance();
+		if (!freeInstance)
+		{
+			log("TC Config") << "No free TC number available" << std::endl;
+			return false;
+		}
+		tcNumber = static_cast<std::uint8_t>(*freeInstance + 1);
+		log("TC Config") << "Automatically selected TC number " << static_cast<int>(tcNumber) << std::endl;
+	}
+	tcNAME.set_function_instance(static_cast<std::uint8_t>(tcNumber - 1));
 
-	isobus::NAME tecuNAME = ourNAME;
-	tecuNAME.set_function_code(static_cast<std::uint8_t>(isobus::NAME::Function::TractorECU));
-	tecuNAME.set_arbitrary_address_capable(false); // TECU address is fixed
-	tecuNAME.set_ecu_instance(0);
+	tecuNameTemplate = ourNAME;
+	tecuNameTemplate.set_function_code(static_cast<std::uint8_t>(isobus::NAME::Function::TractorECU));
+	tecuNameTemplate.set_ecu_instance(0);
 
-	log("Init") << "Creating Task Controller control function..." << std::endl;
+	log("Init") << "Creating Task Controller control function (TC number " << static_cast<int>(tcNumber) << ")..." << std::endl;
 	tcCF = isobus::CANNetworkManager::CANNetwork.create_internal_control_function(tcNAME, 0, isobus::preferred_addresses::IndustryGroup2::TaskController_MappingComputer); // The preferred address for a TC is defined in ISO 11783
 
 	// Wait for TC address claim with bounded wait loop (no async to avoid blocking on destruction)
@@ -345,51 +461,69 @@ bool Application::setup_control_functions()
 		std::this_thread::sleep_for(std::chrono::milliseconds(remainingDelay));
 	}
 
-	// TODO: Should we wait between this and TC?
-	// TODO: If there's already a TECU on the bus we should not create ours
-	if (tcCF && settings->is_tecu_enabled())
-	{ // Only create TECU if TC was created and ECU is enabled
-		log("Init") << "Creating Tractor ECU control function..." << std::endl;
-		tecuCF = isobus::CANNetworkManager::CANNetwork.create_internal_control_function(tecuNAME, 0, isobus::preferred_addresses::IndustryGroup2::TractorECU);
+	// Create TECU control function. By now the TC's own address claim made every CF on the bus
+	// announce itself, so a tractor's Tractor ECU is already known (ISO 11783-9 4.4.2.1).
+	// tecuEnabled on: AOG is the tractor's TECU (primary at 0xF0), stepping down if one turns up anyway.
+	// tecuEnabled off ("the tractor has its own TECU"): a secondary that fills the gaps, never at 0xF0;
+	// with no other Tractor ECU on the bus, every message is a gap.
+	if (tcCF)
+	{ // Only create TECU if TC was created
+		otherTecus.initialize();
+		isobus::CANHardwareInterface::get_can_frame_received_event_dispatcher().add_listener([this](const isobus::CANMessageFrame &frame) {
+			otherTecus.on_frame(frame); // CAN thread: notes what the other TECUs send
+		});
 
-		log("Init") << "Tractor ECU control function created, waiting for address claim..." << std::endl;
-
-		int tecuClaimAttempts = 0;
-		const int MAX_TECU_CLAIM_ATTEMPTS = 50; // 5 seconds max
-		while (!tecuCF->get_address_valid() && tecuClaimAttempts < MAX_TECU_CLAIM_ATTEMPTS)
+		const auto others = otherTecus.refresh(ALL_FUNCTION_INSTANCES);
+		for (const auto &other : others)
 		{
-			std::this_thread::sleep_for(std::chrono::milliseconds(100));
-			tecuClaimAttempts++;
+			knownOtherTecuAddresses.insert(other.address);
+			log("Init") << "Tractor ECU already on the bus at " << format_hex_address(other.address) << " (function instance "
+			            << static_cast<int>(other.functionInstance) << ", manufacturer " << other.manufacturerCode << ")" << std::endl;
+		}
+		if (settings->is_tecu_enabled() && others.empty())
+		{
+			start_tecu_claim(TecuRole::Primary, 0);
+		}
+		else
+		{
+			if (!settings->is_tecu_enabled())
+			{
+				log("Init") << "tecuEnabled is off: the TECU only fills in what the tractor's Tractor ECU does not provide" << std::endl;
+			}
+			const int instance = others.empty() ? 1 : std::min<int>(others.back().functionInstance + 1, ALL_FUNCTION_INSTANCES);
+			start_tecu_claim(TecuRole::Secondary, static_cast<std::uint8_t>(instance));
 		}
 
-		// TECU is non-arbitrary-address-capable: it must land on its preferred address or not at all
-		if (tecuCF->get_address_valid() && tecuCF->get_address() == isobus::preferred_addresses::IndustryGroup2::TractorECU)
+		// Wait for the claim here at startup, as before, so the TECU interfaces exist once setup is done.
+		// At runtime update_tecu() finishes claims without blocking.
+		while (!tecuCF->get_address_valid() && !isobus::SystemTiming::time_expired_ms(tecuClaimStartedMs, TECU_CLAIM_TIMEOUT_MS))
 		{
-			auto tecuAddressClaimedTime = isobus::SystemTiming::get_timestamp_ms();
+			std::this_thread::sleep_for(std::chrono::milliseconds(100));
+		}
+
+		if (tecuCF->get_address_valid())
+		{
+			// Record when the address was actually claimed for the 250ms delay calculation
+			tecuClaimedMs = isobus::SystemTiming::get_timestamp_ms();
+			tecuClaimedMs = (0 == tecuClaimedMs) ? 1 : tecuClaimedMs;
 			log("Init") << "TECU claimed address " << static_cast<int>(tecuCF->get_address()) << std::endl;
 
-			auto tecuClaimElapsedMs = isobus::SystemTiming::get_time_elapsed_ms(tecuAddressClaimedTime);
-			if (tecuClaimElapsedMs < MINIMUM_ADDRESS_CLAIM_DELAY_MS)
+			// Ensure minimum 250ms delay after address claim per J1939-81
+			log("Init") << "Waiting " << MINIMUM_ADDRESS_CLAIM_DELAY_MS << "ms after TECU address claim (J1939-81 250ms rule)..." << std::endl;
+			auto delayStart = isobus::SystemTiming::get_timestamp_ms();
+			while (isobus::SystemTiming::get_time_elapsed_ms(delayStart) < MINIMUM_ADDRESS_CLAIM_DELAY_MS)
 			{
-				auto remainingDelay = MINIMUM_ADDRESS_CLAIM_DELAY_MS - tecuClaimElapsedMs;
-				log("Init") << "Waiting " << remainingDelay << "ms after TECU address claim (J1939-81 250ms rule)..." << std::endl;
-				std::this_thread::sleep_for(std::chrono::milliseconds(remainingDelay));
+				std::this_thread::sleep_for(std::chrono::milliseconds(10));
 			}
+			// A primary that did not get 0xF0 lost it to another device: update_tecu() steps it down
 		}
 		else
 		{
 			tecuAddressClaimFailed = true;
 			tecuClaimFailed = true;
-			if (tecuCF->get_address_valid())
-			{
-				log("Warning") << "TECU claimed unexpected address " << static_cast<int>(tecuCF->get_address()) << " instead of " << static_cast<int>(isobus::preferred_addresses::IndustryGroup2::TractorECU) << "!" << std::endl;
-			}
-			else
-			{
-				log("Warning") << "TECU failed to claim address " << static_cast<int>(isobus::preferred_addresses::IndustryGroup2::TractorECU) << "! Another TECU may be on the bus." << std::endl;
-			}
-			log("Warning") << "TECU functionality will be disabled." << std::endl;
-			tecuCF.reset(); // Release the failed control function
+			log("Warning") << "TECU failed to claim an address. TECU functionality will be disabled." << std::endl;
+			teardown_tecu();
+			tecuRole = TecuRole::None;
 		}
 	}
 
@@ -453,12 +587,21 @@ void Application::setup_task_controller_server()
 	  1,
 	  true);
 	tcFunctionalities->set_task_controller_section_control_server_option_state(1, 64);
-	log("Init") << "TC announced TC-BAS" << (announceTcGeo ? ", TC-GEO (no polygon maps)" : "") << " and TC-SC (1 boom / 64 sections) via PGN 64654" << std::endl;
+
+	// Announce the Task Controller TRACK Server (functionality 27), telling implements this TC
+	// negotiates a track control level. AgIsoStack has no enumerator for it yet, so cast the value.
+	constexpr auto TASK_CONTROLLER_TRACK_SERVER = static_cast<isobus::ControlFunctionFunctionalities::Functionalities>(27);
+	tcFunctionalities->set_functionality_is_supported(TASK_CONTROLLER_TRACK_SERVER, 1, true);
+
+	log("Init") << "TC announced TC-BAS" << (announceTcGeo ? ", TC-GEO (no polygon maps)" : "") << ", TC-SC (1 boom / 64 sections) and TC-TRACK via PGN 64654" << std::endl;
 }
 
 void Application::setup_tecu_interfaces()
 {
-	if (tecuCF && tecuCF->get_address_valid())
+	// Initialize speed and distance messages. A primary that did not get 0xF0 waits for update_tecu()
+	// to step it down instead of sending from another address.
+	if (tecuCF && tecuCF->get_address_valid() &&
+	    ((TecuRole::Primary != tecuRole) || (isobus::preferred_addresses::IndustryGroup2::TractorECU == tecuCF->get_address())))
 	{
 		log("Init") << "Creating TECU Control Function Functionalities..." << std::endl;
 		tecuFunctionalities = std::make_unique<isobus::ControlFunctionFunctionalities>(tecuCF);
@@ -472,29 +615,35 @@ void Application::setup_tecu_interfaces()
 		  true);
 		log("Init") << "TECU announced as Class 1 Tractor ECU (PGN 64654)" << std::endl;
 
+		// The primary sends everything. A secondary sends nothing until it knows what the other
+		// Tractor ECUs provide (update_tecu()), so it never doubles one of their messages.
+		const TecuMessagePlan plan = (TecuRole::Primary == tecuRole) ? plan_tecu_messages(true, Facilities{}, {}) : TecuMessagePlan{};
+
 		log("Init") << "Creating Speed Messages Interface on TECU..." << std::endl;
-		speedMessagesInterface = std::make_unique<isobus::SpeedMessagesInterface>(tecuCF, true, true, true, false); //TODO: make configurable whether to send these messages
-		speedMessagesInterface->initialize();
-		speedMessagesInterface->wheelBasedSpeedTransmitData.set_implement_start_stop_operations_state(isobus::WheelBasedMachineSpeedData::ImplementStartStopOperations::NotAvailable);
-		speedMessagesInterface->wheelBasedSpeedTransmitData.set_key_switch_state(isobus::WheelBasedMachineSpeedData::KeySwitchState::NotAvailable);
-		speedMessagesInterface->wheelBasedSpeedTransmitData.set_operator_direction_reversed_state(isobus::WheelBasedMachineSpeedData::OperatorDirectionReversed::NotAvailable);
-		speedMessagesInterface->machineSelectedSpeedTransmitData.set_speed_source(isobus::MachineSelectedSpeedData::SpeedSource::NavigationBasedSpeed);
+		create_speed_messages_interface(plan);
 		log("Init") << "Speed Messages Interface created and initialized." << std::endl;
 
 		log("Init") << "Creating NMEA2000 Message Interface on TECU..." << std::endl;
-		nmea2000MessageInterface = std::make_unique<isobus::NMEA2000MessageInterface>(tecuCF, settings->is_nmea_send_enabled(), false, false, false, false, false, false);
+		nmea2000MessageInterface = std::make_unique<isobus::NMEA2000MessageInterface>(
+		  tecuCF, settings->is_nmea_send_enabled() && plan.sends(TecuMessage::CogSogRapidUpdate), false, false, false, false, false, false);
 		nmea2000MessageInterface->initialize();
 		log("Init") << "NMEA2000 Message Interface created and initialized." << std::endl;
 
 		tractorFacilities = std::make_unique<TractorFacilities>(tecuCF, settings);
 		tractorFacilities->set_speed_messages_interface(speedMessagesInterface.get());
 		tractorFacilities->set_nmea2000_message_interface(nmea2000MessageInterface.get());
+		tractorFacilities->set_provided_facilities(facilities_for_plan(plan));
+		tractorFacilities->set_time_date_active(plan.sends(TecuMessage::TimeDate));
 		if (!tractorFacilities->initialize())
 		{
 			// The power-up broadcast still goes out from update(), but PGN 65033
 			// requests will be NACKed by the stack because no callback is registered.
 			log("Warning") << "Tractor Facilities PGN 65033 request handler not registered; requests for PGN 65033 will not be answered." << std::endl;
 		}
+		tecuPlan = plan;
+		tecuInterfacesReady = true;
+		tecuClaimFailed = false;
+		tecuInterfacesReadyMs = isobus::SystemTiming::get_timestamp_ms();
 
 		auto tecuPgnReq = tecuCF->get_pgn_request_protocol().lock();
 		if (tecuPgnReq)
@@ -503,20 +652,265 @@ void Application::setup_tecu_interfaces()
 			  static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::Any), &log_repetition_rate_request, nullptr);
 		}
 
-		// Also catch broadcast PGN 0xCC00 messages that AgIsoStack warns about
-		isobus::CANNetworkManager::CANNetwork.add_global_parameter_group_number_callback(
-		  0xCC00 /* RequestForRepetitionRate */, &log_broadcast_repetition_rate, nullptr);
+		// Also catch broadcast PGN 0xCC00 messages that AgIsoStack warns about.
+		// Once only: this runs again whenever the TECU is rebuilt (update_tecu()).
+		static bool broadcastRepetitionRateListenerAdded = false;
+		if (!broadcastRepetitionRateListenerAdded)
+		{
+			isobus::CANNetworkManager::CANNetwork.add_global_parameter_group_number_callback(
+			  0xCC00 /* RequestForRepetitionRate */, &log_broadcast_repetition_rate, nullptr);
+			broadcastRepetitionRateListenerAdded = true;
+		}
 	}
 	else
 	{
-		if (!settings->is_tecu_enabled())
+		log("Warning") << "TECU Control Function not available, Speed/NMEA interfaces not created" << std::endl;
+	}
+}
+
+void Application::start_tecu_claim(TecuRole role, std::uint8_t functionInstance)
+{
+	// Arbitrary-address-capable as either role. That bit is the most significant one of the NAME, so a
+	// primary always loses an address claim contest for 0xF0 against a tractor's fixed-address Tractor
+	// ECU, instead of taking the address from it, and then moves elsewhere until update_tecu() steps it down.
+	isobus::NAME name = tecuNameTemplate;
+	name.set_arbitrary_address_capable(true);
+	name.set_function_instance(functionInstance);
+	const std::uint8_t preferredAddress = (TecuRole::Primary == role) ? isobus::preferred_addresses::IndustryGroup2::TractorECU : SECONDARY_TECU_PREFERRED_ADDRESS;
+
+	log("TECU") << "Claiming an address as the " << ((TecuRole::Primary == role) ? "primary" : "secondary")
+	            << " Tractor ECU (function instance " << static_cast<int>(functionInstance) << ", preferred address "
+	            << format_hex_address(preferredAddress) << ")" << std::endl;
+	tecuCF = isobus::CANNetworkManager::CANNetwork.create_internal_control_function(name, 0, preferredAddress);
+	tecuRole = role;
+	tecuFunctionInstance = functionInstance;
+	tecuClaimStartedMs = isobus::SystemTiming::get_timestamp_ms();
+	tecuClaimedMs = 0;
+	tecuInterfacesReady = false;
+	tecuPlanSettled = (TecuRole::Primary == role); // The primary sends everything; nothing to settle
+	tecuPlan = TecuMessagePlan{};
+}
+
+void Application::teardown_tecu()
+{
+	// Interfaces first: their destructors unregister from the control function's PGN request protocol,
+	// which deactivate_control_function() releases
+	// The stack may call TractorFacilities' PGN 65032 callback once after it is removed, so the
+	// object outlives shutdown() until the next teardown (docs/CONCURRENCY.md)
+	if (tractorFacilities)
+	{
+		tractorFacilities->shutdown();
+		retiredTractorFacilities = std::move(tractorFacilities);
+	}
+	speedMessagesInterface.reset();
+	nmea2000MessageInterface.reset();
+	tecuFunctionalities.reset();
+	if (tecuCF)
+	{
+		isobus::CANNetworkManager::CANNetwork.deactivate_control_function(tecuCF);
+		tecuCF.reset();
+	}
+	tecuInterfacesReady = false;
+	tecuPlanSettled = false;
+	tecuPlan = TecuMessagePlan{};
+	tractorFacilitiesSentOnPowerUp = false;
+}
+
+void Application::create_speed_messages_interface(const TecuMessagePlan &plan)
+{
+	// The stack fixes which speed messages are sent when the interface is constructed, so a changed plan
+	// needs a new one. Carry the current values over so implements never see a zero speed in between.
+	auto previous = std::move(speedMessagesInterface);
+	speedMessagesInterface = std::make_unique<isobus::SpeedMessagesInterface>(tecuCF,
+	                                                                          plan.sends(TecuMessage::GroundBasedSpeed),
+	                                                                          plan.sends(TecuMessage::WheelBasedSpeed),
+	                                                                          plan.sends(TecuMessage::MachineSelectedSpeed),
+	                                                                          false);
+	speedMessagesInterface->initialize();
+	speedMessagesInterface->wheelBasedSpeedTransmitData.set_implement_start_stop_operations_state(isobus::WheelBasedMachineSpeedData::ImplementStartStopOperations::NotAvailable);
+	speedMessagesInterface->wheelBasedSpeedTransmitData.set_key_switch_state(isobus::WheelBasedMachineSpeedData::KeySwitchState::NotAvailable);
+	speedMessagesInterface->wheelBasedSpeedTransmitData.set_operator_direction_reversed_state(isobus::WheelBasedMachineSpeedData::OperatorDirectionReversed::NotAvailable);
+	speedMessagesInterface->machineSelectedSpeedTransmitData.set_speed_source(isobus::MachineSelectedSpeedData::SpeedSource::NavigationBasedSpeed);
+
+	if (previous)
+	{
+		auto &next = *speedMessagesInterface;
+		next.groundBasedSpeedTransmitData.set_machine_speed(previous->groundBasedSpeedTransmitData.get_machine_speed());
+		next.groundBasedSpeedTransmitData.set_machine_distance(previous->groundBasedSpeedTransmitData.get_machine_distance());
+		next.groundBasedSpeedTransmitData.set_machine_direction_of_travel(previous->groundBasedSpeedTransmitData.get_machine_direction_of_travel());
+		next.wheelBasedSpeedTransmitData.set_machine_speed(previous->wheelBasedSpeedTransmitData.get_machine_speed());
+		next.wheelBasedSpeedTransmitData.set_machine_distance(previous->wheelBasedSpeedTransmitData.get_machine_distance());
+		next.wheelBasedSpeedTransmitData.set_machine_direction_of_travel(previous->wheelBasedSpeedTransmitData.get_machine_direction_of_travel());
+		next.machineSelectedSpeedTransmitData.set_machine_speed(previous->machineSelectedSpeedTransmitData.get_machine_speed());
+		next.machineSelectedSpeedTransmitData.set_machine_distance(previous->machineSelectedSpeedTransmitData.get_machine_distance());
+		next.machineSelectedSpeedTransmitData.set_machine_direction_of_travel(previous->machineSelectedSpeedTransmitData.get_machine_direction_of_travel());
+	}
+	if (tractorFacilities)
+	{
+		tractorFacilities->set_speed_messages_interface(speedMessagesInterface.get());
+	}
+}
+
+void Application::apply_tecu_plan(const TecuMessagePlan &plan)
+{
+	for (std::size_t i = 0; i < TECU_MESSAGE_COUNT; i++)
+	{
+		if (plan.send[i] != tecuPlan.send[i])
 		{
-			log("Info") << "Tractor ECU disabled in settings, skipping ECU initialization." << std::endl;
+			const auto message = static_cast<TecuMessage>(i);
+			log("TECU") << (plan.send[i] ? "Sending " : "Not sending ") << tecu_message_name(message)
+			            << (plan.send[i] ? ": no other Tractor ECU provides it" : ": another Tractor ECU provides it") << std::endl;
 		}
-		else
+	}
+
+	const bool speedMessagesChanged = (plan.sends(TecuMessage::GroundBasedSpeed) != tecuPlan.sends(TecuMessage::GroundBasedSpeed)) ||
+	  (plan.sends(TecuMessage::WheelBasedSpeed) != tecuPlan.sends(TecuMessage::WheelBasedSpeed)) ||
+	  (plan.sends(TecuMessage::MachineSelectedSpeed) != tecuPlan.sends(TecuMessage::MachineSelectedSpeed));
+	if (speedMessagesChanged)
+	{
+		create_speed_messages_interface(plan);
+	}
+	if (nmea2000MessageInterface)
+	{
+		nmea2000MessageInterface->set_enable_sending_cog_sog_cyclically(settings->is_nmea_send_enabled() && plan.sends(TecuMessage::CogSogRapidUpdate));
+	}
+	tecuPlan = plan;
+
+	if (tractorFacilities)
+	{
+		tractorFacilities->set_provided_facilities(facilities_for_plan(plan));
+		tractorFacilities->set_time_date_active(plan.sends(TecuMessage::TimeDate));
+		if (tractorFacilitiesSentOnPowerUp)
 		{
-			log("Warning") << "TECU Control Function not available, Speed/NMEA interfaces not created" << std::endl;
+			// Implements that cached our earlier response learn what changed
+			tractorFacilities->send_facilities_response();
 		}
+	}
+}
+
+void Application::update_tecu()
+{
+	if (TecuRole::None == tecuRole)
+	{
+		return;
+	}
+
+	auto step_down = [this](const std::string &reason) {
+		// ISO 11783-9 4.4.2.1: the tractor's own Tractor ECU is the primary; we become a secondary,
+		// with a function instance above every Tractor ECU on the bus
+		log("TECU") << reason << ": stepping down to a secondary Tractor ECU that only adds what it lacks" << std::endl;
+		send_hardware_message("Tractor ECU found: AOG adds only missing data", 10, HW_MSG_INFO);
+		const auto all = otherTecus.refresh(ALL_FUNCTION_INSTANCES);
+		const int instance = all.empty() ? 1 : std::min<int>(all.back().functionInstance + 1, ALL_FUNCTION_INSTANCES);
+		teardown_tecu();
+		start_tecu_claim(TecuRole::Secondary, static_cast<std::uint8_t>(instance));
+	};
+
+	// A primary claim that did not end on 0xF0 lost it to another device: do not start sending from there
+	if ((TecuRole::Primary == tecuRole) && tecuCF && tecuCF->get_address_valid() &&
+	    (isobus::preferred_addresses::IndustryGroup2::TractorECU != tecuCF->get_address()))
+	{
+		step_down("Address 0xF0 is taken");
+		return;
+	}
+
+	// A claim started at runtime: finish it without blocking the main loop
+	if (!tecuInterfacesReady)
+	{
+		if (tecuCF && tecuCF->get_address_valid())
+		{
+			if (0 == tecuClaimedMs)
+			{
+				tecuClaimedMs = isobus::SystemTiming::get_timestamp_ms();
+				tecuClaimedMs = (0 == tecuClaimedMs) ? 1 : tecuClaimedMs;
+				log("TECU") << "Claimed address " << format_hex_address(tecuCF->get_address()) << std::endl;
+			}
+			if (isobus::SystemTiming::time_expired_ms(tecuClaimedMs, 250)) // J1939-81 250 ms rule
+			{
+				setup_tecu_interfaces();
+			}
+		}
+		else if (isobus::SystemTiming::time_expired_ms(tecuClaimStartedMs, TECU_CLAIM_TIMEOUT_MS))
+		{
+			log("Warning") << "TECU failed to claim an address. TECU functionality will be disabled." << std::endl;
+			tecuAddressClaimFailed = true;
+			tecuClaimFailed = true;
+			teardown_tecu();
+			tecuRole = TecuRole::None;
+		}
+		return;
+	}
+
+	if (!isobus::SystemTiming::time_expired_ms(lastTecuCheckMs, TECU_CHECK_INTERVAL_MS))
+	{
+		return;
+	}
+	lastTecuCheckMs = isobus::SystemTiming::get_timestamp_ms();
+
+	// Only Tractor ECUs with a lower function instance count (ISO 11783-9 4.4.2.1 c). For the primary
+	// (instance 0) that is another instance 0: the tractor's own; a secondary appearing is no reason to step down.
+	const std::uint8_t deferTo = (TecuRole::Primary == tecuRole) ? 0 : static_cast<std::uint8_t>(tecuFunctionInstance - 1);
+	const auto others = otherTecus.refresh(deferTo);
+	std::set<std::uint8_t> addresses;
+	for (const auto &other : others)
+	{
+		addresses.insert(other.address);
+		if (0 == knownOtherTecuAddresses.count(other.address))
+		{
+			log("TECU") << "Another Tractor ECU appeared at " << format_hex_address(other.address) << " (function instance "
+			            << static_cast<int>(other.functionInstance) << ", manufacturer " << other.manufacturerCode << ")" << std::endl;
+		}
+	}
+	for (const auto address : knownOtherTecuAddresses)
+	{
+		if (0 == addresses.count(address))
+		{
+			log("TECU") << "The Tractor ECU at " << format_hex_address(address) << " left the bus" << std::endl;
+		}
+	}
+	knownOtherTecuAddresses = addresses;
+
+	if (TecuRole::Primary == tecuRole)
+	{
+		if (!others.empty())
+		{
+			step_down("A Tractor ECU is on the bus");
+		}
+		else if (!tecuCF->get_address_valid())
+		{
+			step_down("Lost address 0xF0");
+		}
+		return;
+	}
+
+	// Secondary: ask each other TECU what it provides (ISO 11783-9 4.4.2.1 d)
+	for (const auto &other : others)
+	{
+		if (!otherTecus.facilities_requested(other.address) &&
+		    isobus::ParameterGroupNumberRequestProtocol::request_parameter_group_number(TractorFacilities::PGN_TRACTOR_FACILITIES, tecuCF, other.controlFunction))
+		{
+			otherTecus.mark_facilities_requested(other.address);
+			log("TECU") << "Requested tractor facilities (PGN 65033) from " << format_hex_address(other.address) << std::endl;
+		}
+	}
+
+	if (!tecuPlanSettled)
+	{
+		const std::uint32_t elapsed = isobus::SystemTiming::get_time_elapsed_ms(tecuInterfacesReadyMs);
+		const bool answered = otherTecus.all_facilities_received() && (elapsed >= TECU_PLAN_MIN_SETTLE_MS);
+		if (!answered && (elapsed < TECU_PLAN_SETTLE_MS))
+		{
+			return;
+		}
+		tecuPlanSettled = true;
+		log("TECU") << (answered ? "The other Tractor ECUs reported their facilities" : "Not every Tractor ECU answered PGN 65033; going by what they send")
+		            << std::endl;
+	}
+
+	const TecuMessagePlan plan = plan_tecu_messages(false, otherTecus.advertised_facilities(), otherTecus.sent_by_others());
+	if (plan != tecuPlan)
+	{
+		apply_tecu_plan(plan);
 	}
 }
 
@@ -688,29 +1082,59 @@ void Application::setup_udp_connections()
 			std::uint8_t sectionControlState = data[0];
 			log() << "Received request from AOG to change section control state to " << (sectionControlState == 1 ? "enabled" : "disabled") << std::endl;
 			tcServer->update_section_control_enabled(sectionControlState == 1);
+			// Track control is separate from section control, even though the same AOG Auto command drives both.
+			tcServer->update_track_control_enabled(sectionControlState == 1);
 		}
 		else if (pgn == 0xF3) // 243 - Field name, empty when the field is closed
 		{
 			lastAogPacketMs = isobus::SystemTiming::get_timestamp_ms();
-			const std::string fieldName(data.begin(), data.end());
 			aogSendsFieldName = true;
+
+			// The whole payload IS the UTF-8 field name — no length prefix, no offset.
+			// Confirmed against a live packet: a documented "length byte at offset 4,
+			// name at offset 5+" layout does not match what AOG actually sends — the
+			// payload was exactly N raw UTF-8 name bytes, nothing else. An empty
+			// payload means the field is closed.
 			// The stack sends the latest value, at most every 200 ms, so a close and reopen inside that window reaches clients as one unbroken 1
-			tcServer->set_task_totals_active(!fieldName.empty());
-			if (fieldName.empty())
+			tcServer->set_task_totals_active(!data.empty());
+			if (data.empty())
 			{
 				if (!openFieldName.empty())
 				{
 					log("Field") << "AOG closed field '" << openFieldName << "'" << std::endl;
 					add_event({ "", "Field closed", openFieldName, UiColour::Grey });
-					openFieldName.clear();
+				}
+				openFieldName.clear();
+				// Invalidate any in-flight track context immediately — broadcasting
+				// DDI 508 without a field to scope it to would defeat the point of the
+				// field index folded into it below.
+				currentTrackContext.valid = false;
+			}
+			else
+			{
+				// AOG caps the name at 248 bytes, and a UDP packet's length byte allows at most 255
+				std::string fieldName(reinterpret_cast<const char *>(data.data()), data.size());
+				if (fieldName != openFieldName)
+				{
+					openFieldName = fieldName;
+					currentFieldIndex = fieldRegistry.get_or_assign_index(fieldName);
+					log("Field") << "AOG opened field '" << openFieldName << "' (index " << currentFieldIndex << ")" << std::endl;
+					add_event({ "", "Field opened", fieldName, UiColour::Grey });
+					on_aog_field_opened("opened field '" + fieldName + "'");
 				}
 			}
-			else if (fieldName != openFieldName)
+		}
+		else if (pgn == 0xF4) // 244 - Guidance Track Context
+		{
+			lastAogPacketMs = isobus::SystemTiming::get_timestamp_ms();
+
+			// An accepted packet replaces the context, including valid=false (guidance off / no active
+			// track) so the TC stops broadcasting it. A rejected one (short, duplicate, out of order)
+			// keeps the current context until AOG's next packet, at most a second later.
+			// The field index is folded in when sending (scoped_track_context()), so it follows field changes.
+			if (const auto parsed = trackProvider.parse(data))
 			{
-				openFieldName = fieldName;
-				log("Field") << "AOG opened field '" << fieldName << "'" << std::endl;
-				add_event({ "", "Field opened", fieldName, UiColour::Grey });
-				on_aog_field_opened("opened field '" + fieldName + "'");
+				currentTrackContext = *parsed;
 			}
 		}
 		else if (pgn == 0xF2 && data.size() >= 6) // Process Data
@@ -741,6 +1165,7 @@ void Application::setup_udp_connections()
 			else if (identifier == isobus::DataDescriptionIndex::GuidanceLineDeviation)
 			{
 				lastXteValue = value;
+				lineDeviationMm = aog_line_deviation_to_mm(value);
 				std::int32_t xte = value / 1000; // Convert from mm to m
 				static const std::uint8_t xteMode = 0b00000001;
 				xteSid = xteSid % 253 + 1;
@@ -839,6 +1264,7 @@ bool Application::update()
 	warn_if_late("Application::update()", lastUpdateCallMs, 200);
 
 	udpConnections->handle_incoming_packets();
+	update_tecu();
 
 	if (is_tc_quiet())
 	{
@@ -894,7 +1320,8 @@ bool Application::update()
 	// The send fails until the TECU has claimed an address (or if the transmit queue rejects it),
 	// so only stop once it went out and retry once a second until then.
 	static std::uint32_t lastFacilitiesAttemptMs = 0;
-	if (!tractorFacilitiesSentOnPowerUp && tractorFacilities &&
+	// A secondary TECU waits until it knows what the other Tractor ECUs provide.
+	if (!tractorFacilitiesSentOnPowerUp && tractorFacilities && tecuPlanSettled &&
 	    isobus::SystemTiming::time_expired_ms(lastFacilitiesAttemptMs, 1000))
 	{
 		lastFacilitiesAttemptMs = isobus::SystemTiming::get_timestamp_ms();
@@ -929,6 +1356,13 @@ bool Application::update()
 		}
 		tcAddressConflictActive = conflictActive;
 		lastConflictCheck = isobus::SystemTiming::get_timestamp_ms();
+	}
+
+	static std::uint32_t lastGlobalRtsReportMs = 0;
+	if (isobus::SystemTiming::time_expired_ms(lastGlobalRtsReportMs, 60000))
+	{
+		report_global_rts_counts();
+		lastGlobalRtsReportMs = isobus::SystemTiming::get_timestamp_ms();
 	}
 
 	// Diff active implement clients once per second so disconnect messages retain prior metadata.
@@ -992,7 +1426,7 @@ bool Application::update()
 	// This is deferred from setup_control_functions() until UDP is ready.
 	if (tecuAddressClaimFailed)
 	{
-		send_hardware_message("TECU failed to claim address " + std::to_string(static_cast<int>(isobus::preferred_addresses::IndustryGroup2::TractorECU)), 10, HW_MSG_ALERT);
+		send_hardware_message("TECU failed to claim an address", 10, HW_MSG_ALERT);
 		tecuAddressClaimFailed = false;
 	}
 
@@ -1045,7 +1479,9 @@ bool Application::update()
 		lastHeartbeatTransmit = isobus::SystemTiming::get_timestamp_ms();
 	}
 
-	if (isobus::SystemTiming::time_expired_ms(lastJ1939SpeedTransmit, 100) && tecuCF && tecuCF->get_address_valid())
+	// Send J1939 PGN 65256 every 100ms (0.1 seconds)
+	if (isobus::SystemTiming::time_expired_ms(lastJ1939SpeedTransmit, 100) && tecuCF && tecuCF->get_address_valid() &&
+	    tecuPlan.sends(TecuMessage::VehicleDirectionSpeed))
 	{
 		std::uint16_t speed_j1939 = (static_cast<std::uint32_t>(std::abs(lastSpeedValue)) * 576u + 312u) / 625u; // mm/s -> (km/h)*256
 		std::array<std::uint8_t, 8> j1939_speed_data = {
@@ -1113,7 +1549,55 @@ bool Application::update()
 		lastGnssSendMs = isobus::SystemTiming::get_timestamp_ms();
 	}
 
+	// Send guidance track data (DDI 507-511, 513) to implements every 250 ms
+	static std::uint32_t lastTrackSendMs = 0;
+	if (tcServer && isobus::SystemTiming::time_expired_ms(lastTrackSendMs, 250))
+	{
+		// While AOG is disconnected nothing is sent, so implements see the updates stop. Sequence
+		// tracking restarts, in case AOG did, and the line deviation is dropped until AOG sends a new one.
+		const bool aogConnectedNow = is_aog_connected();
+		if (!aogConnectedNow && aogWasConnectedForTrack)
+		{
+			trackProvider.reset(); // Treat next packet as fresh start after the gap
+			lineDeviationMm.reset();
+		}
+		aogWasConnectedForTrack = aogConnectedNow;
+
+		if (aogConnectedNow)
+		{
+			tcServer->send_guidance_track_data(scoped_track_context(), lineDeviationMm);
+		}
+		lastTrackSendMs = isobus::SystemTiming::get_timestamp_ms();
+	}
+
 	return true;
+}
+
+GuidanceTrackContext Application::scoped_track_context() const
+{
+	// AOG's own guidance reference ID (see GuidanceTrackProvider) is only unique
+	// within whichever field AOG currently has open — fold in the field's own
+	// persistent index (upper 16 bits) so DDI 508 is unique across fields too.
+	// Without an active field, there's nothing to scope the ID to — don't send it.
+	GuidanceTrackContext scoped = currentTrackContext;
+	if (scoped.valid)
+	{
+		if (!openFieldName.empty())
+		{
+			scoped.guidanceReferenceLineId = (static_cast<std::uint32_t>(currentFieldIndex) << 16) |
+			  (scoped.guidanceReferenceLineId & 0xFFFFu);
+		}
+		else
+		{
+			scoped.valid = false;
+		}
+	}
+	return scoped;
+}
+
+bool Application::is_aog_connected() const
+{
+	return (lastAogPacketMs != 0) && !isobus::SystemTiming::time_expired_ms(lastAogPacketMs, AOG_CONNECTION_TIMEOUT_MS);
 }
 
 void Application::send_rate_actuals()
