@@ -160,6 +160,11 @@ public:
 		return fileLogging;
 	}
 
+	bool is_simulating() const
+	{
+		return simulate;
+	}
+
 private:
 	bool parse_option(std::string option)
 	{
@@ -173,6 +178,7 @@ private:
 			std::cout << "  --can_channel=<channel>\tSelect the CAN channel (numeric, or interface name e.g. can0 for socketcan)\n";
 			std::cout << "  --log_level=<level>\tSet the log level (debug, info, warning, error, critical)\n";
 			std::cout << "  --log2file\t\tLog to file\n";
+			std::cout << "  --simulate\t\tShow test speed and section taps on the VT. The test speed is sent on the bus as real speed and a section tap holds that section off on the implement.\n";
 			std::exit(0);
 		}
 		else if ("--version" == option)
@@ -183,6 +189,10 @@ private:
 		else if ("--log2file" == option)
 		{
 			fileLogging = true;
+		}
+		else if ("--simulate" == option)
+		{
+			simulate = true;
 		}
 		else
 		{
@@ -266,6 +276,7 @@ private:
 	CANAdapter canAdapter = CANAdapter::NONE;
 	std::string canChannel;
 	bool fileLogging = false;
+	bool simulate = false;
 };
 
 static std::shared_ptr<isobus::CANHardwarePlugin> create_can_driver(const ArgumentProcessor &args)
@@ -322,7 +333,8 @@ static std::shared_ptr<isobus::CANHardwarePlugin> create_can_driver(const Argume
 // Process command-line arguments, set up logging, and create the CAN driver.
 // Returns nullptr on argument-error or driver-creation failure. Note that
 // --help / --version cause the process to exit() inside argument parsing.
-static std::shared_ptr<isobus::CANHardwarePlugin> prepare_application(const std::vector<std::string> &arguments)
+// Sets simulate from --simulate.
+static std::shared_ptr<isobus::CANHardwarePlugin> prepare_application(const std::vector<std::string> &arguments, bool &simulate)
 {
 	ArgumentProcessor argumentProcessor(arguments);
 	bool argumentsProcessed = argumentProcessor.process();
@@ -348,12 +360,13 @@ static std::shared_ptr<isobus::CANHardwarePlugin> prepare_application(const std:
 		return nullptr;
 	}
 
+	simulate = argumentProcessor.is_simulating();
 	return create_can_driver(argumentProcessor);
 }
 
-static int run_application_loop(std::shared_ptr<isobus::CANHardwarePlugin> canDriver)
+static int run_application_loop(std::shared_ptr<isobus::CANHardwarePlugin> canDriver, bool simulate)
 {
-	Application app(canDriver);
+	Application app(canDriver, simulate);
 	try
 	{
 		if (!app.initialize())
@@ -429,7 +442,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
 	}
 
 	auto arguments = ParseCommandLine(lpCmdLine);
-	auto canDriver = prepare_application(arguments);
+	bool simulate = false;
+	auto canDriver = prepare_application(arguments, simulate);
 	if (!canDriver)
 	{
 		return -1;
@@ -451,7 +465,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
 	ShowWindow(hwnd, SW_SHOWMINNOACTIVE); // Little hack: Keep the window hidden, but still allows AOG (or other applications) to gracefully close it
 
 	request_1ms_timer();
-	const int result = run_application_loop(canDriver);
+	const int result = run_application_loop(canDriver, simulate);
 	timeEndPeriod(1);
 	return result;
 }
@@ -465,11 +479,12 @@ int main(int argc, char **argv)
 	std::signal(SIGPIPE, SIG_IGN);
 
 	auto arguments = ParseCommandLine(argc, argv);
-	auto canDriver = prepare_application(arguments);
+	bool simulate = false;
+	auto canDriver = prepare_application(arguments, simulate);
 	if (!canDriver)
 	{
 		return -1;
 	}
-	return run_application_loop(canDriver);
+	return run_application_loop(canDriver, simulate);
 }
 #endif
