@@ -240,7 +240,6 @@ AOG-TaskController [options]
 | `--can_channel=<id>` | — | Driver-specific channel. Numeric (`1`, `2`, ...) for Windows USB adapters (for `candlelight`, which adapter when several are plugged in; empty = `1`); interface name (`can0`, `vcan0`) for SocketCAN. |
 | `--log_level=<lvl>` | — | One of `debug`, `info`, `warning`, `error`, `critical`. Filters AgIsoStack log output. |
 | `--log2file` | off | Also write all output to `<config>/logs/AOG-TaskController_YYYY-M-D_H-M.log`. |
-| `--simulate` | off | Show test speed and section taps on the VT. The test speed is sent on the bus as real speed and a section tap holds that section off on the implement. |
 
 ---
 
@@ -298,6 +297,8 @@ The VT object pool in `vt/pool/AOG_TC.iop` and its header `vt/pool/AOG_TC.iop.h`
 The pool was authored for a 480-pixel data mask and an 80-pixel softkey designator. The client asks AgIsoStack to scale both before initialization, and includes that scaling contract in the VT cache version so a terminal cannot reuse a pool cached by an older unscaled build. The UI defines six virtual navigation softkeys; terminals with fewer than six physical softkeys must support paging.
 
 At connection, the TC logs the VT version, screen dimensions, softkey dimensions, and virtual/physical softkey counts. It warns when fewer than six virtual softkeys are available. If a VT address is detected but the client has not connected after 30 seconds, it logs the reported capabilities and recovery guidance. Clear the terminal's stored/cached object pools first when diagnosing an upload failure, because stale pools and full non-volatile pool storage can prevent an otherwise compatible upload.
+
+Holding the Settings soft key for 5 seconds turns developer mode on or off. While it is on, the TC ignores the sections, section control and speed from AgOpenGPS: the speed sent on the bus is the test speed set on the Settings page, and a tap on a section on the Sections page switches it. Guidance, GNSS quality, distance and the field name still come from AgOpenGPS. Every page header turns navy and the Working Set tile blue. Developer mode is refused while AgOpenGPS reports more than 1 km/h, ends when AgOpenGPS reports more than that, and is off at every start and whenever the VT disconnects.
 
 ### 5.6 Tractor Facilities (PGN 65033)
 

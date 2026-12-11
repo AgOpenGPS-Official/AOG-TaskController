@@ -460,7 +460,7 @@ INSTANTIATE_TEST_SUITE_P(PoolShapes, VirtualImplement, testing::ValuesIn(CASES),
 	return std::string(info.param.name);
 });
 
-// Force-off and all-off on the 18-section condensed pool.
+// All-off and the developer-mode demand on the 18-section condensed pool.
 class SectionOverrides : public VirtualImplement
 {
 protected:
@@ -479,65 +479,28 @@ protected:
 	}
 };
 
-TEST_P(SectionOverrides, ForcedOffSectionGoesOffAndStaysOff)
+TEST_P(SectionOverrides, DeveloperDemandDrivesTheSections)
 {
-	enable_auto();
-
-	demand_all_on();
-	EXPECT_EQ(ALL_ON, take_commands()) << "demand all on";
-
-	tc->toggle_section_forced_off(2);
-	pump(100);
-	EXPECT_EQ((std::set<Command>{ { 1, 290, 0x55555545 } }), take_commands()) << "section 3 forced off";
-
-	demand_all_on();
-	EXPECT_EQ(std::set<Command>{}, take_commands()) << "demand again with section 3 forced off";
-}
-
-TEST_P(SectionOverrides, ReleasingAForcedOffSectionFollowsDemandAgain)
-{
-	enable_auto();
-	demand_all_on();
-	take_commands();
-	tc->toggle_section_forced_off(2);
-	pump(100);
-	take_commands();
-
-	tc->toggle_section_forced_off(2);
-	pump(100);
-	EXPECT_EQ((std::set<Command>{ { 1, 290, 0x55555555 } }), take_commands()) << "section 3 released";
-}
-
-TEST_P(SectionOverrides, ForceOffWithStaleDemandTurnsEverythingOff)
-{
-	enable_auto();
-	demand_all_on();
-	pump(2100);
-	take_commands();
-
-	tc->toggle_section_forced_off(5);
-	pump(100);
-	EXPECT_EQ(ALL_OFF, take_commands()) << "stale demand turns everything off";
-
-	tc->toggle_section_forced_off(5);
-	pump(100);
-	EXPECT_EQ(std::set<Command>{}, take_commands()) << "release with stale demand";
-}
-
-TEST_P(SectionOverrides, ReEnableKeepsTheForcedOffSection)
-{
-	enable_auto();
-	tc->toggle_section_forced_off(2);
-	demand_all_on();
-	take_commands();
-	tc->update_section_control_enabled(false);
-	pump(100);
-	take_commands();
-
+	std::vector<bool> demand(64, false);
+	tc->update_section_states(demand);
 	tc->update_section_control_enabled(true);
 	pump(100);
-	EXPECT_EQ((std::set<Command>{ { 1, 160, 1 }, { 1, 290, 0x55555545 }, { 1, 289, 1 }, { 1, 291, 0xFFFFFFF5 } }), take_commands()) << "re-enable with section 3 forced off";
-	EXPECT_EQ(0x4ull, tc->get_forced_off_sections());
+	const std::set<Command> entering = take_commands();
+	EXPECT_TRUE(entering.contains({ 1, 160, 1 })) << "entering: auto";
+	EXPECT_TRUE(entering.contains({ 1, 290, 0x00000000 })) << "entering: all off";
+
+	demand[2] = true;
+	tc->update_section_states(demand);
+	pump(100);
+	EXPECT_EQ((std::set<Command>{ { 1, 290, 0x00000010 }, { 1, 289, 1 } }), take_commands()) << "tap section 3";
+
+	demand.assign(64, false);
+	tc->update_section_states(demand);
+	tc->update_section_control_enabled(false);
+	pump(100);
+	const std::set<Command> leaving = take_commands();
+	EXPECT_TRUE(leaving.contains({ 1, 290, 0x00000000 })) << "leaving: all off";
+	EXPECT_TRUE(leaving.contains({ 1, 160, 0 })) << "leaving: manual";
 }
 
 TEST_P(SectionOverrides, AllOffTurnsEverySectionOff)

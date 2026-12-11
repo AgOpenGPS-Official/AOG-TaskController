@@ -63,6 +63,9 @@ aog_tc_add_test(
   LIBRARIES
   Threads::Threads)
 
+aog_tc_add_test(developer_mode_tests SOURCES developer_mode_tests.cpp
+                ${AOG_TC_ROOT}/src/developer_mode.cpp)
+
 aog_tc_add_test(
   tc_quiet_period_tests
   SOURCES

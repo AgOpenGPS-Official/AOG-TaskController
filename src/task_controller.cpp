@@ -1027,23 +1027,6 @@ void MyTCServer::update_section_control_enabled(bool enabled)
 	}
 }
 
-void MyTCServer::toggle_section_forced_off(std::uint8_t section)
-{
-	if (section >= 64)
-	{
-		return;
-	}
-	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
-	forcedOffSections ^= (std::uint64_t{ 1 } << section);
-	send_changed_setpoints(is_section_demand_current() ? aogSectionDemand : std::vector<bool>());
-}
-
-std::uint64_t MyTCServer::get_forced_off_sections() const
-{
-	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
-	return forcedOffSections;
-}
-
 void MyTCServer::turn_all_sections_off()
 {
 	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
@@ -1098,16 +1081,11 @@ void MyTCServer::apply_section_control_state(std::shared_ptr<isobus::ControlFunc
 		const bool demandCurrent = is_section_demand_current();
 		for (std::uint8_t i = 0; i < state.get_number_of_sections(); i++)
 		{
-			const bool on = demandCurrent && (i < aogSectionDemand.size()) && aogSectionDemand[i] && !is_section_forced_off(i);
+			const bool on = demandCurrent && (i < aogSectionDemand.size()) && aogSectionDemand[i];
 			state.set_section_setpoint_state(i, on ? SectionState::ON : SectionState::OFF);
 		}
 		send_all_section_setpoint_states(client);
 	}
-}
-
-bool MyTCServer::is_section_forced_off(std::uint8_t section) const
-{
-	return (section < 64) && ((forcedOffSections >> section) & 1);
 }
 
 bool MyTCServer::is_section_demand_current() const
@@ -1145,7 +1123,7 @@ void MyTCServer::send_changed_setpoints(const std::vector<bool> &demand)
 				requiresUpdate = false;
 			}
 
-			const bool on = (i < demand.size()) && demand[i] && !is_section_forced_off(i);
+			const bool on = (i < demand.size()) && demand[i];
 			if (on != (state.get_section_setpoint_state(i) == SectionState::ON))
 			{
 				state.set_section_setpoint_state(i, on ? SectionState::ON : SectionState::OFF);

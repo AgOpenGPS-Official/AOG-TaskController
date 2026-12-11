@@ -26,6 +26,11 @@ namespace
 	using ClientMap = std::map<std::shared_ptr<isobus::ControlFunction>, ClientState>;
 
 	constexpr std::uint8_t FILL_ATTRIBUTE = 7;
+	constexpr std::uint8_t RECTANGLE_FILL_ATTRIBUTE = 5;
+	// Must match the colour the pool gives the Working Set
+	constexpr std::uint8_t WORKING_SET_COLOUR = 7;
+	// Blue, not the header's navy: the dark green logo is hard to see on navy
+	constexpr std::uint8_t DEVELOPER_TILE_COLOUR = 9;
 	constexpr std::uint32_t VT_REFRESH_MS = 100;
 	constexpr std::uint32_t BAR_REFRESH_MS = 200;
 	constexpr std::uint8_t FONT_ATTRIBUTE = 4;
@@ -122,22 +127,31 @@ void Application::setup_vt_client()
 
 	vtClient->get_vt_soft_key_event_dispatcher().add_listener([this](const isobus::VirtualTerminalClient::VTKeyEvent &event) {
 		// The VT's acknowledge of an alarm names the alarm mask itself, and may come with any activation code
-		if (event.keyEvent == isobus::VirtualTerminalClient::KeyActivationCode::ButtonUnlatchedOrReleased || MaskAlarm == event.objectID)
+		const bool keyDone = event.keyEvent == isobus::VirtualTerminalClient::KeyActivationCode::ButtonUnlatchedOrReleased || MaskAlarm == event.objectID;
+		const bool settingsKey = KeySettings == event.objectID;
+		if (keyDone || settingsKey)
 		{
 			const std::lock_guard<std::mutex> lock(vtEventsMutex);
-			pendingVtKeys.push_back(event.objectID);
+			if (keyDone)
+			{
+				pendingVtKeys.push_back(event.objectID);
+			}
+			if (settingsKey)
+			{
+				pendingSettingsKey.push_back({ static_cast<DeveloperMode::KeyActivation>(event.keyEvent), isobus::SystemTiming::get_timestamp_ms() });
+			}
 		}
 	});
 	vtClient->get_vt_button_event_dispatcher().add_listener([this](const isobus::VirtualTerminalClient::VTKeyEvent &event) {
 		log("VT") << "Button event, key=" << static_cast<int>(event.keyNumber) << std::endl;
-		if (simulate && isobus::VirtualTerminalClient::KeyActivationCode::ButtonUnlatchedOrReleased == event.keyEvent)
+		if (isobus::VirtualTerminalClient::KeyActivationCode::ButtonUnlatchedOrReleased == event.keyEvent)
 		{
 			const std::lock_guard<std::mutex> lock(vtEventsMutex);
 			pendingVtKeys.push_back(event.objectID);
 		}
 	});
 	vtClient->get_vt_change_numeric_value_event_dispatcher().add_listener([this](const isobus::VirtualTerminalClient::VTChangeNumericValueEvent &event) {
-		if (SetNmea == event.objectID || SetTecu == event.objectID || SetScOnConnect == event.objectID || SetScOnField == event.objectID || (simulate && TestSpeed == event.objectID))
+		if (SetNmea == event.objectID || SetTecu == event.objectID || SetScOnConnect == event.objectID || SetScOnField == event.objectID || TestSpeed == event.objectID)
 		{
 			const std::lock_guard<std::mutex> lock(vtEventsMutex);
 			pendingVtValues[event.objectID] = event.value;
@@ -186,10 +200,12 @@ void Application::update_vt_client()
 void Application::process_vt_events()
 {
 	std::vector<std::uint16_t> keys;
+	std::vector<SettingsKeyEvent> settingsKeys;
 	std::map<std::uint16_t, std::uint32_t> values;
 	{
 		const std::lock_guard<std::mutex> lock(vtEventsMutex);
 		keys.swap(pendingVtKeys);
+		settingsKeys.swap(pendingSettingsKey);
 		values.swap(pendingVtValues);
 	}
 	for (const auto &[objectID, value] : values)
@@ -199,6 +215,21 @@ void Application::process_vt_events()
 	// Queued VT commands survive a reconnect, so a press from before a VT timeout would change the mask in the next session
 	if (vtClient->get_is_connected())
 	{
+		for (const SettingsKeyEvent &e : settingsKeys)
+		{
+			if (!developerMode.settings_key(e.activation, e.ms))
+			{
+				continue;
+			}
+			if (developerMode.is_on())
+			{
+				leave_developer_mode("Settings held 5 s");
+			}
+			else
+			{
+				enter_developer_mode();
+			}
+		}
 		for (const std::uint16_t key : keys)
 		{
 			handle_vt_soft_key(key);
@@ -208,6 +239,10 @@ void Application::process_vt_events()
 
 void Application::handle_vt_soft_key(std::uint16_t objectID)
 {
+	if (KeySettings != objectID)
+	{
+		developerRefusal.clear();
+	}
 	switch (objectID)
 	{
 		case KeyHome:
@@ -240,13 +275,14 @@ void Application::handle_vt_soft_key(std::uint16_t objectID)
 			add_event({ "", "All off requested", "All off pressed on the alarm", UiColour::Grey });
 			break;
 		default:
-			if (simulate && objectID >= TapButton0 && objectID < TapButton0 + MAX_UI_SECTIONS)
+			if (developerMode.is_on() && objectID >= TapButton0 && objectID < TapButton0 + MAX_UI_SECTIONS)
 			{
 				const auto section = static_cast<std::uint8_t>(objectID - TapButton0);
 				if (section < barSections && barSections <= MAX_UI_SECTIONS)
 				{
-					tcServer->toggle_section_forced_off(section);
-					log("VT") << "Simulation: section " << section + 1 << " tapped" << std::endl;
+					developerMode.toggle_section(section);
+					feed_developer_demand();
+					log("VT") << "Developer mode: section " << section + 1 << (developerMode.demand()[section] ? " on" : " off") << std::endl;
 				}
 			}
 			break;
@@ -257,12 +293,12 @@ void Application::handle_vt_numeric_value(std::uint16_t objectID, std::uint32_t 
 {
 	if (TestSpeed == objectID)
 	{
-		if (simulate)
+		if (developerMode.is_on())
 		{
 			// TestSpeed is in 0.1 km/h; 0.1 km/h = 1000/36 mm/s
-			testSpeedMmPerS = static_cast<std::int32_t>(static_cast<std::uint64_t>(value) * 1000 / 36);
-			set_tecu_speed(testSpeedMmPerS);
-			log("VT") << "Simulation: test speed " << testSpeedMmPerS << " mm/s" << std::endl;
+			const auto speedMmPerS = static_cast<std::int32_t>(static_cast<std::uint64_t>(value) * 1000 / 36);
+			set_tecu_speed(speedMmPerS);
+			log("VT") << "Developer mode: test speed " << speedMmPerS << " mm/s" << std::endl;
 			vtCommands->remember_number(TestSpeed, value);
 		}
 		return;
@@ -364,17 +400,19 @@ void Application::handle_vt_disconnected()
 			vtCommands->remember_string(SectionsNumber0 + i, "");
 		}
 		barSections = 0xFF;
-		if (testSpeedMmPerS > 0)
+		if (developerMode.is_on())
 		{
-			testSpeedMmPerS = 0;
-			set_tecu_speed(0);
+			leave_developer_mode("The VT disconnected");
 		}
+		developerMode.reset_key();
+		developerRefusal.clear();
 		alarmShown = false;
 		alarmRaisedThisLoss = false;
 		vtDataMask = MaskHome;
 		{
 			const std::lock_guard<std::mutex> lock(vtEventsMutex);
 			pendingVtKeys.clear();
+			pendingSettingsKey.clear();
 		}
 	}
 }
@@ -422,7 +460,7 @@ void Application::update_events()
 		aogSeen = true;
 		add_event({ "", "AgOpenGPS connected", "This PC " + udpConnections->get_local_ip_address(), UiColour::Green });
 	}
-	else if (aogSeen && !connected && !aogLostAtMs)
+	else if (aogSeen && !connected && !aogLostAtMs && !developerMode.is_on())
 	{
 		aogLostAtMs = lastAogPacketMs;
 		std::uint32_t sectionsOn = 0;
@@ -499,7 +537,8 @@ void Application::update_mismatch_events(const std::vector<SectionView> &views, 
 		{
 			events.resolve(key(i));
 			mismatchSinceMs[i] = nowMs - SectionMismatchTracker::HOLD_MS;
-			add_event({ "", "Section " + number + " not following", SectionView::ShouldBeOn == views[i] ? "AgOpenGPS asks on, the implement reports off" : "AgOpenGPS asks off, the implement reports on", UiColour::Red, key(i), true });
+			const std::string asker = developerMode.is_on() ? "The TC" : "AgOpenGPS";
+			add_event({ "", "Section " + number + " not following", asker + (SectionView::ShouldBeOn == views[i] ? " asks on, the implement reports off" : " asks off, the implement reports on"), UiColour::Red, key(i), true });
 		}
 		else if (mismatched(was) && !mismatched(views[i]))
 		{
@@ -537,7 +576,7 @@ UiInputs Application::gather_ui_inputs(ClientState *implement, std::uint64_t imp
 	inputs.xteRaw = lastXteValue;
 	inputs.tcAddressOk = tcCF && tcCF->get_address_valid() && (tcCF->get_address() == PREFERRED_TC_ADDRESS);
 	inputs.tecuClaimFailed = tecuClaimFailed;
-	inputs.testSpeedMmPerS = testSpeedMmPerS;
+	inputs.developerMode = developerMode.is_on();
 	inputs.aogSubnet = subnet_text(settings->get_subnet());
 	inputs.pcOnAogSubnet = udpConnections->has_address_on_subnet();
 	inputs.pcAddress = udpConnections->get_pc_address();
@@ -567,7 +606,7 @@ UiInputs Application::gather_ui_inputs(ClientState *implement, std::uint64_t imp
 	}
 
 	const bool aogConnected = inputs.aogSilentMs && (*inputs.aogSilentMs < AOG_CONNECTED_MS);
-	const bool checking = inputs.sectionControlOn && aogConnected && inputs.sectionDemandArriving;
+	const bool checking = inputs.sectionControlOn && (inputs.developerMode || (aogConnected && inputs.sectionDemandArriving));
 	inputs.sections = mismatchTracker.update(setpoint, actual, checking, isobus::SystemTiming::get_timestamp_ms());
 	return inputs;
 }
@@ -590,10 +629,14 @@ void Application::update_vt_pages(bool full)
 	update_vt_events();
 	update_vt_devices(implement, implement ? shown->first : nullptr);
 	update_vt_settings();
-	if (simulate)
+	const bool developer = developerMode.is_on();
+	vtCommands->shown(DeveloperGroup, developer);
+	vtCommands->shown(DeveloperTapLayer, developer);
+	vtCommands->attribute(HeaderBar, RECTANGLE_FILL_ATTRIBUTE, developer ? FillDeveloper : FillDark);
+	vtCommands->background(WorkingSet, developer ? DEVELOPER_TILE_COLOUR : WORKING_SET_COLOUR);
+	if (!developer)
 	{
-		vtCommands->shown(SimGroup, true);
-		vtCommands->shown(TapLayer, true);
+		vtCommands->number(TestSpeed, 0);
 	}
 }
 
@@ -616,7 +659,7 @@ void Application::update_vt_home(const UiStatus &status, ClientState *implement)
 	vtCommands->string(HomeSectionsCount, "Sections " + std::to_string(status.sectionsReportedOn) + "/" + std::to_string(sectionCount), HomeSectionsCount_LEN);
 	vtCommands->string(HomeWidth, widthMm > 0 ? "Working width " + format_metres(widthMm) : "", HomeWidth_LEN);
 	const bool aogConnected = (UiColour::Green == status.aog.colour);
-	vtCommands->string(HomeSpeed, (testSpeedMmPerS > 0 || aogConnected) ? format_speed(testSpeedMmPerS > 0 ? testSpeedMmPerS : lastSpeedValue) : "-- km/h", HomeSpeed_LEN);
+	vtCommands->string(HomeSpeed, (developerMode.is_on() || aogConnected) ? format_speed(lastSpeedValue) : "-- km/h", HomeSpeed_LEN);
 
 	// The problem box is drawn over the hint, so the hint keeps its last text while the box is up
 	if (status.problem.empty())
@@ -690,7 +733,7 @@ void Application::update_vt_sections(const UiStatus &status, ClientState *implem
 	vtCommands->string(SectionsWidth, width, SectionsWidth_LEN);
 	vtCommands->attribute(RowSectionsOnDot, FILL_ATTRIBUTE, fill_for(status.sectionsOn.colour));
 	vtCommands->string(RowSectionsOnValue, status.sectionsOn.text, RowSectionsOnValue_LEN);
-	vtCommands->string(SectionsHint, status.problem.empty() ? sections_hint(simulate, tcServer->get_forced_off_sections(), sectionCount) : "", SectionsHint_LEN);
+	vtCommands->string(SectionsHint, status.problem.empty() ? (developerMode.is_on() ? "Developer mode: tap a section to switch it." : "Filled is on, empty is off, as the implement reports.") : "", SectionsHint_LEN);
 }
 
 void Application::update_vt_bars(const std::vector<SectionView> &views, bool full)
@@ -772,14 +815,14 @@ void Application::layout_vt_bars(std::uint8_t sections)
 	const bool numbersBelow = sections > 0 && !layout.numbersInside;
 	ok &= vtCommands->position(SectionsWidth, MaskSections, 16, numbersBelow ? 222 : 214);
 
-	if (simulate)
+	if (developerMode.is_on())
 	{
 		for (std::uint8_t i = 0; i < MAX_UI_SECTIONS; ++i)
 		{
 			ok &= vtCommands->size(TapButton0 + i, i < sections ? width : 0, i < sections ? 40 : 0);
 			if (i < sections)
 			{
-				ok &= vtCommands->position(TapButton0 + i, TapLayer, layout.x[i], 0);
+				ok &= vtCommands->position(TapButton0 + i, DeveloperTapLayer, layout.x[i], 0);
 			}
 		}
 	}
@@ -882,6 +925,7 @@ void Application::update_vt_settings()
 	vtCommands->number(SetTecu, settings->is_tecu_enabled());
 	vtCommands->number(SetNmea, settings->is_nmea_send_enabled());
 	vtCommands->string(SetTecuDetail, speedMessagesInterface && !settings->is_tecu_enabled() ? "Stays on until the task controller restarts" : "Applies after a restart", SetTecuDetail_LEN);
+	vtCommands->string(SetHint, developerRefusal.empty() ? "Changes are saved straight away." : developerRefusal, SetHint_LEN);
 	vtCommands->string(SetAbout1, to_latin1("AOG Task Controller " + std::string(git_Describe())), SetAbout1_LEN);
 	vtCommands->string(SetAbout2, to_latin1("AgOpenGPS network " + subnet_text(settings->get_subnet()) + ".x · This PC " + (udpConnections->has_address_on_subnet() ? udpConnections->get_local_ip_address() : "not on it")), SetAbout2_LEN);
 }

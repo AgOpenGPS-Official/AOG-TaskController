@@ -14,7 +14,7 @@ by guessing, and a wrong guess has already sent work in the wrong direction once
 | **log writer** | the first `log()` call (`async_log.cpp`) | Writes queued log lines to `std::cout` (and the `--log2file` copy) |
 
 Application code runs on main, with two small exceptions on the stack threads: the VT event
-listeners, which only store the event for main (the button listener only logs), and the stack log
+listeners, which only store the event for main, and the stack log
 sink `CustomLogger::sink_CAN_stack_log`, which only writes to the thread-safe `async_log::stream()`.
 
 ## Which thread runs a callback
@@ -27,11 +27,13 @@ sink `CustomLogger::sink_CAN_stack_log`, which only writes to the thread-safe `a
   the stack handles that PGN inline on the stack update thread, with no override involved.
 - **VT event listeners: stack update thread.** `VirtualTerminalClient::process_rx_message` is a PGN
   callback and calls the soft-key, button and numeric-value dispatchers inline, so the three
-  listeners in `setup_vt_client()` run there, as the frame is processed. The soft-key and
-  numeric-value listeners only store the event under `vtEventsMutex`: the last soft key, and the
-  latest value of each config checkbox. `process_vt_events()` handles them on main from
-  `update_vt_client()`, and drops a soft key that arrives while the VT is disconnected. A new
-  listener that touches app state does the same.
+  listeners in `setup_vt_client()` run there, as the frame is processed. They only store the event
+  under `vtEventsMutex` (the button listener also logs it): released soft keys and buttons in order,
+  every Settings key activation with its time, and the latest value of each config checkbox.
+  `process_vt_events()` handles them on main from `update_vt_client()`: values first, then the
+  Settings activations, then the other keys, so in one batch a Settings hold is decided before a page
+  change queued with it. It drops the keys that arrive while the VT is disconnected. A new listener
+  that touches app state does the same.
 - **Raw PGN callbacks** (`add_global_parameter_group_number_callback`,
   `add_any_control_function_parameter_group_number_callback`): the stack update thread, the only
   thread that calls `CANNetwork.update()`. The start-up wait loops only sleep and poll
