@@ -68,6 +68,7 @@ AOG-TaskController reads its configuration from a `settings.json` file located i
 | `sectionControlOnFieldOpen` | `bool` | `true` | Switches section control on when AOG opens a field (a new field name, PGN 0xF3; with AOG versions that do not send the field name, section states, PGN 229, starting after a gap of more than 2 s), as if AOG's SC button was pressed. |
 | `announceTcGeo` | `bool` | `false` | Announces TC-GEO without position-based control (TC version option bit 1, and TC-GEO in PGN 64654, no polygon maps): the TC sends the rate setpoints from RateController. Some implements only take rates from a TC that announces it. Takes effect after restart. |
 | `tcVersion` | `integer` | `3` | Task Controller version code, from `0` through `4`; `3` is Second Edition Draft. |
+| `tcNumber` | `integer` | `1` | Task Controller number, `1`–`32` (ISO 11783-10: the TC NAME's function instance + 1). Set `2` or higher when the tractor already has a TC, so implements can tell the two apart. `0` picks the first number no other TC on the bus has, which adds about 1.4 s to startup. Takes effect after restart. |
 | `languageCode` | `string` | `"en"` | Two-character language code advertised on ISOBUS. |
 | `countryCode` | `string` | `"US"` | Two-character country code advertised on ISOBUS. |
 
@@ -81,6 +82,7 @@ AOG-TaskController reads its configuration from a `settings.json` file located i
   "aogHeartbeatEnabled": true,
   "vtEnabled": true,
   "tcVersion": 3,
+  "tcNumber": 1,
   "languageCode": "en",
   "countryCode": "US"
 }
