@@ -1,0 +1,151 @@
+# Unit and integration tests, on GoogleTest like AgIsoStack++. Each TEST shows
+# up in CTest on its own, so a failure names the case that broke.
+
+include(FetchContent)
+FetchContent_Declare(
+  googletest
+  GIT_REPOSITORY https://github.com/google/googletest.git
+  GIT_TAG v1.17.0)
+# Windows: use the same runtime library as the rest of the build.
+set(gtest_force_shared_crt
+    ON
+    CACHE BOOL "" FORCE)
+set(INSTALL_GTEST
+    OFF
+    CACHE BOOL "" FORCE)
+set(BUILD_GMOCK
+    OFF
+    CACHE BOOL "" FORCE)
+FetchContent_MakeAvailable(googletest)
+
+include(GoogleTest)
+
+set(AOG_TC_ROOT ${CMAKE_CURRENT_LIST_DIR}/..)
+set(STACK_LIBS isobus::Isobus isobus::Utility)
+
+# All test executables, so CI can build them with one target.
+add_custom_target(aog_tc_tests COMMENT "Built every test executable")
+
+# Adds a GoogleTest executable with the project's include path and registers
+# each of its TESTs with CTest. Usage: aog_tc_add_test(name SOURCES ...
+# [LIBRARIES ...] [INCLUDES ...] [DEFINITIONS ...] [PROPERTIES ...]) where
+# PROPERTIES are set on every discovered test.
+function(aog_tc_add_test name)
+  cmake_parse_arguments(
+    ARG "" "" "SOURCES;LIBRARIES;INCLUDES;DEFINITIONS;PROPERTIES" ${ARGN})
+  add_executable(${name} ${ARG_SOURCES})
+  target_compile_features(${name} PRIVATE cxx_std_20)
+  set_target_properties(${name} PROPERTIES CXX_EXTENSIONS OFF)
+  target_include_directories(${name} PRIVATE ${AOG_TC_ROOT}/include
+                                             ${ARG_INCLUDES})
+  target_compile_definitions(${name} PRIVATE ${ARG_DEFINITIONS})
+  target_link_libraries(${name} PRIVATE GTest::gtest_main ${ARG_LIBRARIES})
+  add_dependencies(aog_tc_tests ${name})
+  # PRE_TEST lists the cases when CTest runs, so cross-compiled or slow-to-start
+  # executables do not break the build.
+  gtest_discover_tests(${name} DISCOVERY_MODE PRE_TEST
+                       PROPERTIES ${ARG_PROPERTIES})
+endfunction()
+
+aog_tc_add_test(aog_packet_parser_tests SOURCES aog_packet_parser_tests.cpp)
+
+aog_tc_add_test(distance_counter_tests SOURCES distance_counter_tests.cpp)
+
+aog_tc_add_test(async_log_tests SOURCES async_log_tests.cpp
+                ${AOG_TC_ROOT}/src/async_log.cpp LIBRARIES Threads::Threads)
+
+aog_tc_add_test(
+  section_demand_tests
+  SOURCES
+  section_demand_tests.cpp
+  ${AOG_TC_ROOT}/src/section_demand.cpp
+  ${AOG_TC_ROOT}/src/async_log.cpp
+  LIBRARIES
+  Threads::Threads)
+
+aog_tc_add_test(
+  tc_quiet_period_tests
+  SOURCES
+  tc_quiet_period_tests.cpp
+  ${AOG_TC_ROOT}/src/tc_quiet_period.cpp
+  ${AOG_TC_ROOT}/src/async_log.cpp
+  LIBRARIES
+  Threads::Threads)
+
+aog_tc_add_test(element_hierarchy_tests SOURCES element_hierarchy_tests.cpp
+                LIBRARIES ${STACK_LIBS})
+
+aog_tc_add_test(
+  tractor_facilities_tests
+  SOURCES
+  tractor_facilities_tests.cpp
+  ${AOG_TC_ROOT}/src/tractor_facilities.cpp
+  LIBRARIES
+  ${STACK_LIBS}
+  isobus::HardwareIntegration)
+
+# Sharing the bus with other Tractor ECUs (ISO 11783-9 4.4.2.1)
+aog_tc_add_test(
+  tecu_coexistence_tests
+  SOURCES
+  tecu_coexistence_tests.cpp
+  ${AOG_TC_ROOT}/src/tecu_coexistence.cpp
+  ${AOG_TC_ROOT}/src/tractor_facilities.cpp
+  LIBRARIES
+  ${STACK_LIBS}
+  isobus::HardwareIntegration)
+
+# The VT text capacities come from the pool header.
+aog_tc_add_test(
+  ui_status_tests
+  SOURCES
+  ui_status_tests.cpp
+  ${AOG_TC_ROOT}/vt/src/ui_status.cpp
+  INCLUDES
+  ${AOG_TC_ROOT}/vt/include
+  ${AOG_TC_ROOT}/vt/pool)
+
+aog_tc_add_test(
+  vt_command_cache_tests
+  SOURCES
+  vt_command_cache_tests.cpp
+  LIBRARIES
+  ${STACK_LIBS}
+  INCLUDES
+  ${AOG_TC_ROOT}/vt/include)
+
+# A stack TaskControllerClient connected to MyTCServer over a virtual CAN bus on
+# a fake clock, one parameterized case per pool shape. The TC reads its settings
+# from the config directory, so it gets one of its own instead of the
+# developer's.
+aog_tc_add_test(
+  tc_virtual_implement_tests
+  SOURCES
+  tc_virtual_implement_tests.cpp
+  ${AOG_TC_ROOT}/src/task_controller.cpp
+  ${AOG_TC_ROOT}/src/settings.cpp
+  ${AOG_TC_ROOT}/src/async_log.cpp
+  LIBRARIES
+  ${STACK_LIBS}
+  isobus::HardwareIntegration
+  Threads::Threads
+  nlohmann_json::nlohmann_json
+  DEFINITIONS
+  PROJECT_VERSION="${PROJECT_VERSION}"
+  PROJECT_NAME="${PROJECT_NAME}"
+  PROPERTIES
+  TIMEOUT
+  60
+  ENVIRONMENT
+  "XDG_CONFIG_HOME=${CMAKE_CURRENT_BINARY_DIR}/tc_virtual_implement_config")
+
+# The real pool must pass, and a deliberately broken one must be caught.
+aog_tc_add_test(
+  object_pool_tests
+  SOURCES
+  object_pool_tests.cpp
+  LIBRARIES
+  ${STACK_LIBS}
+  DEFINITIONS
+  AOG_TC_IOP_PATH="${AOG_TC_IOP_SOURCE}"
+  MALFORMED_IOP_PATH="${CMAKE_CURRENT_LIST_DIR}/testdata/malformed_pool.iop")
