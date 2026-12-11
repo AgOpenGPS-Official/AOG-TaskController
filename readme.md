@@ -89,7 +89,7 @@ AOG-TaskController reads its configuration from a `settings.json` file located i
 
 ### Virtual Terminal compatibility
 
-The VT object pool is embedded in the executable and automatically scales from its authored 480-pixel data mask and 80-pixel softkey designator to the connected terminal. It uses five virtual navigation softkeys. A VT with fewer than five physical keys must support softkey paging.
+The VT object pool is embedded in the executable and automatically scales from its authored 480-pixel data mask and 80-pixel softkey designator to the connected terminal. It uses six virtual navigation softkeys. A VT with fewer than six physical keys must support softkey paging.
 
 The application logs the detected VT version, screen size, softkey dimensions, and virtual/physical softkey counts. If a detected VT does not connect within 30 seconds, check those values and clear the terminal's stored/cached object pools before retrying.
 

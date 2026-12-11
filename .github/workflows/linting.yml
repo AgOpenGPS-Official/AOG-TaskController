@@ -13,7 +13,7 @@ jobs:
           clang-format-version: 16
           # Some files can be excluded from the clang-format style check, like 3rd party driver files,
           # as their licenses may not allow us to modify them, such as if they are LGPL licensed.
-          # AOG_TC.iop.h is generated/exported by ISO-Designer, so it is not hand-formatted.
+          # AOG_TC.iop.h is generated, so it is not hand-formatted.
           exclude-regex: ^.*AOG_TC\.iop\.h$
   cmake-format:
     name: cmake-format style
