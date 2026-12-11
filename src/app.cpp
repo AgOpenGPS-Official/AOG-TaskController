@@ -1080,25 +1080,53 @@ void Application::setup_udp_connections()
 		else if (pgn == 0xF3) // 243 - Field name, empty when the field is closed
 		{
 			lastAogPacketMs = isobus::SystemTiming::get_timestamp_ms();
-			const std::string fieldName(data.begin(), data.end());
 			aogSendsFieldName = true;
+
+			// The whole payload IS the UTF-8 field name — no length prefix, no offset.
+			// Confirmed against a live packet: a documented "length byte at offset 4,
+			// name at offset 5+" layout does not match what AOG actually sends — the
+			// payload was exactly N raw UTF-8 name bytes, nothing else. An empty
+			// payload means the field is closed.
 			// The stack sends the latest value, at most every 200 ms, so a close and reopen inside that window reaches clients as one unbroken 1
-			tcServer->set_task_totals_active(!fieldName.empty());
-			if (fieldName.empty())
+			tcServer->set_task_totals_active(!data.empty());
+			if (data.empty())
 			{
 				if (!openFieldName.empty())
 				{
 					log("Field") << "AOG closed field '" << openFieldName << "'" << std::endl;
 					add_event({ "", "Field closed", openFieldName, UiColour::Grey });
-					openFieldName.clear();
+				}
+				openFieldName.clear();
+				// Invalidate any in-flight track context immediately — broadcasting
+				// DDI 508 without a field to scope it to would defeat the point of the
+				// field index folded into it below.
+				currentTrackContext.valid = false;
+			}
+			else
+			{
+				// AOG caps the name at 248 bytes, and a UDP packet's length byte allows at most 255
+				std::string fieldName(reinterpret_cast<const char *>(data.data()), data.size());
+				if (fieldName != openFieldName)
+				{
+					openFieldName = fieldName;
+					currentFieldIndex = fieldRegistry.get_or_assign_index(fieldName);
+					log("Field") << "AOG opened field '" << openFieldName << "' (index " << currentFieldIndex << ")" << std::endl;
+					add_event({ "", "Field opened", fieldName, UiColour::Grey });
+					on_aog_field_opened("opened field '" + fieldName + "'");
 				}
 			}
-			else if (fieldName != openFieldName)
+		}
+		else if (pgn == 0xF4) // 244 - Guidance Track Context
+		{
+			lastAogPacketMs = isobus::SystemTiming::get_timestamp_ms();
+
+			// An accepted packet replaces the context, including valid=false (guidance off / no active
+			// track) so the TC stops broadcasting it. A rejected one (short, duplicate, out of order)
+			// keeps the current context until AOG's next packet, at most a second later.
+			// The field index is folded in when sending (scoped_track_context()), so it follows field changes.
+			if (const auto parsed = trackProvider.parse(data))
 			{
-				openFieldName = fieldName;
-				log("Field") << "AOG opened field '" << fieldName << "'" << std::endl;
-				add_event({ "", "Field opened", fieldName, UiColour::Grey });
-				on_aog_field_opened("opened field '" + fieldName + "'");
+				currentTrackContext = *parsed;
 			}
 		}
 		else if (pgn == 0xF2 && data.size() >= 6) // Process Data
@@ -1129,6 +1157,7 @@ void Application::setup_udp_connections()
 			else if (identifier == isobus::DataDescriptionIndex::GuidanceLineDeviation)
 			{
 				lastXteValue = value;
+				lineDeviationMm = aog_line_deviation_to_mm(value);
 				std::int32_t xte = value / 1000; // Convert from mm to m
 				static const std::uint8_t xteMode = 0b00000001;
 				xteSid = xteSid % 253 + 1;
@@ -1512,7 +1541,55 @@ bool Application::update()
 		lastGnssSendMs = isobus::SystemTiming::get_timestamp_ms();
 	}
 
+	// Send guidance track data (DDI 507-511, 513) to implements every 250 ms
+	static std::uint32_t lastTrackSendMs = 0;
+	if (tcServer && isobus::SystemTiming::time_expired_ms(lastTrackSendMs, 250))
+	{
+		// While AOG is disconnected nothing is sent, so implements see the updates stop. Sequence
+		// tracking restarts, in case AOG did, and the line deviation is dropped until AOG sends a new one.
+		const bool aogConnectedNow = is_aog_connected();
+		if (!aogConnectedNow && aogWasConnectedForTrack)
+		{
+			trackProvider.reset(); // Treat next packet as fresh start after the gap
+			lineDeviationMm.reset();
+		}
+		aogWasConnectedForTrack = aogConnectedNow;
+
+		if (aogConnectedNow)
+		{
+			tcServer->send_guidance_track_data(scoped_track_context(), lineDeviationMm);
+		}
+		lastTrackSendMs = isobus::SystemTiming::get_timestamp_ms();
+	}
+
 	return true;
+}
+
+GuidanceTrackContext Application::scoped_track_context() const
+{
+	// AOG's own guidance reference ID (see GuidanceTrackProvider) is only unique
+	// within whichever field AOG currently has open — fold in the field's own
+	// persistent index (upper 16 bits) so DDI 508 is unique across fields too.
+	// Without an active field, there's nothing to scope the ID to — don't send it.
+	GuidanceTrackContext scoped = currentTrackContext;
+	if (scoped.valid)
+	{
+		if (!openFieldName.empty())
+		{
+			scoped.guidanceReferenceLineId = (static_cast<std::uint32_t>(currentFieldIndex) << 16) |
+			  (scoped.guidanceReferenceLineId & 0xFFFFu);
+		}
+		else
+		{
+			scoped.valid = false;
+		}
+	}
+	return scoped;
+}
+
+bool Application::is_aog_connected() const
+{
+	return (lastAogPacketMs != 0) && !isobus::SystemTiming::time_expired_ms(lastAogPacketMs, AOG_CONNECTION_TIMEOUT_MS);
 }
 
 void Application::send_rate_actuals()

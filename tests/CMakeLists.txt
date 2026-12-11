@@ -51,6 +51,15 @@ aog_tc_add_test(aog_packet_parser_tests SOURCES aog_packet_parser_tests.cpp)
 
 aog_tc_add_test(distance_counter_tests SOURCES distance_counter_tests.cpp)
 
+aog_tc_add_test(
+  guidance_track_tests
+  SOURCES
+  guidance_track_tests.cpp
+  ${AOG_TC_ROOT}/src/guidance_track_context.cpp
+  ${AOG_TC_ROOT}/src/async_log.cpp
+  LIBRARIES
+  Threads::Threads)
+
 aog_tc_add_test(async_log_tests SOURCES async_log_tests.cpp
                 ${AOG_TC_ROOT}/src/async_log.cpp LIBRARIES Threads::Threads)
 
