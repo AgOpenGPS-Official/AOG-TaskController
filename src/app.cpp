@@ -1074,80 +1074,49 @@ Application::ImplementDetails Application::derive_implement_details(ClientState 
 
 void Application::start_tc_quiet_period(const std::string &reason)
 {
-	tcQuietUntilMs = isobus::SystemTiming::get_timestamp_ms() + TC_QUIET_PERIOD_MS;
-	tcQuiet = true;
+	tcQuiet.start(reason, isobus::SystemTiming::get_timestamp_ms());
 	tcServer->set_quiet(true);
-	log("TC") << "Holding TC Status for " << TC_QUIET_PERIOD_MS << " ms (" << reason
-	          << ") so connected implements drop their connection and reconnect" << std::endl;
 }
 
 bool Application::is_tc_quiet()
 {
-	if (!tcQuiet)
+	if (tcQuiet.end_if_over(isobus::SystemTiming::get_timestamp_ms()))
 	{
-		return false;
+		tcServer->set_quiet(false);
 	}
-	// Signed difference so the comparison survives timestamp wrap-around
-	if (static_cast<std::int32_t>(isobus::SystemTiming::get_timestamp_ms() - tcQuietUntilMs) < 0)
-	{
-		return true;
-	}
-	tcQuiet = false;
-	tcServer->set_quiet(false);
-	log("TC") << "Quiet period over, sending TC Status again" << std::endl;
-	return false;
+	return tcQuiet.is_quiet();
 }
 
 void Application::recover_stale_clients(const std::vector<std::shared_ptr<isobus::ControlFunction>> &candidates)
 {
-	// A client that reconnected gets its full number of recovery attempts back for a later stale episode
-	if (!staleClientRecoveries.empty())
+	if (tcQuiet.has_recoveries())
 	{
 		for (const auto &connected : tcServer->get_clients()) // snapshot copy — see get_clients()'s declaration
 		{
 			if (nullptr != connected.first)
 			{
-				staleClientRecoveries.erase(connected.first->get_NAME().get_full_name());
+				tcQuiet.reconnected(connected.first->get_NAME().get_full_name());
 			}
 		}
 	}
 
+	const std::uint32_t nowMs = isobus::SystemTiming::get_timestamp_ms();
 	for (const auto &client : tcServer->find_stale_clients(candidates))
 	{
 		const std::uint64_t name = client->get_NAME().get_full_name();
-		std::ostringstream clientText;
-		clientText << "0x" << std::hex << std::uppercase << std::setw(2) << std::setfill('0') << static_cast<int>(client->get_address())
-		           << " (NAME " << std::dec << name << ")";
-
-		if (staleClientRecoveryStarted &&
-		    !isobus::SystemTiming::time_expired_ms(lastStaleClientRecoveryMs, STALE_CLIENT_RECOVERY_COOLDOWN_MS))
+		const std::string clientText = format_hex_address(client->get_address()) + " (NAME " + std::to_string(name) + ")";
+		switch (tcQuiet.recover(name, clientText, nowMs))
 		{
-			continue; // Give the clients of the last quiet period time to reconnect
-		}
-
-		auto &recoveries = staleClientRecoveries[name];
-		if (recoveries >= MAX_STALE_CLIENT_RECOVERIES)
-		{
-			if (MAX_STALE_CLIENT_RECOVERIES == recoveries)
-			{
-				log("TC") << "Client " << clientText.str() << " is still talking to us without being connected after "
-				          << static_cast<int>(MAX_STALE_CLIENT_RECOVERIES)
-				          << " quiet periods; giving up. Power-cycle the implement to reconnect it." << std::endl;
+			case TcQuietPeriod::Recovery::Wait:
+				break;
+			case TcQuietPeriod::Recovery::GiveUp:
 				send_hardware_message("Implement not reconnecting: power-cycle it", 20, HW_MSG_ALERT);
-				recoveries++; // Log once
-			}
-			continue;
+				break;
+			case TcQuietPeriod::Recovery::Start:
+				send_hardware_message("Reconnecting implement", 5, HW_MSG_INFO);
+				start_tc_quiet_period("stale client " + clientText);
+				return; // One quiet period reconnects every client
 		}
-
-		recoveries++;
-		lastStaleClientRecoveryMs = isobus::SystemTiming::get_timestamp_ms();
-		staleClientRecoveryStarted = true;
-		log("TC") << "Client " << clientText.str() << " is talking to us as if connected, but it is not one of our clients "
-		          << "(it missed a TC restart or timeout). Reconnecting it, attempt " << static_cast<int>(recoveries)
-		          << " of " << static_cast<int>(MAX_STALE_CLIENT_RECOVERIES) << "." << std::endl;
-		send_hardware_message("Reconnecting implement", 5, HW_MSG_INFO);
-		start_tc_quiet_period("stale client " + clientText.str());
-		break; // One quiet period reconnects every client
 	}
 }
 

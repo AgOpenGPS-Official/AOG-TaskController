@@ -30,6 +30,7 @@
 #include "section_demand.hpp"
 #include "settings.hpp"
 #include "task_controller.hpp"
+#include "tc_quiet_period.hpp"
 #include "tractor_facilities.hpp"
 #include "udp_connections.hpp"
 #include "ui_status.hpp"
@@ -65,7 +66,7 @@ private:
 
 	void send_task_controller_status_message();
 
-	/// @brief Keeps the TC off the bus (no TC Status, no TC server update) for TC_QUIET_PERIOD_MS
+	/// @brief Keeps the TC off the bus (no TC Status, no TC server update) for TcQuietPeriod::DURATION_MS
 	/// @param reason Logged, so the log shows why clients are about to reconnect
 	void start_tc_quiet_period(const std::string &reason);
 	bool is_tc_quiet(); ///< Also ends an expired quiet period
@@ -150,17 +151,7 @@ private:
 	std::uint32_t lastJ1939SpeedTransmit = 0;
 	std::uint32_t lastTCStatusTransmit = 0;
 
-	/// Longer than the 6 s a client waits for TC Status before it drops the connection and starts over
-	static constexpr std::uint32_t TC_QUIET_PERIOD_MS = 6500;
-	/// Minimum time between two quiet periods started for stale clients, so reconnecting clients get time to finish
-	static constexpr std::uint32_t STALE_CLIENT_RECOVERY_COOLDOWN_MS = 30000;
-	/// A client still stale after this many quiet periods does not reconnect this way; stop disturbing the others
-	static constexpr std::uint8_t MAX_STALE_CLIENT_RECOVERIES = 3;
-	bool tcQuiet = false;
-	std::uint32_t tcQuietUntilMs = 0; ///< Valid while tcQuiet
-	bool staleClientRecoveryStarted = false;
-	std::uint32_t lastStaleClientRecoveryMs = 0; ///< Valid once staleClientRecoveryStarted
-	std::map<std::uint64_t, std::uint8_t> staleClientRecoveries; ///< Quiet periods started per client NAME, reset once it reconnects
+	TcQuietPeriod tcQuiet;
 	std::int32_t lastSpeedValue = 0;
 	std::optional<std::int32_t> lastXteValue; ///< nullopt until AOG sent one
 	std::int32_t testSpeedMmPerS = 0; ///< Shown instead of AOG's speed while above 0
