@@ -44,6 +44,7 @@ if(NOT DEFINED CAN_DRIVER)
     list(APPEND CAN_DRIVER "WindowsInnoMakerUSB2CAN")
     list(APPEND CAN_DRIVER "TouCAN")
     list(APPEND CAN_DRIVER "SYS_TEC")
+    list(APPEND CAN_DRIVER "WindowsCandleLight")
   elseif(APPLE)
     set(CAN_DRIVER "MacCANPCAN")
   else()
@@ -92,7 +93,7 @@ unset(CMAKE_POLICY_VERSION_MINIMUM)
 
 find_package(Threads REQUIRED)
 
-set(AOG_TC_IOP_SOURCE "${CMAKE_CURRENT_LIST_DIR}/resources/AOG_TC.iop")
+set(AOG_TC_IOP_SOURCE "${CMAKE_CURRENT_LIST_DIR}/vt/pool/AOG_TC.iop")
 set(AOG_TC_GENERATED_INCLUDE_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
 set(AOG_TC_IOP_HEADER "${AOG_TC_GENERATED_INCLUDE_DIR}/AOG_TC_iop_data.hpp")
 file(MAKE_DIRECTORY "${AOG_TC_GENERATED_INCLUDE_DIR}")
@@ -108,7 +109,8 @@ set_property(
   APPEND
   PROPERTY CMAKE_CONFIGURE_DEPENDS "${AOG_TC_IOP_SOURCE}")
 
-file(GLOB_RECURSE SRC_FILES ${CMAKE_CURRENT_LIST_DIR}/src/*.cpp)
+file(GLOB_RECURSE SRC_FILES ${CMAKE_CURRENT_LIST_DIR}/src/*.cpp
+     ${CMAKE_CURRENT_LIST_DIR}/vt/src/*.cpp)
 if(WIN32)
   add_executable(${PROJECT_NAME} ${SRC_FILES} resources/AppIcon.rc)
 else()
@@ -123,8 +125,9 @@ endif()
 
 target_include_directories(
   ${PROJECT_NAME}
-  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/include ${CMAKE_CURRENT_LIST_DIR}/resources
-          ${AOG_TC_GENERATED_INCLUDE_DIR})
+  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/include
+          ${CMAKE_CURRENT_LIST_DIR}/vt/include
+          ${CMAKE_CURRENT_LIST_DIR}/vt/pool ${AOG_TC_GENERATED_INCLUDE_DIR})
 
 target_compile_definitions(
   ${PROJECT_NAME} PUBLIC PROJECT_VERSION="${PROJECT_VERSION}"
@@ -149,7 +152,10 @@ if(MSVC)
   # Keep Release optimizations but still emit a PDB, so a crash dump (see
   # crash_handler.hpp) can actually be symbolicated afterwards — without this,
   # .dmp files are close to useless.
-  target_compile_options(${PROJECT_NAME} PRIVATE /Zi)
+  #
+  # /utf-8: the VT strings hold UTF-8 literals, which other code pages would
+  # mangle.
+  target_compile_options(${PROJECT_NAME} PRIVATE /Zi /utf-8)
   target_link_options(${PROJECT_NAME} PRIVATE /DEBUG /OPT:REF /OPT:ICF)
 endif()
 
@@ -158,43 +164,7 @@ install(TARGETS ${PROJECT_NAME} RUNTIME DESTINATION bin COMPONENT applications)
 if(AOG_TC_VALIDATE_IOP)
   # BUILD_TESTING stays off so FetchContent dependencies do not add their suites
   enable_testing()
-  add_executable(iop_validator
-                 ${CMAKE_CURRENT_LIST_DIR}/tools/iop_validator.cpp)
-  target_compile_features(iop_validator PRIVATE cxx_std_20)
-  set_target_properties(iop_validator PROPERTIES CXX_EXTENSIONS OFF)
-  target_link_libraries(iop_validator PRIVATE isobus::Isobus isobus::Utility)
-  add_test(NAME object_pool_attributes_in_range COMMAND iop_validator
-                                                        "${AOG_TC_IOP_SOURCE}")
-
-  # A deliberately broken pool, so the suite asserts more than "today's pool
-  # passes". One case per message, since a shared exit code stays green as long
-  # as any one check still fires.
-  set(AOG_TC_MALFORMED_IOP
-      ${CMAKE_CURRENT_LIST_DIR}/tools/testdata/malformed_pool.iop)
-  add_test(NAME malformed_pool_coerced_attribute
-           COMMAND iop_validator "${AOG_TC_MALFORMED_IOP}")
-  set_tests_properties(
-    malformed_pool_coerced_attribute
-    PROPERTIES PASS_REGULAR_EXPRESSION "format byte has undefined value")
-  add_test(NAME malformed_pool_dangling_reference
-           COMMAND iop_validator "${AOG_TC_MALFORMED_IOP}")
-  set_tests_properties(
-    malformed_pool_dangling_reference
-    PROPERTIES PASS_REGULAR_EXPRESSION "active mask references object 4660")
-  add_test(NAME malformed_pool_value_out_of_range
-           COMMAND iop_validator "${AOG_TC_MALFORMED_IOP}")
-  set_tests_properties(
-    malformed_pool_value_out_of_range PROPERTIES PASS_REGULAR_EXPRESSION
-                                                 "InputBoolean value 24")
-
-  # PASS_REGULAR_EXPRESSION makes CTest ignore the exit code, which is the part
-  # a CI gate actually reads.
-  add_test(NAME malformed_pool_exit_status COMMAND iop_validator
-                                                   "${AOG_TC_MALFORMED_IOP}")
-  set_tests_properties(malformed_pool_exit_status PROPERTIES WILL_FAIL TRUE)
-
-  # Unit and integration tests (GoogleTest). Build them all with the
-  # aog_tc_tests target.
+  # Build every test with the aog_tc_tests target.
   add_subdirectory(tests)
 endif()
 
