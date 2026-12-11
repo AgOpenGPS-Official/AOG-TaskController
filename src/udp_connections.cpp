@@ -21,7 +21,23 @@
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <netinet/in.h>
+#else
+#include <mstcpip.h> // SIO_UDP_CONNRESET
 #endif
+
+// Windows reports an ICMP "port unreachable" for an earlier send (e.g. PGN 0xF5 to a RateController that has
+// closed) as WSAECONNRESET on the socket's next receive, logged once a second as "An existing connection was
+// forcibly closed by the remote host". UDP has no connection, so that report is switched off.
+static void disable_udp_connection_reset(boost::asio::ip::udp::socket &socket)
+{
+#if defined(_WIN32)
+	BOOL report = FALSE;
+	DWORD bytesReturned = 0;
+	WSAIoctl(socket.native_handle(), SIO_UDP_CONNRESET, &report, sizeof(report), nullptr, 0, &bytesReturned, nullptr, nullptr);
+#else
+	(void)socket;
+#endif
+}
 
 namespace
 {
@@ -130,6 +146,7 @@ bool UdpConnections::open()
 	udpConnection.set_option(boost::asio::socket_base::broadcast(true));
 	udpConnection.set_option(boost::asio::socket_base::reuse_address(true));
 	udpConnection.non_blocking(true);
+	disable_udp_connection_reset(udpConnection);
 	// Wildcard bind: on Linux a socket bound to the LAN address never receives <subnet>.255 broadcasts or 127.0.0.1 traffic
 	udpConnection.bind(udp::endpoint(boost::asio::ip::address_v4::any(), 8888));
 	refresh_local_address();
@@ -169,6 +186,7 @@ void UdpConnections::handle_incoming_packets()
 		}
 
 		const auto senderAddress = sender_endpoint.address().to_v4();
+		lastSender = sender_endpoint; // for replies from the packet callback (get_last_sender)
 		const std::span<std::uint8_t> datagram(rxBuffer.data(), bytesReceived);
 		const auto result = aog_packet::parse_datagram(datagram, [&](std::uint8_t src, std::uint8_t pgn, std::span<std::uint8_t> data) {
 			// 0xC9 is taken from any sender: AgIO broadcasts it from every NIC, so it often comes from outside the current subnet
@@ -205,17 +223,7 @@ void UdpConnections::handle_incoming_packets()
 bool UdpConnections::send(std::uint8_t src, std::uint8_t pgn, std::span<std::uint8_t> data)
 {
 	std::array<std::uint8_t, 512> txBuffer;
-	std::size_t index = 0;
-
-	txBuffer[index++] = aog_packet::START_HIGH;
-	txBuffer[index++] = aog_packet::START_LOW;
-	txBuffer[index++] = src;
-	txBuffer[index++] = pgn;
-	txBuffer[index++] = data.size();
-	std::copy(data.begin(), data.end(), txBuffer.begin() + index);
-	index += data.size();
-
-	txBuffer[index] = aog_packet::crc({ txBuffer.data() + 2, index - 2 });
+	const std::size_t length = build_packet(txBuffer, src, pgn, data);
 
 	const auto subnet = settings->get_subnet();
 	const boost::asio::ip::address_v4 broadcast_address = boost::asio::ip::make_address_v4(std::to_string(subnet[0]) + "." +
@@ -225,7 +233,7 @@ bool UdpConnections::send(std::uint8_t src, std::uint8_t pgn, std::span<std::uin
 	const udp::endpoint broadcast_endpoint(broadcast_address, 9999);
 	try
 	{
-		udpConnection.send_to(boost::asio::buffer(txBuffer, index + 1), broadcast_endpoint);
+		udpConnection.send_to(boost::asio::buffer(txBuffer, length), broadcast_endpoint);
 	}
 	catch (const boost::system::system_error &)
 	{
@@ -322,4 +330,37 @@ void UdpConnections::handle_subnet_packet(std::uint8_t src, std::span<std::uint8
 	lastIgnoredSender.reset();
 	log() << "Subnet from AOG: " << int(subnet[0]) << "." << int(subnet[1]) << "." << int(subnet[2])
 	      << ", local address " << localAddress.to_string() << std::endl;
+}
+
+std::size_t UdpConnections::build_packet(std::array<std::uint8_t, 512> &txBuffer, std::uint8_t src, std::uint8_t pgn, std::span<std::uint8_t> data)
+{
+	std::size_t index = 0;
+	txBuffer[index++] = aog_packet::START_HIGH;
+	txBuffer[index++] = aog_packet::START_LOW;
+	txBuffer[index++] = src;
+	txBuffer[index++] = pgn;
+	txBuffer[index++] = static_cast<std::uint8_t>(data.size());
+	std::copy(data.begin(), data.end(), txBuffer.begin() + index);
+	index += data.size();
+	txBuffer[index] = aog_packet::crc({ txBuffer.data() + 2, index - 2 });
+	return index + 1;
+}
+
+bool UdpConnections::send_to(const udp::endpoint &endpoint, std::uint8_t src, std::uint8_t pgn, std::span<std::uint8_t> data)
+{
+	bool result = true;
+	std::array<std::uint8_t, 512> txBuffer;
+	const std::size_t length = build_packet(txBuffer, src, pgn, data);
+	boost::system::error_code errorCode;
+	udpConnection.send_to(boost::asio::buffer(txBuffer, length), endpoint, 0, errorCode);
+	if (errorCode)
+	{
+		result = false; // e.g. the receiver has gone; the caller sends again later
+	}
+	return result;
+}
+
+udp::endpoint UdpConnections::get_last_sender() const
+{
+	return lastSender;
 }
