@@ -10,6 +10,7 @@
 #include "logging_utils.hpp"
 #include "settings.hpp"
 
+#include "isobus/isobus/can_network_manager.hpp"
 #include "isobus/isobus/isobus_device_descriptor_object_pool_helpers.hpp"
 #include "isobus/isobus/isobus_task_controller_server.hpp"
 #include "isobus/utility/system_timing.hpp"
@@ -358,6 +359,88 @@ MyTCServer::MyTCServer(std::shared_ptr<isobus::InternalControlFunction> internal
                          .with_implement_section_control(), // We support section control
                        version)
 {
+}
+
+MyTCServer::~MyTCServer()
+{
+	if (staleClientDetectionStarted)
+	{
+		isobus::CANNetworkManager::CANNetwork.remove_any_control_function_parameter_group_number_callback(
+		  static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::ProcessData), on_process_data_for_stale_check, this);
+	}
+}
+
+void MyTCServer::start_stale_client_detection()
+{
+	if (!staleClientDetectionStarted)
+	{
+		isobus::CANNetworkManager::CANNetwork.add_any_control_function_parameter_group_number_callback(
+		  static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::ProcessData), on_process_data_for_stale_check, this);
+		staleClientDetectionStarted = true;
+	}
+}
+
+void MyTCServer::on_process_data_for_stale_check(const isobus::CANMessage &message, void *parentPointer)
+{
+	// Runs on the CAN thread: only collect here, the active client list is checked on the update() thread
+	auto server = static_cast<MyTCServer *>(parentPointer);
+	if ((nullptr == server) ||
+	    (isobus::CAN_DATA_LENGTH != message.get_data_length()) ||
+	    (nullptr == message.get_source_control_function()) ||
+	    (server->serverControlFunction != message.get_destination_control_function()))
+	{
+		return;
+	}
+
+	// A client sends these only once it considers itself connected
+	const auto command = static_cast<ProcessDataCommands>(message.get_data()[0] & 0x0F);
+	if ((ProcessDataCommands::ClientTask == command) ||
+	    (ProcessDataCommands::Value == command) ||
+	    (ProcessDataCommands::SetValueAndAcknowledge == command))
+	{
+		std::lock_guard<std::mutex> lock(server->staleCandidatesMutex);
+		if (server->staleCandidates.end() == std::find(server->staleCandidates.begin(), server->staleCandidates.end(), message.get_source_control_function()))
+		{
+			server->staleCandidates.push_back(message.get_source_control_function());
+		}
+	}
+}
+
+std::vector<std::shared_ptr<isobus::ControlFunction>> MyTCServer::take_stale_client_candidates()
+{
+	std::vector<std::shared_ptr<isobus::ControlFunction>> candidates;
+	std::lock_guard<std::mutex> lock(staleCandidatesMutex);
+	candidates.swap(staleCandidates);
+	return candidates;
+}
+
+std::vector<std::shared_ptr<isobus::ControlFunction>> MyTCServer::find_stale_clients(const std::vector<std::shared_ptr<isobus::ControlFunction>> &candidates)
+{
+	// The candidates were taken before update(), which has now processed everything that arrived before
+	// them, so a client that just reconnected is already active
+	std::vector<std::shared_ptr<isobus::ControlFunction>> staleClients;
+	for (const auto &candidate : candidates)
+	{
+		if (candidate->get_address_valid() && (nullptr == get_active_client(candidate)))
+		{
+			staleClients.push_back(candidate);
+		}
+	}
+	return staleClients;
+}
+
+void MyTCServer::clear_stale_clients()
+{
+	std::lock_guard<std::mutex> lock(staleCandidatesMutex);
+	staleCandidates.clear();
+}
+
+void MyTCServer::discard_queued_messages()
+{
+#if !defined CAN_STACK_DISABLE_THREADS && !defined ARDUINO
+	const std::lock_guard<std::mutex> lock(messagesMutex);
+#endif
+	rxMessageQueue.clear();
 }
 
 bool MyTCServer::activate_object_pool(std::shared_ptr<isobus::ControlFunction> partnerCF, ObjectPoolActivationError &activationError, ObjectPoolErrorCodes &objectPoolError, std::uint16_t &parentObjectIDOfFaultyObject, std::uint16_t &faultyObjectID)
@@ -921,56 +1004,65 @@ void MyTCServer::update_section_states(std::vector<bool> &sectionStates)
 	{
 		lastSectionDemandMs = 1; // 0 means "never"
 	}
-	for (auto &client : clients)
-	{
-		auto &state = client.second;
-		if (!state.is_section_control_enabled())
-		{
-			// According to standard, the section setpoint states should only be sent when in auto mode
-			continue;
-		}
+	send_changed_setpoints(sectionStates);
+}
 
-		// Skip clients that don't have any sections configured (e.g., tractors or other non-implement devices)
-		if (state.get_number_of_sections() == 0)
-		{
-			continue;
-		}
-
-		bool requiresUpdate = false;
-		for (std::uint8_t i = 0; i < state.get_number_of_sections(); i++)
-		{
-			if ((i % NUMBER_SECTIONS_PER_CONDENSED_MESSAGE == 0) && requiresUpdate)
-			{
-				// Send the previous 16 sections
-				std::uint8_t ddiOffset = (i / NUMBER_SECTIONS_PER_CONDENSED_MESSAGE) - 1;
-				send_section_setpoint_states(client.first, ddiOffset);
-				requiresUpdate = false;
-			}
-
-			if (i < sectionStates.size())
-			{
-				if (sectionStates[i] != (state.get_section_setpoint_state(i) == SectionState::ON))
-				{
-					state.set_section_setpoint_state(i, sectionStates[i] ? SectionState::ON : SectionState::OFF);
-					requiresUpdate = true;
-				}
-			}
-		}
-		if (requiresUpdate)
-		{
-			std::uint8_t ddiOffset = (state.get_number_of_sections() - 1) / NUMBER_SECTIONS_PER_CONDENSED_MESSAGE;
-			send_section_setpoint_states(client.first, ddiOffset);
-		}
-	}
+void MyTCServer::set_quiet(bool isQuiet)
+{
+	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
+	quiet = isQuiet;
 }
 
 void MyTCServer::update_section_control_enabled(bool enabled)
 {
 	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
 	desiredSectionControlEnabled = enabled;
+	if (quiet)
+	{
+		return; // Implements are reconnecting; they get the desired state when they connect
+	}
 	for (auto &client : clients)
 	{
 		apply_section_control_state(client.first, client.second, enabled);
+	}
+}
+
+void MyTCServer::toggle_section_forced_off(std::uint8_t section)
+{
+	if (section >= 64)
+	{
+		return;
+	}
+	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
+	forcedOffSections ^= (std::uint64_t{ 1 } << section);
+	send_changed_setpoints(is_section_demand_current() ? aogSectionDemand : std::vector<bool>());
+}
+
+std::uint64_t MyTCServer::get_forced_off_sections() const
+{
+	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
+	return forcedOffSections;
+}
+
+void MyTCServer::turn_all_sections_off()
+{
+	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
+	if (quiet)
+	{
+		return; // Implements are reconnecting; they get the section states when they connect
+	}
+	for (auto &client : clients)
+	{
+		auto &state = client.second;
+		if (!state.is_section_control_enabled() || (0 == state.get_number_of_sections()))
+		{
+			continue;
+		}
+		for (std::uint8_t i = 0; i < state.get_number_of_sections(); i++)
+		{
+			state.set_section_setpoint_state(i, SectionState::OFF);
+		}
+		send_all_section_setpoint_states(client.first);
 	}
 }
 
@@ -986,7 +1078,6 @@ void MyTCServer::apply_section_control_state(std::shared_ptr<isobus::ControlFunc
 	// Always update the local flag
 	state.set_section_control_enabled(enabled);
 
-	// Skip clients that don't have any sections configured (e.g., tractors or other non-implement devices)
 	if (state.get_number_of_sections() == 0)
 	{
 		return;
@@ -1004,13 +1095,68 @@ void MyTCServer::apply_section_control_state(std::shared_ptr<isobus::ControlFunc
 		// only sends changes, so an all-off demand (AOG's Auto off after a field change) would never reach
 		// the implement and it would keep running on its own state. A demand older than
 		// SECTION_DEMAND_TIMEOUT_MS (no field open) counts as all off.
-		const bool demandCurrent = (0 != lastSectionDemandMs) && !isobus::SystemTiming::time_expired_ms(lastSectionDemandMs, SECTION_DEMAND_TIMEOUT_MS);
+		const bool demandCurrent = is_section_demand_current();
 		for (std::uint8_t i = 0; i < state.get_number_of_sections(); i++)
 		{
-			const bool on = demandCurrent && (i < aogSectionDemand.size()) && aogSectionDemand[i];
+			const bool on = demandCurrent && (i < aogSectionDemand.size()) && aogSectionDemand[i] && !is_section_forced_off(i);
 			state.set_section_setpoint_state(i, on ? SectionState::ON : SectionState::OFF);
 		}
 		send_all_section_setpoint_states(client);
+	}
+}
+
+bool MyTCServer::is_section_forced_off(std::uint8_t section) const
+{
+	return (section < 64) && ((forcedOffSections >> section) & 1);
+}
+
+bool MyTCServer::is_section_demand_current() const
+{
+	return (0 != lastSectionDemandMs) && !isobus::SystemTiming::time_expired_ms(lastSectionDemandMs, SECTION_DEMAND_TIMEOUT_MS);
+}
+
+void MyTCServer::send_changed_setpoints(const std::vector<bool> &demand)
+{
+	if (quiet)
+	{
+		return; // Only record the demand; implements get it when they reconnect
+	}
+	for (auto &client : clients)
+	{
+		auto &state = client.second;
+		if (!state.is_section_control_enabled())
+		{
+			// Section setpoint states are only sent in auto mode
+			continue;
+		}
+
+		if (state.get_number_of_sections() == 0)
+		{
+			continue;
+		}
+
+		bool requiresUpdate = false;
+		for (std::uint8_t i = 0; i < state.get_number_of_sections(); i++)
+		{
+			if ((i % NUMBER_SECTIONS_PER_CONDENSED_MESSAGE == 0) && requiresUpdate)
+			{
+				std::uint8_t ddiOffset = (i / NUMBER_SECTIONS_PER_CONDENSED_MESSAGE) - 1;
+				send_section_setpoint_states(client.first, ddiOffset);
+				requiresUpdate = false;
+			}
+
+			const bool on = (i < demand.size()) && demand[i] && !is_section_forced_off(i);
+			if (on != (state.get_section_setpoint_state(i) == SectionState::ON))
+			{
+				state.set_section_setpoint_state(i, on ? SectionState::ON : SectionState::OFF);
+				requiresUpdate = true;
+			}
+		}
+		if (requiresUpdate)
+		{
+			std::uint8_t ddiOffset = (state.get_number_of_sections() - 1) / NUMBER_SECTIONS_PER_CONDENSED_MESSAGE;
+			send_section_setpoint_states(client.first, ddiOffset);
+		}
 	}
 }
 
@@ -1028,6 +1174,10 @@ void MyTCServer::send_gnss_quality(std::uint8_t quality)
 {
 	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
 	constexpr auto DDI = isobus::DataDescriptionIndex::GNSSQuality;
+	if (quiet)
+	{
+		return;
+	}
 	for (auto &client : clients)
 	{
 		if (client.second.has_element_number_for_ddi(DDI))
