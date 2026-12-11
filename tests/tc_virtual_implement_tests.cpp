@@ -1,7 +1,7 @@
 /**
- * @brief Integration tests for MyTCServer's section control, guidance data and rate channels, driving a stack TaskControllerClient over a virtual CAN bus on a fake clock.
+ * @brief Integration tests for MyTCServer's section control, track control, guidance data and rate channels, driving a stack TaskControllerClient over a virtual CAN bus on a fake clock.
  *
- * Section control: one test per pool shape in CASES. Rate channels: each test builds its pool (bins, where 158 / 287
+ * Section control: one test per pool shape in CASES, and the track control tests per shape in TRACK_CASES. Rate channels: each test builds its pool (bins, where 158 / 287
  * sit) and plays RateController. Each phase is a separate assertion naming what it checks.
  */
 
@@ -62,6 +62,10 @@ namespace
 		std::set<Command> enable;
 		std::set<Command> pattern;
 		std::set<Command> disable;
+		// Track control cases only (TRACK_CASES)
+		std::map<std::uint16_t, std::int32_t> boomValues; ///< Values the implement reports for boom DDIs from the start
+		std::set<Command> negotiation; ///< What the TC writes while negotiating the track control level
+		bool negotiated = false; ///< Whether the implement's echo completes the negotiation
 	};
 
 	void PrintTo(const PoolCase &c, std::ostream *os)
@@ -402,6 +406,14 @@ protected:
 		{
 			return;
 		}
+		{
+			// Values the implement reports for boom DDIs from the start
+			std::lock_guard<std::mutex> lock(commandsMutex);
+			for (const auto &[ddi, value] : GetParam().boomValues)
+			{
+				implementState[{ BOOM_ELEMENT_NUMBER, ddi }] = value;
+			}
+		}
 		connect(build_pool(GetParam(), clientNAME), GetParam().sections);
 	}
 
@@ -523,6 +535,119 @@ TEST_P(VirtualImplement, UploadOverTheSizeCapIsRefused)
 }
 
 INSTANTIATE_TEST_SUITE_P(PoolShapes, VirtualImplement, testing::ValuesIn(CASES), [](const testing::TestParamInfo<PoolCase> &info) {
+	return std::string(info.param.name);
+});
+
+namespace
+{
+	// DDI 505 (supported levels, a bitmask the implement reports), 506 (the level the TC writes, an enum the
+	// implement echoes) and 515 (track control state the TC writes). The stack client reports 505 once the TC
+	// subscribes, because it differs from the 0 it starts from; a 505 of 0 is never reported.
+	const PoolCase TRACK_CASES[] = {
+		{ .name = "level_1",
+		  .sections = 4,
+		  .boomSettable = { 290, 506, 515 },
+		  .boomReadOnly = { 505 },
+		  .boomValues = { { 505, 1 } },
+		  .negotiation = { { 1, 506, 1 } },
+		  .negotiated = true },
+		{ .name = "levels_1_2_3",
+		  .sections = 4,
+		  .boomSettable = { 290, 506, 515 },
+		  .boomReadOnly = { 505 },
+		  .boomValues = { { 505, 7 } },
+		  .negotiation = { { 1, 506, 1 } },
+		  .negotiated = true },
+		{ .name = "level_2_only",
+		  .sections = 4,
+		  .boomSettable = { 290, 506, 515 },
+		  .boomReadOnly = { 505 },
+		  .boomValues = { { 505, 2 } },
+		  .negotiation = { { 1, 506, 0 } } },
+		{ .name = "no_sections_level_1",
+		  .sections = 0,
+		  .boomSettable = { 506, 515 },
+		  .boomReadOnly = { 505 },
+		  .boomValues = { { 505, 1 } },
+		  .negotiation = { { 1, 506, 1 } },
+		  .negotiated = true },
+		{ .name = "no_levels_reported", .sections = 4, .boomSettable = { 290, 506, 515 }, .boomReadOnly = { 505 } },
+		{ .name = "no_ddi_506",
+		  .sections = 4,
+		  .boomSettable = { 290, 515 },
+		  .boomReadOnly = { 505 },
+		  .boomValues = { { 505, 1 } } },
+	};
+} // namespace
+
+// Track control level negotiation (DDI 505/506) and track control state (DDI 515), on pools that declare them.
+class TrackControl : public VirtualImplement
+{
+};
+
+// Only Level 1 is implemented, so the TC asks for it whenever the implement supports it, and writes 0
+// ("no common level") when it does not.
+TEST_P(TrackControl, ConnectNegotiatesTheTrackControlLevel)
+{
+	const auto &c = GetParam();
+	EXPECT_EQ(c.negotiation, take_commands());
+	EXPECT_EQ(c.negotiated, tc->get_clients().begin()->second.is_track_negotiation_complete());
+}
+
+TEST_P(TrackControl, TrackControlStateFollowsAutoOnlyAfterNegotiation)
+{
+	const auto &c = GetParam();
+	const auto on = c.negotiated ? std::set<Command>{ { 1, 515, 1 } } : std::set<Command>{};
+	const auto off = c.negotiated ? std::set<Command>{ { 1, 515, 0 } } : std::set<Command>{};
+	take_commands();
+
+	tc->update_track_control_enabled(true);
+	pump(1000);
+	EXPECT_EQ(on, take_commands()) << "enable";
+
+	tc->update_track_control_enabled(false);
+	pump(1000);
+	EXPECT_EQ(off, take_commands()) << "disable";
+}
+
+TEST_P(TrackControl, SectionControlDoesNotWriteTrackControlState)
+{
+	take_commands();
+	tc->update_section_control_enabled(true);
+	pump(1000);
+
+	for (const auto &command : take_commands())
+	{
+		EXPECT_NE(515, command.ddi) << "section control wrote DDI 515";
+	}
+}
+
+// The TC only renegotiates when the client reconnects, so a level written once is not written again.
+TEST_P(TrackControl, LevelIsWrittenOnce)
+{
+	const auto &c = GetParam();
+	if (0 == c.boomValues.count(505))
+	{
+		GTEST_SKIP() << "the implement reports no levels";
+	}
+	take_commands();
+	set_implement_state(BOOM_ELEMENT_NUMBER, 505, c.boomValues.at(505) == 1 ? 3 : 1);
+	pump(1000);
+	EXPECT_EQ(std::set<Command>{}, take_commands());
+}
+
+// While the TC is quiet nothing goes to implements (#105); track control state included
+TEST_P(TrackControl, NothingIsSentWhileQuiet)
+{
+	take_commands();
+	tc->set_quiet(true);
+	tc->update_track_control_enabled(true);
+	pump(1000);
+
+	EXPECT_EQ(std::set<Command>{}, take_commands());
+}
+
+INSTANTIATE_TEST_SUITE_P(TrackShapes, TrackControl, testing::ValuesIn(TRACK_CASES), [](const testing::TestParamInfo<PoolCase> &info) {
 	return std::string(info.param.name);
 });
 
