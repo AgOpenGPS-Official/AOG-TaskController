@@ -76,6 +76,15 @@ aog_tc_add_test(
   ${AOG_TC_ROOT}/vt/include
   ${AOG_TC_ROOT}/vt/pool)
 
+aog_tc_add_test(
+  vt_command_cache_tests
+  SOURCES
+  vt_command_cache_tests.cpp
+  LIBRARIES
+  ${STACK_LIBS}
+  INCLUDES
+  ${AOG_TC_ROOT}/vt/include)
+
 # A stack TaskControllerClient connected to MyTCServer over a virtual CAN bus on
 # a fake clock, one parameterized case per pool shape. The TC reads its settings
 # from the config directory, so it gets one of its own instead of the

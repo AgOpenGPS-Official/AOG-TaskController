@@ -89,24 +89,7 @@ namespace
 		}
 	}
 
-	/// Caches what the stack queued. The VT's reply never reaches us, so a value the VT rejects is not sent again until it changes
-	template<typename Cache, typename Key, typename Value, typename Send>
-	bool send_if_changed(Cache &cache, const Key &key, const Value &value, Send &&send)
-	{
-		const auto cached = cache.find(key);
-		if (cached != cache.end() && cached->second == value)
-		{
-			return true;
-		}
-		if (!send())
-		{
-			return false;
-		}
-		cache[key] = value;
-		return true;
-	}
-
-	std::string describe_vt(isobus::VirtualTerminalClient &vt)
+	std::string describe_vt(const isobus::VirtualTerminalClient &vt)
 	{
 		return "screen=" + std::to_string(vt.get_number_x_pixels()) + "x" + std::to_string(vt.get_number_y_pixels()) +
 		  ", softkey=" + std::to_string(vt.get_softkey_x_axis_pixels()) + "x" + std::to_string(vt.get_softkey_y_axis_pixels()) +
@@ -125,6 +108,7 @@ void Application::setup_vt_client()
 	const auto partnerVT = isobus::CANNetworkManager::CANNetwork.create_partnered_control_function(0, { filterVirtualTerminal });
 
 	vtClient = std::make_shared<isobus::VirtualTerminalClient>(partnerVT, tcCF);
+	vtCommands = std::make_unique<VtCommandCache>(vtClient, WorkingSet);
 
 	// Include the scaling contract in the VT cache key so terminals do not
 	// reuse an unscaled pool stored by an older build with the same IOP bytes.
@@ -279,7 +263,7 @@ void Application::handle_vt_numeric_value(std::uint16_t objectID, std::uint32_t 
 			testSpeedMmPerS = static_cast<std::int32_t>(static_cast<std::uint64_t>(value) * 1000 / 36);
 			set_tecu_speed(testSpeedMmPerS);
 			log("VT") << "Simulation: test speed " << testSpeedMmPerS << " mm/s" << std::endl;
-			vtSent.numbers[TestSpeed] = value;
+			vtCommands->remember_number(TestSpeed, value);
 		}
 		return;
 	}
@@ -328,8 +312,8 @@ void Application::handle_vt_numeric_value(std::uint16_t objectID, std::uint32_t 
 	{
 		log("VT") << (saved ? "Saved" : "Failed to save") << " configuration object " << objectID << " = " << enabled << std::endl;
 		// The VT shows the new value already; the sender takes the value back if it was not saved
-		vtSent.numbers[objectID] = value;
-		vt_number(objectID, storedValue ? 1U : 0U);
+		vtCommands->remember_number(objectID, value);
+		vtCommands->number(objectID, storedValue ? 1U : 0U);
 	}
 }
 
@@ -347,7 +331,7 @@ void Application::try_start_vt_client()
 
 void Application::handle_vt_disconnected()
 {
-	const bool sessionEnded = vtWasConnected || vtSent.numbers.empty();
+	const bool sessionEnded = vtWasConnected || vtCommands->empty();
 	if (vtWasConnected)
 	{
 		vtDisconnectedSinceMs = isobus::SystemTiming::get_timestamp_ms();
@@ -371,13 +355,13 @@ void Application::handle_vt_disconnected()
 
 	if (sessionEnded)
 	{
-		vtSent = VtSent{};
+		vtCommands->reset();
 		// Every VT session starts from the stored pool, where all bar slots are NULL and all section numbers blank
 		for (std::uint8_t i = 0; i < MAX_UI_SECTIONS; ++i)
 		{
-			vtSent.numbers[HomeSlot0 + i] = 0xFFFF;
-			vtSent.numbers[SectionsSlot0 + i] = 0xFFFF;
-			vtSent.strings[SectionsNumber0 + i] = "";
+			vtCommands->remember_number(HomeSlot0 + i, 0xFFFF);
+			vtCommands->remember_number(SectionsSlot0 + i, 0xFFFF);
+			vtCommands->remember_string(SectionsNumber0 + i, "");
 		}
 		barSections = 0xFF;
 		if (testSpeedMmPerS > 0)
@@ -600,7 +584,7 @@ void Application::update_vt_pages(bool full)
 	const UiStatus status = compute_ui_status(inputs);
 	update_vt_alarm(status);
 	// VT commands go one at a time, so after a reconnect the page switch would otherwise wait behind every page's content
-	vt_active_mask(alarmShown ? MaskAlarm : vtDataMask);
+	vtCommands->active_mask(alarmShown ? MaskAlarm : vtDataMask);
 	update_vt_home(status, implement);
 	update_vt_sections(status, implement);
 	update_vt_bars(inputs.sections, full);
@@ -609,19 +593,19 @@ void Application::update_vt_pages(bool full)
 	update_vt_settings();
 	if (simulate)
 	{
-		vt_shown(SimGroup, true);
-		vt_shown(TapLayer, true);
+		vtCommands->shown(SimGroup, true);
+		vtCommands->shown(TapLayer, true);
 	}
 }
 
 void Application::update_vt_home(const UiStatus &status, ClientState *implement)
 {
 	const auto row = [this](std::uint16_t dot, std::uint16_t value, std::size_t capacity, const UiRow &uiRow) {
-		vt_attribute(dot, FILL_ATTRIBUTE, fill_for(uiRow.colour));
-		vt_string(value, uiRow.text, capacity);
+		vtCommands->attribute(dot, FILL_ATTRIBUTE, fill_for(uiRow.colour));
+		vtCommands->string(value, uiRow.text, capacity);
 	};
 	row(HeaderDot, HeaderStatus, HeaderStatus_LEN, status.header);
-	vt_attribute(TileDot, FILL_ATTRIBUTE, fill_for(status.header.colour));
+	vtCommands->attribute(TileDot, FILL_ATTRIBUTE, fill_for(status.header.colour));
 	row(RowAogDot, RowAogValue, RowAogValue_LEN, status.aog);
 	row(RowImplementDot, RowImplementValue, RowImplementValue_LEN, status.implement);
 	row(RowSectionControlDot, RowSectionControlValue, RowSectionControlValue_LEN, status.sectionControl);
@@ -630,21 +614,21 @@ void Application::update_vt_home(const UiStatus &status, ClientState *implement)
 
 	const std::uint8_t sectionCount = implement ? implement->get_number_of_sections() : 0;
 	const std::int32_t widthMm = implement ? derive_implement_details(*implement).widthMm : 0;
-	vt_string(HomeSectionsCount, "Sections " + std::to_string(status.sectionsReportedOn) + "/" + std::to_string(sectionCount), HomeSectionsCount_LEN);
-	vt_string(HomeWidth, widthMm > 0 ? "Working width " + format_metres(widthMm) : "", HomeWidth_LEN);
+	vtCommands->string(HomeSectionsCount, "Sections " + std::to_string(status.sectionsReportedOn) + "/" + std::to_string(sectionCount), HomeSectionsCount_LEN);
+	vtCommands->string(HomeWidth, widthMm > 0 ? "Working width " + format_metres(widthMm) : "", HomeWidth_LEN);
 	const bool aogConnected = (UiColour::Green == status.aog.colour);
-	vt_string(HomeSpeed, (testSpeedMmPerS > 0 || aogConnected) ? format_speed(testSpeedMmPerS > 0 ? testSpeedMmPerS : lastSpeedValue) : "-- km/h", HomeSpeed_LEN);
+	vtCommands->string(HomeSpeed, (testSpeedMmPerS > 0 || aogConnected) ? format_speed(testSpeedMmPerS > 0 ? testSpeedMmPerS : lastSpeedValue) : "-- km/h", HomeSpeed_LEN);
 
 	// The problem box is drawn over the hint, so the hint keeps its last text while the box is up
 	if (status.problem.empty())
 	{
-		vt_string(HomeHint, status.homeHint, HomeHint_LEN);
+		vtCommands->string(HomeHint, status.homeHint, HomeHint_LEN);
 	}
 	else
 	{
-		vt_string(ProblemText, status.problem, ProblemText_LEN);
+		vtCommands->string(ProblemText, status.problem, ProblemText_LEN);
 	}
-	vt_shown(ProblemBox, !status.problem.empty());
+	vtCommands->shown(ProblemBox, !status.problem.empty());
 }
 
 void Application::update_vt_alarm(const UiStatus &status)
@@ -668,7 +652,7 @@ void Application::update_vt_alarm(const UiStatus &status)
 
 	if (alarmShown)
 	{
-		vt_string(AlarmText, "The implement reports\n" + status.sectionsOn.text + " sections on.\n\nCheck AgIO and the network cable,\nor press All off.", AlarmText_LEN);
+		vtCommands->string(AlarmText, "The implement reports\n" + status.sectionsOn.text + " sections on.\n\nCheck AgIO and the network cable,\nor press All off.", AlarmText_LEN);
 	}
 }
 
@@ -702,12 +686,12 @@ void Application::update_vt_sections(const UiStatus &status, ClientState *implem
 			width = widthMm > 0 ? "Working width " + format_metres(widthMm) : "";
 		}
 	}
-	vt_string(SectionsName, status.implement.text, SectionsName_LEN);
-	vt_string(SectionsOffset, offset, SectionsOffset_LEN);
-	vt_string(SectionsWidth, width, SectionsWidth_LEN);
-	vt_attribute(RowSectionsOnDot, FILL_ATTRIBUTE, fill_for(status.sectionsOn.colour));
-	vt_string(RowSectionsOnValue, status.sectionsOn.text, RowSectionsOnValue_LEN);
-	vt_string(SectionsHint, status.problem.empty() ? sections_hint(simulate, tcServer->get_forced_off_sections(), sectionCount) : "", SectionsHint_LEN);
+	vtCommands->string(SectionsName, status.implement.text, SectionsName_LEN);
+	vtCommands->string(SectionsOffset, offset, SectionsOffset_LEN);
+	vtCommands->string(SectionsWidth, width, SectionsWidth_LEN);
+	vtCommands->attribute(RowSectionsOnDot, FILL_ATTRIBUTE, fill_for(status.sectionsOn.colour));
+	vtCommands->string(RowSectionsOnValue, status.sectionsOn.text, RowSectionsOnValue_LEN);
+	vtCommands->string(SectionsHint, status.problem.empty() ? sections_hint(simulate, tcServer->get_forced_off_sections(), sectionCount) : "", SectionsHint_LEN);
 }
 
 void Application::update_vt_bars(const std::vector<SectionView> &views, bool full)
@@ -728,7 +712,7 @@ void Application::update_vt_bars(const std::vector<SectionView> &views, bool ful
 	for (std::uint8_t i = 0; i < sections; ++i)
 	{
 		// The glyph arrays are in SectionView order
-		vt_number((onHome ? HomeSlot0 : SectionsSlot0) + i, glyphs[static_cast<std::size_t>(views[i])]);
+		vtCommands->number((onHome ? HomeSlot0 : SectionsSlot0) + i, glyphs[static_cast<std::size_t>(views[i])]);
 	}
 	barMask = vtDataMask;
 	lastBarUpdateMs = isobus::SystemTiming::get_timestamp_ms();
@@ -751,25 +735,25 @@ void Application::layout_vt_bars(std::uint8_t sections)
 	{
 		for (const std::uint16_t glyph : { bar.glyphOn, bar.glyphOff, bar.glyphShouldOn, bar.glyphShouldOff })
 		{
-			ok &= vt_size(glyph, width, bar.height);
+			ok &= vtCommands->size(glyph, width, bar.height);
 		}
-		ok &= vt_size(bar.blockOn, width, bar.height);
-		ok &= vt_size(bar.blockOff, width, bar.height);
-		ok &= vt_size(bar.blockShouldOn, width, bar.height - 6);
-		ok &= vt_size(bar.blockShouldOff, width, bar.height - 6);
-		ok &= vt_size(bar.markShouldOn, width, 4);
-		ok &= vt_size(bar.markShouldOff, width, 4);
-		ok &= vt_attribute(bar.blockOff, LINE_ATTRIBUTE, width >= 8 ? LineGrey2 : LineGrey1);
-		ok &= vt_attribute(bar.blockShouldOn, LINE_ATTRIBUTE, width >= 8 ? LineRed2 : LineRed1);
+		ok &= vtCommands->size(bar.blockOn, width, bar.height);
+		ok &= vtCommands->size(bar.blockOff, width, bar.height);
+		ok &= vtCommands->size(bar.blockShouldOn, width, bar.height - 6);
+		ok &= vtCommands->size(bar.blockShouldOff, width, bar.height - 6);
+		ok &= vtCommands->size(bar.markShouldOn, width, 4);
+		ok &= vtCommands->size(bar.markShouldOff, width, 4);
+		ok &= vtCommands->attribute(bar.blockOff, LINE_ATTRIBUTE, width >= 8 ? LineGrey2 : LineGrey1);
+		ok &= vtCommands->attribute(bar.blockShouldOn, LINE_ATTRIBUTE, width >= 8 ? LineRed2 : LineRed1);
 		for (std::uint8_t i = 0; i < MAX_UI_SECTIONS; ++i)
 		{
 			if (i < sections)
 			{
-				ok &= vt_position(bar.slot0 + i, bar.parent, 16 + layout.x[i], bar.y);
+				ok &= vtCommands->position(bar.slot0 + i, bar.parent, 16 + layout.x[i], bar.y);
 			}
 			else
 			{
-				ok &= vt_number(bar.slot0 + i, 0xFFFF);
+				ok &= vtCommands->number(bar.slot0 + i, 0xFFFF);
 			}
 		}
 	}
@@ -780,23 +764,23 @@ void Application::layout_vt_bars(std::uint8_t sections)
 		if (labelled)
 		{
 			const auto x = static_cast<std::int16_t>(16 + layout.x[i] + width / 2 - 12);
-			ok &= vt_attribute(SectionsNumber0 + i, FONT_ATTRIBUTE, layout.numbersInside ? FontNumberLarge : FontNumberSmall);
-			ok &= vt_size(SectionsNumber0 + i, 24, layout.numbersInside ? 16 : 12);
-			ok &= vt_position(SectionsNumber0 + i, MaskSections, x, layout.numbersInside ? 178 : 208);
+			ok &= vtCommands->attribute(SectionsNumber0 + i, FONT_ATTRIBUTE, layout.numbersInside ? FontNumberLarge : FontNumberSmall);
+			ok &= vtCommands->size(SectionsNumber0 + i, 24, layout.numbersInside ? 16 : 12);
+			ok &= vtCommands->position(SectionsNumber0 + i, MaskSections, x, layout.numbersInside ? 178 : 208);
 		}
-		ok &= vt_string(SectionsNumber0 + i, labelled ? std::to_string(i + 1) : "", SectionsNumber0_LEN);
+		ok &= vtCommands->string(SectionsNumber0 + i, labelled ? std::to_string(i + 1) : "", SectionsNumber0_LEN);
 	}
 	const bool numbersBelow = sections > 0 && !layout.numbersInside;
-	ok &= vt_position(SectionsWidth, MaskSections, 16, numbersBelow ? 222 : 214);
+	ok &= vtCommands->position(SectionsWidth, MaskSections, 16, numbersBelow ? 222 : 214);
 
 	if (simulate)
 	{
 		for (std::uint8_t i = 0; i < MAX_UI_SECTIONS; ++i)
 		{
-			ok &= vt_size(TapButton0 + i, i < sections ? width : 0, i < sections ? 40 : 0);
+			ok &= vtCommands->size(TapButton0 + i, i < sections ? width : 0, i < sections ? 40 : 0);
 			if (i < sections)
 			{
-				ok &= vt_position(TapButton0 + i, TapLayer, layout.x[i], 0);
+				ok &= vtCommands->position(TapButton0 + i, TapLayer, layout.x[i], 0);
 			}
 		}
 	}
@@ -809,20 +793,20 @@ void Application::update_vt_events()
 	for (std::uint16_t i = 0; i < EventList::CAPACITY; ++i)
 	{
 		const UiEvent *row = i < rows.size() ? &rows[i] : nullptr;
-		vt_attribute(EventDot0 + i, FILL_ATTRIBUTE, row ? fill_for(row->colour) : FillWhite);
-		vt_string(EventTime0 + i, row ? to_latin1(row->time) : "", EventTime0_LEN);
-		vt_string(EventTitle0 + i, row ? to_latin1(row->title) : "", EventTitle0_LEN);
-		vt_string(EventDetail0 + i, row ? to_latin1(row->detail) : "", EventDetail0_LEN);
-		vt_string(EventActive0 + i, row && row->active ? "active" : "", EventActive0_LEN);
+		vtCommands->attribute(EventDot0 + i, FILL_ATTRIBUTE, row ? fill_for(row->colour) : FillWhite);
+		vtCommands->string(EventTime0 + i, row ? to_latin1(row->time) : "", EventTime0_LEN);
+		vtCommands->string(EventTitle0 + i, row ? to_latin1(row->title) : "", EventTitle0_LEN);
+		vtCommands->string(EventDetail0 + i, row ? to_latin1(row->detail) : "", EventDetail0_LEN);
+		vtCommands->string(EventActive0 + i, row && row->active ? "active" : "", EventActive0_LEN);
 	}
 }
 
 void Application::update_vt_devices(ClientState *implement, const std::shared_ptr<isobus::ControlFunction> &implementCF)
 {
 	const bool tcOk = tcCF && tcCF->get_address_valid() && tcCF->get_address() == PREFERRED_TC_ADDRESS;
-	vt_attribute(DevTcDot, FILL_ATTRIBUTE, fill_for(tcOk ? UiColour::Green : UiColour::Red));
-	vt_string(DevTcLine1, to_latin1(tcOk ? "Address " + std::to_string(tcCF->get_address()) + " · TC version " + std::to_string(settings->get_tc_version()) : "Could not claim address 247"), DevTcLine1_LEN);
-	vt_string(DevTcLine2, "Section control, 1 boom, up to 64 sections", DevTcLine2_LEN);
+	vtCommands->attribute(DevTcDot, FILL_ATTRIBUTE, fill_for(tcOk ? UiColour::Green : UiColour::Red));
+	vtCommands->string(DevTcLine1, to_latin1(tcOk ? "Address " + std::to_string(tcCF->get_address()) + " · TC version " + std::to_string(settings->get_tc_version()) : "Could not claim address 247"), DevTcLine1_LEN);
+	vtCommands->string(DevTcLine2, "Section control, 1 boom, up to 64 sections", DevTcLine2_LEN);
 
 	UiColour tecuColour = UiColour::Green;
 	std::string tecuLine1 = "Address 240 · part of this task controller";
@@ -839,9 +823,9 @@ void Application::update_vt_devices(ClientState *implement, const std::shared_pt
 		tecuLine1 = "Turned off in Settings";
 		tecuLine2.clear();
 	}
-	vt_attribute(DevTecuDot, FILL_ATTRIBUTE, fill_for(tecuColour));
-	vt_string(DevTecuLine1, to_latin1(tecuLine1), DevTecuLine1_LEN);
-	vt_string(DevTecuLine2, to_latin1(tecuLine2), DevTecuLine2_LEN);
+	vtCommands->attribute(DevTecuDot, FILL_ATTRIBUTE, fill_for(tecuColour));
+	vtCommands->string(DevTecuLine1, to_latin1(tecuLine1), DevTecuLine1_LEN);
+	vtCommands->string(DevTecuLine2, to_latin1(tecuLine2), DevTecuLine2_LEN);
 
 	std::uint32_t picture = PicImplement;
 	if (implement)
@@ -853,10 +837,10 @@ void Application::update_vt_devices(ClientState *implement, const std::shared_pt
 		{
 			software = std::static_pointer_cast<isobus::task_controller_object::DeviceObject>(device)->get_software_version();
 		}
-		vt_attribute(DevImplDot, FILL_ATTRIBUTE, FillGreen);
-		vt_string(DevImplName, to_latin1(derive_implement_details(*implement).displayName), DevImplName_LEN);
-		vt_string(DevImplLine1, to_latin1("Connected to this task controller · address " + std::to_string(implementCF->get_address())), DevImplLine1_LEN);
-		vt_string(DevImplLine2, to_latin1(std::string(device_class_name(deviceClass)) + " · " + std::to_string(implement->get_number_of_sections()) + (1 == implement->get_number_of_sections() ? " section" : " sections") + (software.empty() ? "" : " · software " + software)), DevImplLine2_LEN);
+		vtCommands->attribute(DevImplDot, FILL_ATTRIBUTE, FillGreen);
+		vtCommands->string(DevImplName, to_latin1(derive_implement_details(*implement).displayName), DevImplName_LEN);
+		vtCommands->string(DevImplLine1, to_latin1("Connected to this task controller · address " + std::to_string(implementCF->get_address())), DevImplLine1_LEN);
+		vtCommands->string(DevImplLine2, to_latin1(std::string(device_class_name(deviceClass)) + " · " + std::to_string(implement->get_number_of_sections()) + (1 == implement->get_number_of_sections() ? " section" : " sections") + (software.empty() ? "" : " · software " + software)), DevImplLine2_LEN);
 		switch (deviceClass)
 		{
 			case 4:
@@ -878,78 +862,27 @@ void Application::update_vt_devices(ClientState *implement, const std::shared_pt
 	}
 	else
 	{
-		vt_attribute(DevImplDot, FILL_ATTRIBUTE, FillGrey);
-		vt_string(DevImplName, "No implement", DevImplName_LEN);
-		vt_string(DevImplLine1, "Waiting for one to connect", DevImplLine1_LEN);
-		vt_string(DevImplLine2, "", DevImplLine2_LEN);
+		vtCommands->attribute(DevImplDot, FILL_ATTRIBUTE, FillGrey);
+		vtCommands->string(DevImplName, "No implement", DevImplName_LEN);
+		vtCommands->string(DevImplLine1, "Waiting for one to connect", DevImplLine1_LEN);
+		vtCommands->string(DevImplLine2, "", DevImplLine2_LEN);
 	}
-	vt_number(DevImplPicture, picture);
+	vtCommands->number(DevImplPicture, picture);
 
 	static constexpr const char *VT_VERSIONS[] = { "2", "3", "4", "5", "6" };
 	const auto version = static_cast<std::size_t>(vtClient->get_connected_vt_version());
 	const std::string vtVersion = version < std::size(VT_VERSIONS) ? VT_VERSIONS[version] : "?";
-	vt_string(DevVtLine1, to_latin1("Address " + std::to_string(vtClient->get_partner_control_function()->get_address()) + " · VT version " + vtVersion), DevVtLine1_LEN);
-	vt_string(DevVtLine2, to_latin1("Screen " + std::to_string(vtClient->get_number_x_pixels()) + " × " + std::to_string(vtClient->get_number_y_pixels()) + " · " + std::to_string(vtClient->get_number_virtual_softkeys()) + " soft keys"), DevVtLine2_LEN);
+	vtCommands->string(DevVtLine1, to_latin1("Address " + std::to_string(vtClient->get_partner_control_function()->get_address()) + " · VT version " + vtVersion), DevVtLine1_LEN);
+	vtCommands->string(DevVtLine2, to_latin1("Screen " + std::to_string(vtClient->get_number_x_pixels()) + " × " + std::to_string(vtClient->get_number_y_pixels()) + " · " + std::to_string(vtClient->get_number_virtual_softkeys()) + " soft keys"), DevVtLine2_LEN);
 }
 
 void Application::update_vt_settings()
 {
-	vt_number(SetScOnConnect, settings->is_section_control_on_connect());
-	vt_number(SetScOnField, settings->is_section_control_on_field_open());
-	vt_number(SetTecu, settings->is_tecu_enabled());
-	vt_number(SetNmea, settings->is_nmea_send_enabled());
-	vt_string(SetTecuDetail, speedMessagesInterface && !settings->is_tecu_enabled() ? "Stays on until the task controller restarts" : "Applies after a restart", SetTecuDetail_LEN);
-	vt_string(SetAbout1, to_latin1("AOG Task Controller " + std::string(git_Describe())), SetAbout1_LEN);
-	vt_string(SetAbout2, to_latin1("AgOpenGPS network " + subnet_text(settings->get_subnet()) + ".x · This PC " + (udpConnections->has_address_on_subnet() ? udpConnections->get_local_ip_address() : "not on it")), SetAbout2_LEN);
-}
-
-bool Application::vt_string(std::uint16_t id, const std::string &latin1, std::size_t capacity)
-{
-	const std::string text = latin1.substr(0, capacity);
-	return send_if_changed(vtSent.strings, id, text, [&] { return vtClient->send_change_string_value(id, text); });
-}
-
-bool Application::vt_number(std::uint16_t id, std::uint32_t value)
-{
-	return send_if_changed(vtSent.numbers, id, value, [&] { return vtClient->send_change_numeric_value(id, value); });
-}
-
-bool Application::vt_attribute(std::uint16_t id, std::uint8_t aid, std::uint32_t value)
-{
-	return send_if_changed(vtSent.attributes, (static_cast<std::uint32_t>(id) << 8) | aid, value, [&] { return vtClient->send_change_attribute(id, aid, value); });
-}
-
-bool Application::vt_position(std::uint16_t id, std::uint16_t parent, std::int16_t x, std::int16_t y)
-{
-	const std::uint32_t packed = (static_cast<std::uint32_t>(static_cast<std::uint16_t>(x)) << 16) | static_cast<std::uint16_t>(y);
-	return send_if_changed(vtSent.positions, (static_cast<std::uint32_t>(id) << 16) | parent, packed, [&] {
-		return vtClient->send_change_child_position(id, parent, static_cast<std::uint16_t>(x), static_cast<std::uint16_t>(y), true);
-	});
-}
-
-bool Application::vt_size(std::uint16_t id, std::uint16_t w, std::uint16_t h)
-{
-	return send_if_changed(vtSent.sizes, id, (static_cast<std::uint32_t>(w) << 16) | h, [&] { return vtClient->send_change_size_command(id, w, h, true); });
-}
-
-bool Application::vt_shown(std::uint16_t id, bool shown)
-{
-	return send_if_changed(vtSent.shown, id, shown, [&] {
-		return vtClient->send_hide_show_object(id, shown ? isobus::VirtualTerminalClient::HideShowObjectCommand::ShowObject : isobus::VirtualTerminalClient::HideShowObjectCommand::HideObject);
-	});
-}
-
-bool Application::vt_active_mask(std::uint16_t mask)
-{
-	if (vtSent.activeMask == mask)
-	{
-		return true;
-	}
-	if (!vtClient->send_change_active_mask(WorkingSet, mask))
-	{
-		return false;
-	}
-	vtSent.activeMask = mask;
-	log("VT") << "Showing mask " << mask << std::endl;
-	return true;
+	vtCommands->number(SetScOnConnect, settings->is_section_control_on_connect());
+	vtCommands->number(SetScOnField, settings->is_section_control_on_field_open());
+	vtCommands->number(SetTecu, settings->is_tecu_enabled());
+	vtCommands->number(SetNmea, settings->is_nmea_send_enabled());
+	vtCommands->string(SetTecuDetail, speedMessagesInterface && !settings->is_tecu_enabled() ? "Stays on until the task controller restarts" : "Applies after a restart", SetTecuDetail_LEN);
+	vtCommands->string(SetAbout1, to_latin1("AOG Task Controller " + std::string(git_Describe())), SetAbout1_LEN);
+	vtCommands->string(SetAbout2, to_latin1("AgOpenGPS network " + subnet_text(settings->get_subnet()) + ".x · This PC " + (udpConnections->has_address_on_subnet() ? udpConnections->get_local_ip_address() : "not on it")), SetAbout2_LEN);
 }
