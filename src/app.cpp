@@ -1143,17 +1143,23 @@ void Application::on_rate_assignment(std::span<const std::uint8_t> data)
 	const std::uint16_t ddi = static_cast<std::uint16_t>(data[10] | (data[11] << 8));
 	const std::uint8_t modeValue = data[12];
 	const std::uint8_t source = data[13];
+	// share 0-100 % of the source's rate; 0xFF or absent = keep (100 after a change of source)
+	const std::uint8_t share = (data.size() >= 15 && data[14] <= 100) ? data[14] : MyTCServer::SHARE_KEEP;
 	if (modeValue > static_cast<std::uint8_t>(RateAssignMode::None))
 	{
 		log("Rate") << "RateController: element " << elementNumber << " (DDI " << ddi << "): unknown rate source mode " << int(modeValue) << ", ignored" << std::endl;
 		return;
 	}
 	const auto mode = static_cast<RateAssignMode>(modeValue);
-	const RateAssignResult result = tcServer->set_rate_assignment(clientName, elementNumber, ddi, mode, source);
+	const RateAssignResult result = tcServer->set_rate_assignment(clientName, elementNumber, ddi, mode, source, share);
 	std::string modeText = (mode == RateAssignMode::None) ? "None" : "Auto";
 	if (mode == RateAssignMode::Source)
 	{
 		modeText = "Source " + std::to_string(source);
+	}
+	if (share != MyTCServer::SHARE_KEEP)
+	{
+		modeText += ", share " + std::to_string(int(share)) + "%";
 	}
 	const char *resultText = "not found";
 	switch (result)
@@ -1210,7 +1216,7 @@ void Application::send_implement_list()
 		row.push_back(static_cast<std::uint8_t>(assignment.rxState));
 		row.push_back(static_cast<std::uint8_t>((assignment.applying ? 0x01 : 0x00) | (assignment.notInstalled ? 0x02 : 0x00) | (assignment.heldRate ? 0x04 : 0x00)));
 		row.push_back(assignment.clientIndex);
-		row.push_back(100); // share
+		row.push_back(assignment.share);
 		std::vector<std::uint8_t> designator;
 		append_utf8_cut(designator, assignment.designator, IMPLEMENT_TEXT_MAX);
 		row.push_back(static_cast<std::uint8_t>(designator.size()));
