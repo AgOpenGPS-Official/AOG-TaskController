@@ -25,6 +25,7 @@
 #include "logging_utils.hpp"
 
 #include <algorithm>
+#include <cstring>
 #include <iomanip>
 #include <iostream>
 #include <mutex>
@@ -421,7 +422,8 @@ void Application::setup_task_controller_server()
 			break;
 	}
 
-	tcServer = std::make_shared<MyTCServer>(tcCF, tcVersionEnum);
+	const bool announceTcGeo = settings->is_announce_tc_geo();
+	tcServer = std::make_shared<MyTCServer>(tcCF, tcVersionEnum, announceTcGeo);
 	auto &languageInterface = tcServer->get_language_command_interface();
 	languageInterface.set_language_code(settings->get_language_code());
 	languageInterface.set_country_code(settings->get_country_code());
@@ -432,6 +434,8 @@ void Application::setup_task_controller_server()
 	// talking to us without reconnecting, and get NACKed, unless it sees our TC Status stop for longer than 6 s.
 	start_tc_quiet_period("startup");
 	tcServer->set_task_totals_active(true); // stays on for an AOG that never sends PGN 0xF3
+	// the VT's units (Language Command, broadcast), for RateController (0xF5 byte 28)
+	isobus::CANNetworkManager::CANNetwork.add_global_parameter_group_number_callback(static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::LanguageCommand), on_language_command, this);
 	tcFunctionalities = std::make_unique<isobus::ControlFunctionFunctionalities>(tcCF);
 	tcFunctionalities->set_functionality_is_supported(
 	  isobus::ControlFunctionFunctionalities::Functionalities::TaskControllerBasicServer,
@@ -440,7 +444,7 @@ void Application::setup_task_controller_server()
 	tcFunctionalities->set_functionality_is_supported(
 	  isobus::ControlFunctionFunctionalities::Functionalities::TaskControllerGeoServer,
 	  1,
-	  false);
+	  announceTcGeo); // setting announceTcGeo: TC-GEO without polygon maps (the TC sends rate setpoints)
 	tcFunctionalities->set_task_controller_geo_server_option_state(
 	  isobus::ControlFunctionFunctionalities::TaskControllerGeoServerOptions::PolygonBasedPrescriptionMapsAreSupported,
 	  false);
@@ -449,7 +453,7 @@ void Application::setup_task_controller_server()
 	  1,
 	  true);
 	tcFunctionalities->set_task_controller_section_control_server_option_state(1, 64);
-	log("Init") << "TC announced TC-BAS and TC-SC (1 boom / 64 sections) via PGN 64654" << std::endl;
+	log("Init") << "TC announced TC-BAS" << (announceTcGeo ? ", TC-GEO (no polygon maps)" : "") << " and TC-SC (1 boom / 64 sections) via PGN 64654" << std::endl;
 }
 
 void Application::setup_tecu_interfaces()
@@ -537,6 +541,40 @@ void Application::on_aog_field_opened(const std::string &how)
 	tcServer->update_section_control_enabled(true);
 }
 
+// a VT's Language Command (NAME function 29 only: the TC's own reply and other CFs are ignored): byte 4 = mass,
+// volume, area, distance units
+void Application::on_language_command(const isobus::CANMessage &message, void *parent)
+{
+	auto *app = static_cast<Application *>(parent);
+	auto source = message.get_source_control_function();
+	if ((nullptr != app) && (nullptr != source) && (message.get_data_length() >= 8) &&
+	    (source->get_NAME().get_function_code() == static_cast<std::uint8_t>(isobus::NAME::Function::VirtualTerminal)))
+	{
+		app->vtUnits = message.get_uint8_at(4);
+	}
+}
+
+// log the VT's units on a change; while none are known, ask every 10 s (a VT started before AOG-TC sent its
+// Language Command already)
+void Application::update_vt_units()
+{
+	std::uint8_t units = vtUnits;
+	if (units != vtUnitsLogged)
+	{
+		vtUnitsLogged = units;
+		static const char *const Volume[] = { "L", "imp gal", "US gal", "-" };
+		static const char *const Mass[] = { "kg", "lb (imp)", "lb (US)", "-" };
+		log("Rate") << "VT units: area " << (((units >> 4) & 3) == 0 ? "ha" : (((units >> 4) & 3) == 1 ? "ac" : "-"))
+		            << ", volume " << Volume[(units >> 2) & 3] << ", mass " << Mass[units & 3] << " (0x" << std::hex
+		            << static_cast<int>(units) << std::dec << "), to RateController in 0xF5" << std::endl;
+	}
+	if ((0xFF == units) && tcCF && tcCF->get_address_valid() && isobus::SystemTiming::time_expired_ms(lastVtUnitsRequestMs, 10000))
+	{
+		lastVtUnitsRequestMs = isobus::SystemTiming::get_timestamp_ms();
+		isobus::ParameterGroupNumberRequestProtocol::request_parameter_group_number(static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::LanguageCommand), tcCF, nullptr);
+	}
+}
+
 void Application::setup_udp_connections()
 {
 	static std::uint8_t xteSid = 0;
@@ -572,6 +610,50 @@ void Application::setup_udp_connections()
 				log("GNSS") << "fix quality byte=" << static_cast<int>(quality)
 				            << " -> DDI514=" << static_cast<int>(gnssFixQuality) << std::endl;
 				lastLoggedQuality = quality;
+			}
+			return;
+		}
+
+		constexpr std::uint16_t DDI_RX_STATE = 158; // RateController's prescription request
+		if (src == RATE_CONTROLLER_SOURCE)
+		{
+			// RateController (clsTaskControllerRate) sends from its own source, so its 0xF4 can't be taken for AOG's
+			// Guidance Track Context (also 0xF4, from 0x7F, forwarded to 8888 by AgIO). Not AOG traffic, so
+			// lastAogPacketMs is left alone.
+			if (pgn == 0xF4 && data.size() >= 3) // 244 - Rate channel info: [channel][DDI lo, hi][name]
+			{
+				const std::uint16_t ddi = static_cast<std::uint16_t>(data[1] | (data[2] << 8));
+				const std::string name(data.begin() + 3, data.end());
+				tcServer->update_rate_channel_info(data[0], ddi, name);
+
+				const udp::endpoint sender = udpConnections->get_last_sender();
+				lastRateControllerMs = isobus::SystemTiming::get_timestamp_ms();
+				if (!rateControllerEndpoint || *rateControllerEndpoint != sender)
+				{
+					log("Rate") << "RateController at " << sender.address().to_string() << ":" << sender.port() << ", actuals (PGN 0xF5) go there" << std::endl;
+					rateControllerEndpoint = sender;
+				}
+			}
+			else if (pgn == 0xF2 && data.size() >= 6) // 242 - Rate setpoint or prescription request
+			{
+				const std::uint16_t ddi = static_cast<std::uint16_t>(data[0] | (data[1] << 8));
+				const std::uint32_t rawValue =
+				  static_cast<std::uint32_t>(data[2]) |
+				  (static_cast<std::uint32_t>(data[3]) << 8) |
+				  (static_cast<std::uint32_t>(data[4]) << 16) |
+				  (static_cast<std::uint32_t>(data[5]) << 24);
+				const std::int32_t value = static_cast<std::int32_t>(rawValue);
+				// [6] = rate channel 1-5 (RateController's product + 1); without it, channel 1
+				const std::uint8_t channel = (data.size() >= 7) ? data[6] : 1;
+				if (MyTCServer::is_rate_setpoint_ddi(ddi))
+				{
+					tcServer->update_rate_setpoint(channel, ddi, value);
+				}
+				else if (ddi == DDI_RX_STATE)
+				{
+					// [DDI 158][0 = VR off, 1 = ask again, 2 = OffMap (RC value, not ISO 158)][channel]
+					tcServer->update_rate_rx_request(channel, value);
+				}
 			}
 			return;
 		}
@@ -661,7 +743,6 @@ void Application::setup_udp_connections()
 		}
 		else if (pgn == 0xF2 && data.size() >= 6) // Process Data
 		{
-			lastAogPacketMs = isobus::SystemTiming::get_timestamp_ms();
 			auto identifier = static_cast<isobus::DataDescriptionIndex>(data[0] | (data[1] << 8));
 
 			const std::uint32_t rawValue =
@@ -670,7 +751,18 @@ void Application::setup_udp_connections()
 			  (static_cast<std::uint32_t>(data[4]) << 16) |
 			  (static_cast<std::uint32_t>(data[5]) << 24);
 			const std::int32_t value = static_cast<std::int32_t>(rawValue);
-			if (identifier == isobus::DataDescriptionIndex::ActualSpeed)
+			const auto ddi = static_cast<std::uint16_t>(identifier);
+			const bool rateControllerDdi = MyTCServer::is_rate_setpoint_ddi(ddi) || (ddi == DDI_RX_STATE);
+			if (!rateControllerDdi)
+			{
+				lastAogPacketMs = isobus::SystemTiming::get_timestamp_ms();
+			}
+
+			if (rateControllerDdi)
+			{
+				// rate setpoints and 158 are RateController's, taken only from its own source (above)
+			}
+			else if (identifier == isobus::DataDescriptionIndex::ActualSpeed)
 			{
 				set_tecu_speed(testSpeedMmPerS > 0 ? testSpeedMmPerS : value);
 			}
@@ -723,6 +815,10 @@ void Application::setup_udp_connections()
 void Application::set_tecu_speed(std::int32_t value)
 {
 	lastSpeedValue = value;
+	if (tcServer)
+	{
+		tcServer->set_ground_speed_mm_s(value); // for the area of implements without DDI 116 (width x speed x time)
+	}
 	const std::uint16_t speed = std::abs(value);
 	const auto direction = value < 0 ? isobus::MachineDirection::Reverse : isobus::MachineDirection::Forward;
 	if (speedMessagesInterface)
@@ -783,6 +879,28 @@ bool Application::update()
 	else
 	{
 		tcServer->request_measurement_commands();
+		tcServer->update_rate_setpoints();
+		// element-to-channel changes, on AOG's map; one banner, as a second would replace the first
+		std::string rateMessage;
+		for (const auto &message : tcServer->take_rate_messages())
+		{
+			rateMessage += (rateMessage.empty() ? "" : "; ") + message;
+		}
+		if (!rateMessage.empty())
+		{
+			send_hardware_message(rateMessage, 5, HW_MSG_INFO);
+		}
+		// prescription control alarms (refused, no reply, RC lost): one banner
+		std::string rateAlert;
+		for (const auto &alert : tcServer->take_rate_alerts())
+		{
+			rateAlert += (rateAlert.empty() ? "" : "; ") + alert;
+		}
+		if (!rateAlert.empty())
+		{
+			send_hardware_message(rateAlert, 10, HW_MSG_ALERT);
+		}
+		send_rate_actuals();
 		warn_if_late("tcServer->update()", lastTcServerUpdateCallMs, 200);
 		// Taken before update(): a reconnecting client's Working Set Master can still be queued when its
 		// first Client Task arrives, and only after update() has processed it is the client active
@@ -1075,6 +1193,76 @@ bool Application::is_aog_connected() const
 	return (lastAogPacketMs != 0) && !isobus::SystemTiming::time_expired_ms(lastAogPacketMs, AOG_CONNECTION_TIMEOUT_MS);
 }
 
+void Application::send_rate_actuals()
+{
+	// PGN 0xF5 to RateController, per announced channel (elements 0 when none match) and once after it loses them:
+	// [channel][actual DDI lo, hi][rate int32][total DDI lo, hi][total int32][elements][flags][288][width mm int32][area m2 int32]
+	// [default rate int32, -1 = not known][VT units: Language Command byte 4, 0xFF = not known]
+	// [rate DVP scale float32, 0 = none][DVP text length n, 0-32][n text bytes][states]
+	// flags: bit 0 rate valid, 1 total valid, 2-3 158 as reported, 4 has 158, 5 no reply, 6 width valid, 7 area valid
+	// states (RateChannelState, any element): bit 0 blocked, 1 not released, 2 held rate, 3 no 158 keeps the last rate,
+	// 4 share kept, 5 confirming 158
+	if (rateControllerEndpoint && isobus::SystemTiming::time_expired_ms(lastRateControllerMs, RATE_CONTROLLER_TIMEOUT_MS))
+	{
+		// RateController has closed (or stopped announcing channels): stop sending to its old port. Its next
+		// 0xF4 sets it again.
+		log("Rate") << "RateController silent for " << RATE_CONTROLLER_TIMEOUT_MS / 1000 << " s, actuals (PGN 0xF5) stopped" << std::endl;
+		rateControllerEndpoint.reset();
+	}
+	update_vt_units();
+	if (rateControllerEndpoint && isobus::SystemTiming::time_expired_ms(lastRateActualsMs, 1000))
+	{
+		lastRateActualsMs = isobus::SystemTiming::get_timestamp_ms();
+		for (const auto &actuals : tcServer->get_rate_channel_actuals())
+		{
+			std::vector<std::uint8_t> payload = {
+				actuals.channel,
+				static_cast<std::uint8_t>(actuals.actualDdi & 0xFF),
+				static_cast<std::uint8_t>(actuals.actualDdi >> 8),
+				static_cast<std::uint8_t>(actuals.rate & 0xFF),
+				static_cast<std::uint8_t>((actuals.rate >> 8) & 0xFF),
+				static_cast<std::uint8_t>((actuals.rate >> 16) & 0xFF),
+				static_cast<std::uint8_t>((actuals.rate >> 24) & 0xFF),
+				static_cast<std::uint8_t>(actuals.totalDdi & 0xFF),
+				static_cast<std::uint8_t>(actuals.totalDdi >> 8),
+				static_cast<std::uint8_t>(actuals.total & 0xFF),
+				static_cast<std::uint8_t>((actuals.total >> 8) & 0xFF),
+				static_cast<std::uint8_t>((actuals.total >> 16) & 0xFF),
+				static_cast<std::uint8_t>((actuals.total >> 24) & 0xFF),
+				actuals.elements,
+				actuals.flags,
+				actuals.mode,
+				static_cast<std::uint8_t>(actuals.widthMm & 0xFF),
+				static_cast<std::uint8_t>((actuals.widthMm >> 8) & 0xFF),
+				static_cast<std::uint8_t>((actuals.widthMm >> 16) & 0xFF),
+				static_cast<std::uint8_t>((actuals.widthMm >> 24) & 0xFF),
+				static_cast<std::uint8_t>(actuals.areaM2 & 0xFF),
+				static_cast<std::uint8_t>((actuals.areaM2 >> 8) & 0xFF),
+				static_cast<std::uint8_t>((actuals.areaM2 >> 16) & 0xFF),
+				static_cast<std::uint8_t>((actuals.areaM2 >> 24) & 0xFF),
+				static_cast<std::uint8_t>(actuals.defaultRate & 0xFF),
+				static_cast<std::uint8_t>((actuals.defaultRate >> 8) & 0xFF),
+				static_cast<std::uint8_t>((actuals.defaultRate >> 16) & 0xFF),
+				static_cast<std::uint8_t>((actuals.defaultRate >> 24) & 0xFF),
+				vtUnits.load()
+			};
+			// the rate's unit as the implement presents it (DVP): RateController shows its units from it
+			std::uint32_t scaleBits = 0;
+			static_assert(sizeof(scaleBits) == sizeof(actuals.dvpScale), "float32");
+			std::memcpy(&scaleBits, &actuals.dvpScale, sizeof(scaleBits));
+			for (std::uint8_t i = 0; i < 4; i++)
+			{
+				payload.push_back(static_cast<std::uint8_t>((scaleBits >> (8 * i)) & 0xFF));
+			}
+			const std::size_t textLength = std::min<std::size_t>(actuals.dvpText.size(), 32);
+			payload.push_back(static_cast<std::uint8_t>(textLength));
+			payload.insert(payload.end(), actuals.dvpText.begin(), actuals.dvpText.begin() + static_cast<std::ptrdiff_t>(textLength));
+			payload.push_back(actuals.states); // after the text, so a receiver that reads only 34 + n bytes is unaffected
+			udpConnections->send_to(*rateControllerEndpoint, 0x80, 0xF5, payload);
+		}
+	}
+}
+
 void Application::send_hardware_message(const std::string &text, std::uint8_t duration, std::uint8_t color)
 {
 	if (!text.empty())
@@ -1281,6 +1469,7 @@ void Application::stop()
 	{
 		vtClient->terminate();
 	}
+	isobus::CANNetworkManager::CANNetwork.remove_global_parameter_group_number_callback(static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::LanguageCommand), on_language_command, this);
 	if (tcServer)
 	{
 		tcServer->terminate();
