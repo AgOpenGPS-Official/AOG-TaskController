@@ -587,7 +587,13 @@ void Application::setup_task_controller_server()
 	  1,
 	  true);
 	tcFunctionalities->set_task_controller_section_control_server_option_state(1, 64);
-	log("Init") << "TC announced TC-BAS" << (announceTcGeo ? ", TC-GEO (no polygon maps)" : "") << " and TC-SC (1 boom / 64 sections) via PGN 64654" << std::endl;
+
+	// Announce the Task Controller TRACK Server (functionality 27), telling implements this TC
+	// negotiates a track control level. AgIsoStack has no enumerator for it yet, so cast the value.
+	constexpr auto TASK_CONTROLLER_TRACK_SERVER = static_cast<isobus::ControlFunctionFunctionalities::Functionalities>(27);
+	tcFunctionalities->set_functionality_is_supported(TASK_CONTROLLER_TRACK_SERVER, 1, true);
+
+	log("Init") << "TC announced TC-BAS" << (announceTcGeo ? ", TC-GEO (no polygon maps)" : "") << ", TC-SC (1 boom / 64 sections) and TC-TRACK via PGN 64654" << std::endl;
 }
 
 void Application::setup_tecu_interfaces()
@@ -1076,6 +1082,8 @@ void Application::setup_udp_connections()
 			std::uint8_t sectionControlState = data[0];
 			log() << "Received request from AOG to change section control state to " << (sectionControlState == 1 ? "enabled" : "disabled") << std::endl;
 			tcServer->update_section_control_enabled(sectionControlState == 1);
+			// Track control is separate from section control, even though the same AOG Auto command drives both.
+			tcServer->update_track_control_enabled(sectionControlState == 1);
 		}
 		else if (pgn == 0xF3) // 243 - Field name, empty when the field is closed
 		{
