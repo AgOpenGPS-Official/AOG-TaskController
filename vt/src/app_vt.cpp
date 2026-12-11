@@ -31,6 +31,11 @@ namespace
 	constexpr std::uint8_t FONT_ATTRIBUTE = 4;
 	constexpr std::uint8_t LINE_ATTRIBUTE = 1;
 
+	std::string subnet_text(const std::array<std::uint8_t, 3> &subnet)
+	{
+		return std::to_string(subnet[0]) + "." + std::to_string(subnet[1]) + "." + std::to_string(subnet[2]);
+	}
+
 	ClientMap::iterator shown_implement(ClientMap &clients)
 	{
 		const auto withSections = std::find_if(clients.begin(), clients.end(), [](const auto &client) { return client.second.get_number_of_sections() > 0; });
@@ -437,6 +442,25 @@ void Application::update_events()
 		aogLostAtMs.reset();
 	}
 
+	const std::string subnetText = subnet_text(settings->get_subnet());
+	const std::string ignoredSender = udpConnections->get_ignored_sender();
+	if (ignoredSender.empty())
+	{
+		eventIgnoredSender.clear();
+	}
+	else if (ignoredSender != eventIgnoredSender)
+	{
+		add_event({ "", "AgOpenGPS on another subnet", "Sent from " + ignoredSender + ", not " + subnetText + ".x", UiColour::Red });
+		eventIgnoredSender = ignoredSender;
+	}
+
+	const std::string pcNow = udpConnections->has_address_on_subnet() ? udpConnections->get_local_ip_address() : "";
+	if (eventPcAddress && (pcNow != *eventPcAddress))
+	{
+		add_event({ "", "Network changed", pcNow.empty() ? "This PC has no address on " + subnetText + ".x" : "This PC is now " + pcNow, UiColour::Grey });
+	}
+	eventPcAddress = pcNow;
+
 	const std::uint64_t implementName = implementShown ? shown->first->get_NAME().get_full_name() : 0;
 	const bool sectionControlOn = implementShown && shown->second.is_section_control_enabled();
 	if (implementName == scImplementName && sectionControlOn != scWasOn)
@@ -514,6 +538,10 @@ UiInputs Application::gather_ui_inputs(ClientState *implement, std::uint64_t imp
 	inputs.tcAddressOk = tcCF && tcCF->get_address_valid() && (tcCF->get_address() == PREFERRED_TC_ADDRESS);
 	inputs.tecuClaimFailed = tecuClaimFailed;
 	inputs.testSpeedMmPerS = testSpeedMmPerS;
+	inputs.aogSubnet = subnet_text(settings->get_subnet());
+	inputs.pcOnAogSubnet = udpConnections->has_address_on_subnet();
+	inputs.pcAddress = udpConnections->get_pc_address();
+	inputs.aogIgnoredSender = udpConnections->get_ignored_sender();
 
 	std::vector<bool> setpoint;
 	std::vector<bool> actual;
@@ -811,7 +839,7 @@ void Application::update_vt_devices(ClientState *implement, const std::shared_pt
 		vtCommands->attribute(DevImplDot, FILL_ATTRIBUTE, FillGreen);
 		vtCommands->string(DevImplName, to_latin1(derive_implement_details(*implement).displayName), DevImplName_LEN);
 		vtCommands->string(DevImplLine1, to_latin1("Connected to this task controller · address " + std::to_string(implementCF->get_address())), DevImplLine1_LEN);
-		vtCommands->string(DevImplLine2, to_latin1(std::string(device_class_name(deviceClass)) + (software.empty() ? "" : " · software " + software) + " · " + std::to_string(implement->get_number_of_sections()) + " sections"), DevImplLine2_LEN);
+		vtCommands->string(DevImplLine2, to_latin1(std::string(device_class_name(deviceClass)) + " · " + std::to_string(implement->get_number_of_sections()) + (1 == implement->get_number_of_sections() ? " section" : " sections") + (software.empty() ? "" : " · software " + software)), DevImplLine2_LEN);
 		switch (deviceClass)
 		{
 			case 4:
@@ -854,7 +882,6 @@ void Application::update_vt_settings()
 	vtCommands->number(SetTecu, settings->is_tecu_enabled());
 	vtCommands->number(SetNmea, settings->is_nmea_send_enabled());
 	vtCommands->string(SetTecuDetail, speedMessagesInterface && !settings->is_tecu_enabled() ? "Stays on until the task controller restarts" : "Applies after a restart", SetTecuDetail_LEN);
-	const auto subnet = settings->get_subnet();
 	vtCommands->string(SetAbout1, to_latin1("AOG Task Controller " + std::string(git_Describe())), SetAbout1_LEN);
-	vtCommands->string(SetAbout2, to_latin1("AgOpenGPS network " + std::to_string(subnet[0]) + "." + std::to_string(subnet[1]) + "." + std::to_string(subnet[2]) + ".x · this PC " + udpConnections->get_local_ip_address()), SetAbout2_LEN);
+	vtCommands->string(SetAbout2, to_latin1("AgOpenGPS network " + subnet_text(settings->get_subnet()) + ".x · This PC " + (udpConnections->has_address_on_subnet() ? udpConnections->get_local_ip_address() : "not on it")), SetAbout2_LEN);
 }

@@ -191,6 +191,8 @@ private:
 	SectionMismatchTracker mismatchTracker;
 	EventList events;
 	bool aogSeen = false;
+	std::string eventIgnoredSender;
+	std::optional<std::string> eventPcAddress;
 	std::optional<std::uint32_t> aogLostAtMs; ///< The lastAogPacketMs value when the loss was noticed
 	std::uint64_t scImplementName = 0;
 	bool scWasOn = false;

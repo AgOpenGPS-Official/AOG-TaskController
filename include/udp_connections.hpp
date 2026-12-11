@@ -10,8 +10,11 @@
 #pragma once
 
 #include <boost/asio.hpp>
+#include <chrono>
+#include <optional>
 #include <set>
 #include <span>
+#include <vector>
 #include "settings.hpp"
 
 using boost::asio::ip::udp;
@@ -71,15 +74,34 @@ public:
 	 */
 	std::string get_local_ip_address() const;
 
+	/**
+	 * @brief Whether this PC has an IPv4 address on the AOG subnet
+	 * @return True if one was found at the last refresh
+	 */
+	bool has_address_on_subnet() const;
+
+	/**
+	 * @brief Get the address to show for this PC
+	 * @return The address on the AOG subnet, else the first other address of this PC, else an empty string
+	 */
+	std::string get_pc_address() const;
+
+	/**
+	 * @brief Get the last sender whose packets were dropped for being outside the subnet
+	 * @return Its address, or an empty string if none was dropped since the subnet last changed
+	 */
+	std::string get_ignored_sender() const;
+
 private:
 	static const std::size_t MAX_PACKET_SIZE = 512; // Mostly arbitrary, but should be large enough to hold any packet
 	static const std::size_t MAX_DATAGRAMS_PER_UPDATE = 16; // Drains AgIO's backlog without letting a flood stall the rest of update()
 
 	/**
-     * @brief Find the local IPv4 address on the configured subnet
-     * @return That address, or 127.0.0.1 when no interface matches
+     * @brief List this PC's addresses and pick the one on the configured subnet
+     *
+     * Sets localAddress to 127.0.0.1 when none matches. Logs when the result changed since the last call.
      */
-	boost::asio::ip::address_v4 get_local_address() const;
+	void refresh_local_address();
 
 	/**
      * @brief Whether packets from this address are passed on: loopback, or inside the configured /24
@@ -99,5 +121,9 @@ private:
 	std::shared_ptr<Settings> settings;
 	udp::socket udpConnection;
 	boost::asio::ip::address_v4 localAddress;
+	std::vector<boost::asio::ip::address_v4> pcAddresses;
 	std::set<boost::asio::ip::address_v4> ignoredSenders;
+	std::optional<boost::asio::ip::address_v4> lastIgnoredSender;
+	std::chrono::steady_clock::time_point lastTrustedPacket;
+	std::chrono::steady_clock::time_point lastRefresh;
 };

@@ -3,6 +3,7 @@
 #include "logging_utils.hpp"
 
 #include <algorithm>
+#include <cstddef>
 #include <sstream>
 
 bool SectionDemand::receive(const std::vector<bool> &states, std::uint32_t nowMs)
