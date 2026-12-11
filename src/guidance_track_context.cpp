@@ -45,12 +45,18 @@ std::optional<GuidanceTrackContext> GuidanceTrackProvider::parse(std::span<const
 
 	std::uint16_t refId = decode_le_u16(data, 2);
 
-	// AOG's raw track-number wire convention is one pass off from what a tramline
-	// implement's own on-board phase computation (e.g. "which of N passes is this")
-	// expects, for both left and right passes. Confirmed via field testing: with the
-	// raw value relayed as-is, the sprayer's ON/OFF tram state was consistently one
-	// pass out of phase with AOG's own intended tram state; shifting every value by
-	// +1 (independent of sign) brought them into agreement across every pass tested.
+	// ISO TRACK (AEF Guideline 053) numbers the reference line's own pass as track 0,
+	// with tracks to the right positive. AOG sends howManyPathsAway, which is one lower:
+	// - When a line is saved, AOG shifts it half a working width toward the chosen
+	//   reference side (FormBuildTracks, isRefRightSide, default right).
+	// - howManyPathsAway puts pass n's centre at (n + 0.5) * width from the saved line
+	//   (CABLine/CABCurve subtract 0.5 * widthMinusOverlap before rounding).
+	// So with the default right side, the pass driven to record the line is AOG pass
+	// -1, and AOG = ISO - 1 on both sides of the line. Field tests (18 m/6 m and
+	// 12 m/6 m) agree. A line saved with the left reference side makes the driven pass
+	// AOG pass 0, and this offset is then one track off; the TC can't tell, because
+	// AOG doesn't store the side with the track. The clean fix is for AOG to send the
+	// ISO track number in PGN 0xF4.
 	static constexpr std::int16_t AOG_TRACK_NUMBER_OFFSET = 1;
 	std::int16_t currentTrack = static_cast<std::int16_t>(decode_le_i16(data, 4) + AOG_TRACK_NUMBER_OFFSET);
 	std::int16_t trackLeft = static_cast<std::int16_t>(decode_le_i16(data, 6) + AOG_TRACK_NUMBER_OFFSET);
