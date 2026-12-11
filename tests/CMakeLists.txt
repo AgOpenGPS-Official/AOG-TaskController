@@ -84,6 +84,17 @@ aog_tc_add_test(
   ${STACK_LIBS}
   isobus::HardwareIntegration)
 
+# Sharing the bus with other Tractor ECUs (ISO 11783-9 4.4.2.1)
+aog_tc_add_test(
+  tecu_coexistence_tests
+  SOURCES
+  tecu_coexistence_tests.cpp
+  ${AOG_TC_ROOT}/src/tecu_coexistence.cpp
+  ${AOG_TC_ROOT}/src/tractor_facilities.cpp
+  LIBRARIES
+  ${STACK_LIBS}
+  isobus::HardwareIntegration)
+
 # The VT text capacities come from the pool header.
 aog_tc_add_test(
   ui_status_tests

@@ -16,6 +16,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -32,6 +33,7 @@
 #include "settings.hpp"
 #include "task_controller.hpp"
 #include "tc_quiet_period.hpp"
+#include "tecu_coexistence.hpp"
 #include "tractor_facilities.hpp"
 #include "udp_connections.hpp"
 #include "ui_status.hpp"
@@ -82,6 +84,24 @@ private:
 	bool setup_control_functions();
 	void setup_task_controller_server();
 	void setup_tecu_interfaces();
+
+	/// Our TECU's place among the Tractor ECUs on the bus (ISO 11783-9 4.4.2.1)
+	enum class TecuRole
+	{
+		None, ///< No TECU (disabled, or it could not claim an address)
+		Primary, ///< Function instance 0 at address 0xF0: sends everything
+		Secondary ///< Another Tractor ECU is on the bus: we only add what it lacks
+	};
+	/// @brief Create the TECU control function and start its address claim (does not wait for it)
+	void start_tecu_claim(TecuRole role, std::uint8_t functionInstance);
+	/// @brief Finishes a pending claim, and once a second checks for other Tractor ECUs:
+	/// steps down from primary when one appears, and as a secondary sends only what they lack.
+	void update_tecu();
+	/// @brief Destroy the TECU interfaces and control function, so it can be claimed again with another NAME
+	void teardown_tecu();
+	/// @brief Start or stop our TECU messages to match the plan, and advertise them in PGN 65033
+	void apply_tecu_plan(const TecuMessagePlan &plan);
+	void create_speed_messages_interface(const TecuMessagePlan &plan);
 	void setup_udp_connections();
 	void set_tecu_speed(std::int32_t value);
 
@@ -135,6 +155,8 @@ private:
 	std::unique_ptr<isobus::SpeedMessagesInterface> speedMessagesInterface;
 	std::unique_ptr<isobus::NMEA2000MessageInterface> nmea2000MessageInterface;
 	std::unique_ptr<TractorFacilities> tractorFacilities;
+	/// The last shut-down instance, kept alive for a PGN 65032 callback the stack may still run (see teardown_tecu())
+	std::unique_ptr<TractorFacilities> retiredTractorFacilities;
 	std::unique_ptr<isobus::ControlFunctionFunctionalities> tecuFunctionalities;
 	std::unique_ptr<isobus::ControlFunctionFunctionalities> tcFunctionalities;
 	std::shared_ptr<isobus::VirtualTerminalClient> vtClient;
@@ -180,6 +202,27 @@ private:
 
 	bool tractorFacilitiesSentOnPowerUp = false;
 
+	static constexpr std::uint32_t TECU_CLAIM_TIMEOUT_MS = 5000;
+	static constexpr std::uint32_t TECU_CHECK_INTERVAL_MS = 1000;
+	/// As a secondary, send nothing until the other TECUs answered PGN 65033, or this long has passed
+	static constexpr std::uint32_t TECU_PLAN_SETTLE_MS = 2500;
+	/// ...but always watch the bus at least this long, for messages they send without advertising
+	static constexpr std::uint32_t TECU_PLAN_MIN_SETTLE_MS = 1000;
+	static constexpr std::uint8_t SECONDARY_TECU_PREFERRED_ADDRESS = 0x80; ///< Arbitrary range; never 0xF0
+	static constexpr std::uint8_t ALL_FUNCTION_INSTANCES = 31; ///< Highest NAME function instance (5 bits)
+	isobus::NAME tecuNameTemplate{ 0 }; ///< Our NAME fields, set in setup_control_functions()
+	OtherTecuMonitor otherTecus;
+	TecuRole tecuRole = TecuRole::None;
+	std::uint8_t tecuFunctionInstance = 0;
+	std::uint32_t tecuClaimStartedMs = 0;
+	std::uint32_t tecuClaimedMs = 0; ///< 0 while the claim is pending
+	bool tecuInterfacesReady = false;
+	std::uint32_t tecuInterfacesReadyMs = 0;
+	std::uint32_t lastTecuCheckMs = 0;
+	bool tecuPlanSettled = false;
+	TecuMessagePlan tecuPlan; ///< What our TECU sends now
+	std::set<std::uint8_t> knownOtherTecuAddresses; ///< To log other TECUs appearing and leaving
+
 	/// @brief AOG opened a field: switch section control on, as if AOG's SC button was pressed (if enabled in settings)
 	/// @param how What showed the field opening, for the log
 	void on_aog_field_opened(const std::string &how);
@@ -196,7 +239,7 @@ private:
 	std::uint32_t lastVtStatusUpdateMs = 0;
 	bool tcAddressConflictActive = false;
 	bool tecuAddressClaimFailed = false;
-	bool tecuClaimFailed = false; ///< Stays set for the VT; tecuAddressClaimFailed is cleared once the banner went out
+	bool tecuClaimFailed = false; ///< Stays set for the VT until a later claim succeeds; tecuAddressClaimFailed is cleared once the banner went out
 	std::map<std::uint64_t, ImplementSnapshot> implementSnapshots;
 	std::uint16_t vtDataMask = 0; ///< The data mask to show when no alarm is up
 	std::uint8_t barSections = 0xFF; ///< The section count the bars are laid out for, 0xFF = not laid out
