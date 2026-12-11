@@ -57,6 +57,10 @@ struct UiInputs
 	bool tcAddressOk = true;
 	bool tecuClaimFailed = false;
 	std::int32_t testSpeedMmPerS = 0;
+	std::string aogSubnet; ///< first three octets, e.g. "192.168.5"
+	bool pcOnAogSubnet = true;
+	std::string pcAddress; ///< this PC's address, empty: it has none
+	std::string aogIgnoredSender; ///< last sender dropped for being outside the subnet, empty: none
 };
 
 struct UiStatus
