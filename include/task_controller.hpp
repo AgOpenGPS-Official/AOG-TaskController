@@ -16,10 +16,11 @@
 #include "isobus/isobus/isobus_task_controller_server.hpp"
 
 #include <cstdint>
+#include <deque>
 #include <map>
 #include <mutex>
 #include <optional>
-#include <queue>
+#include <vector>
 
 constexpr std::uint8_t NUMBER_SECTIONS_PER_CONDENSED_MESSAGE = 16;
 
@@ -122,6 +123,9 @@ public:
 	                      std::uint8_t &errorCodes) override;
 	bool store_device_descriptor_object_pool(std::shared_ptr<isobus::ControlFunction> partnerCF, const std::vector<std::uint8_t> &binaryPool, bool appendToPool) override;
 
+	/// @brief Most bytes a client may upload without activating; real DDOPs are a few kB.
+	static constexpr std::uint32_t MAX_POOL_BYTES = 256 * 1024;
+
 	/// @brief Returns a copy of the client map, so the result stays valid after clientsMutex is released.
 	std::map<std::shared_ptr<isobus::ControlFunction>, ClientState> get_clients();
 	void request_measurement_commands();
@@ -135,6 +139,17 @@ public:
 	/// every SECTION_SETPOINT_REFRESH_MS while in automatic, and treats a missing demand as all off.
 	void update_section_setpoints();
 
+	/// @brief Flips whether a section is held off regardless of AOG's demand, and resends the setpoints.
+	/// @param section 0-based section index; values of 64 and above are ignored
+	void toggle_section_forced_off(std::uint8_t section);
+
+	/// @brief Returns the forced-off sections, bit i = section i.
+	std::uint64_t get_forced_off_sections() const;
+
+	/// @brief Commands every section off on every client in automatic. Clients in manual are left alone.
+	/// @details AOG's next section demand turns sections on again; forced-off sections stay off.
+	void turn_all_sections_off();
+
 	/// @brief Sets whether implements are switched to section control when they connect (settings: sectionControlOnConnect).
 	/// @details When on, section control starts enabled for implements that connect before AOG asks for a state.
 	/// When off, nothing is sent on connect, as before; AOG's SC button still switches every connected client.
@@ -144,20 +159,57 @@ public:
 	/// @param quality NMEA 2000 GNSS Method: 0=No GNSS, 1=GNSS, 2=DGNSS, 3=Precise, 4=RTK Fixed, 5=RTK Float, 6=Estimated, 7=Manual, 8=Simulated
 	void send_gnss_quality(std::uint8_t quality);
 
+	/// @brief Starts watching for clients that talk to us as if connected although we do not know them.
+	/// See find_stale_clients(). Call once, after initialize().
+	void start_stale_client_detection();
+
+	/// @brief Takes the clients that sent us a Client Task or Value message since the last call.
+	/// Call right before update() and pass the result to find_stale_clients() after it. update() then has
+	/// processed every message that arrived before these, such as the Working Set Master message a
+	/// reconnecting client sends just before its first Client Task.
+	std::vector<std::shared_ptr<isobus::ControlFunction>> take_stale_client_candidates();
+
+	/// @brief Returns the candidates that are not one of our active clients. Such a client still believes
+	/// it is connected (typically because the TC restarted faster than the client's 6 s TC Status timeout)
+	/// and the stack ignores or NACKs it until it reconnects, which it will not do while it keeps seeing
+	/// our TC Status. Call from the thread that calls update(), after update().
+	std::vector<std::shared_ptr<isobus::ControlFunction>> find_stale_clients(const std::vector<std::shared_ptr<isobus::ControlFunction>> &candidates);
+
+	/// @brief While quiet, nothing is sent to implements: AOG's section demand and SC state are only
+	/// recorded, and implements get them when they reconnect. See Application::start_tc_quiet_period().
+	void set_quiet(bool quiet);
+
+	/// @brief Drops the stale client candidates collected so far, e.g. ones that arrived while the TC was quiet
+	void clear_stale_clients();
+
+	/// @brief Drops the messages the stack queued for update() while the TC is quiet. Processing them after the
+	/// quiet period would NACK every Client Task / Value message the disconnecting clients sent meanwhile.
+	void discard_queued_messages();
+
+	~MyTCServer() override;
+
 private:
-	/// @brief Copies AOG's section demand into a client's section setpoints
-	/// @returns A bit per condensed block (bit 0 = sections 1-16) whose setpoint changed
-	std::uint16_t apply_section_demand(ClientState &state);
+	static void on_process_data_for_stale_check(const isobus::CANMessage &message, void *parentPointer);
+
+	/// @brief Sets every section setpoint from AOG's demand: off when the demand is older than
+	/// SECTION_DEMAND_TIMEOUT_MS or the section is forced off
+	void set_setpoints_from_demand(ClientState &state) const;
 	/// @brief Sends every condensed setpoint block and DDI 289, even when unchanged (ISO 11783-10 F.3.5.3 b)
 	void send_all_section_setpoint_states(std::shared_ptr<isobus::ControlFunction> client);
 	void send_section_setpoint_states(std::shared_ptr<isobus::ControlFunction> client, std::uint8_t ddiOffset, bool forceWorkState = false);
 	void send_section_control_state(std::shared_ptr<isobus::ControlFunction> client, bool enabled);
 	/// @brief Sets the local auto/manual flag and commands DDI 160 if the client supports it. Caller must hold clientsMutex.
 	void apply_section_control_state(std::shared_ptr<isobus::ControlFunction> client, ClientState &state, bool enabled);
+	bool is_section_forced_off(std::uint8_t section) const;
+	/// @brief Whether AOG's last section demand is newer than SECTION_DEMAND_TIMEOUT_MS. Caller must hold clientsMutex.
+	bool is_section_demand_current() const;
+	/// @brief Sends the sections that differ from demand (forced-off sections count as off, missing entries as off). Caller must hold clientsMutex.
+	void send_changed_setpoints(const std::vector<bool> &demand);
 	bool is_ddi_settable(std::shared_ptr<isobus::ControlFunction> client, std::uint16_t ddi);
 
 	std::map<std::shared_ptr<isobus::ControlFunction>, ClientState> clients;
-	std::map<std::shared_ptr<isobus::ControlFunction>, std::queue<std::vector<std::uint8_t>>> uploadedPools;
+	std::map<std::shared_ptr<isobus::ControlFunction>, std::deque<std::vector<std::uint8_t>>> uploadedPools;
+	bool quiet = false; ///< See set_quiet(). Guarded by clientsMutex
 	bool desiredSectionControlEnabled = false; ///< Applied to implements when they connect; follows AOG's ISOBUS SC button. Guarded by clientsMutex
 	bool sectionControlOnConnect = false; ///< Whether desiredSectionControlEnabled is applied on connect at all. Guarded by clientsMutex
 
@@ -166,6 +218,7 @@ private:
 	std::vector<bool> aogSectionDemand; ///< Last section states from AOG (PGN 229). Guarded by clientsMutex
 	std::uint32_t lastSectionDemandMs = 0; ///< When AOG's section demand was last received, 0 = never. Guarded by clientsMutex
 	bool sectionDemandReceived = false; ///< Whether AOG's section demand is currently arriving. Guarded by clientsMutex
+	std::uint64_t forcedOffSections = 0; ///< Sections held off regardless of demand, bit i = section i. Guarded by clientsMutex
 
 	/// @brief Guards clients, uploadedPools and the section-control fields above.
 	///
@@ -177,4 +230,10 @@ private:
 	/// methods call each other (update_section_states ->
 	/// send_section_setpoint_states). See docs/CONCURRENCY.md.
 	mutable std::recursive_mutex clientsMutex;
+
+	/// @brief Sources of Client Task / Value messages to us, collected on the CAN thread and checked
+	/// against the active clients in find_stale_clients(). Guarded by staleCandidatesMutex.
+	std::vector<std::shared_ptr<isobus::ControlFunction>> staleCandidates;
+	std::mutex staleCandidatesMutex;
+	bool staleClientDetectionStarted = false;
 };

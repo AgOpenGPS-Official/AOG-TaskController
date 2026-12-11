@@ -8,30 +8,43 @@
  */
 #pragma once
 
+#include <array>
 #include <boost/asio.hpp>
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "isobus/hardware_integration/can_hardware_plugin.hpp"
 #include "isobus/isobus/isobus_functionalities.hpp"
+#include "isobus/isobus/isobus_preferred_addresses.hpp"
 #include "isobus/isobus/isobus_speed_distance_messages.hpp"
 #include "isobus/isobus/isobus_virtual_terminal_client.hpp"
-#include "isobus/isobus/isobus_virtual_terminal_client_update_helper.hpp"
 #include "isobus/isobus/nmea2000_message_interface.hpp"
 
 #include "distance_counter.hpp"
 #include "logging_utils.hpp"
+#include "section_demand.hpp"
 #include "settings.hpp"
 #include "task_controller.hpp"
+#include "tc_quiet_period.hpp"
+#include "tractor_facilities.hpp"
 #include "udp_connections.hpp"
+#include "ui_status.hpp"
+#include "vt_command_cache.hpp"
+
+// git.h defines a non-inline function, so only main.cpp can include it
+extern "C" const char *git_Describe();
+
+static constexpr std::uint8_t PREFERRED_TC_ADDRESS = isobus::preferred_addresses::IndustryGroup2::TaskController_MappingComputer;
 
 class Application
 {
 public:
-	Application(std::shared_ptr<isobus::CANHardwarePlugin> canDriver);
+	Application(std::shared_ptr<isobus::CANHardwarePlugin> canDriver, bool simulate);
 
 	bool initialize();
 	bool update();
@@ -42,48 +55,68 @@ private:
 	{
 		std::string displayName = "No implement";
 		std::uint8_t sections = 0;
-		std::string widthText;
-		std::string boomOffsetText;
+		std::int32_t widthMm = 0;
 	};
 
-	struct ImplementSnapshot
+	struct ImplementSnapshot : ImplementDetails
 	{
-		std::string displayName;
-		std::uint8_t sections = 0;
-		std::string widthText;
-	};
-
-	struct WorkingWithoutDemand
-	{
-		std::uint32_t sinceMs = 0;
-		bool warned = false;
+		std::uint8_t deviceClass = 0;
+		std::uint8_t address = 0;
 	};
 
 	void send_task_controller_status_message();
 
-	/// @brief Logs AOG's section demand (PGN 229) when it changed, at most every SECTION_DEMAND_LOG_INTERVAL_MS
+	/// @brief Keeps the TC off the bus (no TC Status, no TC server update) for TcQuietPeriod::DURATION_MS
+	/// @param reason Logged, so the log shows why clients are about to reconnect
+	void start_tc_quiet_period(const std::string &reason);
+	bool is_tc_quiet(); ///< Also ends an expired quiet period
+	void recover_stale_clients(const std::vector<std::shared_ptr<isobus::ControlFunction>> &candidates);
+
+	/// @brief Logs AOG's section demand (PGN 229) when it changed, at most every SectionDemand::LOG_INTERVAL_MS
 	void log_section_demand();
-	/// @brief Logs when PGN 229 starts and stops, and warns when an implement in automatic is working
-	/// while AOG asks for no sections — e.g. AOG's own section Auto button is off after a field change
+	/// @brief Warns about implements working while AOG asks for none of their sections. Call every second.
 	void check_section_demand();
-	static std::string describe_section_demand(const std::vector<bool> &demand, std::uint8_t numberOfSections);
 
 	bool setup_can_hardware();
 	bool setup_control_functions();
 	void setup_task_controller_server();
 	void setup_tecu_interfaces();
 	void setup_udp_connections();
+	void set_tecu_speed(std::int32_t value);
 
 	void setup_vt_client();
 	void update_vt_client();
+	void process_vt_events();
+	void handle_vt_soft_key(std::uint16_t objectID);
+	void handle_vt_numeric_value(std::uint16_t objectID, std::uint32_t value);
 	void try_start_vt_client();
 	void handle_vt_disconnected();
-	void log_vt_capabilities_once();
-	void sync_vt_config_once();
-	void update_vt_section_map();
-	void update_vt_status_strings(bool aogConnected);
+	void log_vt_capabilities();
 
-	void send_vt_string_if_changed(std::uint16_t objectID, const std::string &value);
+	void add_event(UiEvent event);
+	void update_events();
+	void update_mismatch_events(const std::vector<SectionView> &views, ClientState *implement, std::uint64_t implementName);
+	/// @brief Collects what compute_ui_status() needs, and feeds the section mismatch timers
+	/// @param implement the shown implement, nullptr when none
+	/// @param implementName its NAME
+	UiInputs gather_ui_inputs(ClientState *implement, std::uint64_t implementName);
+	/// @brief Brings every VT page up to date, then makes sure the right mask is showing
+	/// @param full true on the first run after the VT connects
+	void update_vt_pages(bool full);
+	void update_vt_home(const UiStatus &status, ClientState *implement);
+	/// @brief Raises the "AgOpenGPS lost" alarm once per loss and closes it when the condition ends
+	void update_vt_alarm(const UiStatus &status);
+	void update_vt_sections(const UiStatus &status, ClientState *implement);
+	/// @brief Lays out the bars when needed and refreshes their glyphs
+	/// @param full true when the layout and every state must be sent again
+	void update_vt_bars(const std::vector<SectionView> &views, bool full);
+	/// @brief Positions and sizes the bars for the given section count
+	/// @param sections the number of sections to lay out, at most 64
+	void layout_vt_bars(std::uint8_t sections);
+	void update_vt_events();
+	void update_vt_devices(ClientState *implement, const std::shared_ptr<isobus::ControlFunction> &implementCF);
+	void update_vt_settings();
+
 	void send_hardware_message(const std::string &text, std::uint8_t duration, std::uint8_t color);
 	ImplementDetails derive_implement_details(ClientState &state) const;
 
@@ -100,26 +133,36 @@ private:
 	std::shared_ptr<isobus::InternalControlFunction> tecuCF = nullptr;
 	std::unique_ptr<isobus::SpeedMessagesInterface> speedMessagesInterface;
 	std::unique_ptr<isobus::NMEA2000MessageInterface> nmea2000MessageInterface;
+	std::unique_ptr<TractorFacilities> tractorFacilities;
 	std::unique_ptr<isobus::ControlFunctionFunctionalities> tecuFunctionalities;
 	std::unique_ptr<isobus::ControlFunctionFunctionalities> tcFunctionalities;
 	std::shared_ptr<isobus::VirtualTerminalClient> vtClient;
-	std::unique_ptr<isobus::VirtualTerminalClientUpdateHelper> vtUpdateHelper;
+	std::unique_ptr<VtCommandCache> vtCommands;
 	std::vector<std::uint8_t> vtObjectPool;
 	bool vtClientStarted = false;
-	bool vtConfigSynced = false;
 	bool vtWasConnected = false;
 	bool vtConnectionWarningLogged = false;
-	bool vtCapabilitiesLogged = false;
+	/// The VT listeners run on the stack update thread, so they only store the event and main handles it.
+	/// Only the latest value of each config object is kept, so a burst of events can't push out a config edit.
+	std::mutex vtEventsMutex;
+	std::vector<std::uint16_t> pendingVtKeys; ///< Every press is kept, so a navigation key can't push out an All off
+	std::map<std::uint16_t, std::uint32_t> pendingVtValues; ///< Latest value per config object
 	std::uint8_t nmea2000SequenceIdentifier = 0;
 	std::uint32_t lastJ1939SpeedTransmit = 0;
 	std::uint32_t lastTCStatusTransmit = 0;
+
+	TcQuietPeriod tcQuiet;
 	std::int32_t lastSpeedValue = 0;
-	std::int32_t lastXteValue = 0;
+	std::optional<std::int32_t> lastXteValue; ///< nullopt until AOG sent one
+	std::int32_t testSpeedMmPerS = 0; ///< Shown instead of AOG's speed while above 0
+	bool simulate; ///< Shows the test speed and section taps on the VT; set before the VT client starts and never changes
 	std::uint8_t gnssFixQuality = 0; ///< AOG fix quality (NMEA 2000 GNSS Method): 0=invalid, 1=GPS, 2=DGPS, 3=PPS, 4=RTK Fix, 5=Float, 6=Estimated, 7=Manual, 8=Simulated
 	std::uint32_t lastGnssQualityMs = 0; ///< Timestamp of last PGN 0xD6 fix-quality update (0 = never received)
 	static constexpr std::uint32_t GNSS_QUALITY_TIMEOUT_MS = 2000; ///< No PGN 0xD6 for this long = fix quality unknown
 	DistanceCounter distanceCounter;
 	std::uint32_t lastAogPacketMs = 0;
+
+	bool tractorFacilitiesSentOnPowerUp = false;
 
 	/// @brief AOG opened a field: switch section control on, as if AOG's SC button was pressed (if enabled in settings)
 	/// @param how What showed the field opening, for the log
@@ -132,21 +175,28 @@ private:
 	bool aogSendsFieldName = false;
 	std::string openFieldName; ///< Last field name AOG reported, empty while no field is open
 
-	static constexpr std::uint32_t SECTION_DEMAND_LOG_INTERVAL_MS = 200;
-	static constexpr std::uint32_t SECTION_DEMAND_TIMEOUT_MS = 2000; ///< AOG sends PGN 229 every frame while a field is open
-	static constexpr std::uint32_t WORKING_WITHOUT_DEMAND_WARNING_MS = 10000;
-	std::vector<bool> sectionDemand; ///< Last section states from AOG (PGN 229)
-	std::vector<bool> loggedSectionDemand; ///< The section demand last written to the log
-	std::uint32_t sectionDemandChangesSinceLog = 0;
-	std::uint32_t lastSectionDemandMs = 0; ///< When PGN 229 was last received, 0 = never
-	std::uint32_t lastSectionDemandLogMs = 0;
-	bool sectionDemandArriving = false;
-	std::map<std::uint64_t, WorkingWithoutDemand> workingWithoutDemand; ///< Per client NAME
+	SectionDemand sectionDemand;
 	std::uint32_t vtDisconnectedSinceMs = 0;
 	std::uint32_t lastVtStatusUpdateMs = 0;
-	std::uint32_t lastVtSectionUpdateMs = 0;
 	bool tcAddressConflictActive = false;
 	bool tecuAddressClaimFailed = false;
+	bool tecuClaimFailed = false; ///< Stays set for the VT; tecuAddressClaimFailed is cleared once the banner went out
 	std::map<std::uint64_t, ImplementSnapshot> implementSnapshots;
-	std::map<std::uint16_t, std::string> lastVtStrings;
+	std::uint16_t vtDataMask = 0; ///< The data mask to show when no alarm is up
+	std::uint8_t barSections = 0xFF; ///< The section count the bars are laid out for, 0xFF = not laid out
+	std::uint16_t barMask = 0; ///< The data mask whose bar was last brought up to date
+	std::uint32_t lastBarUpdateMs = 0;
+	bool alarmShown = false;
+	bool alarmRaisedThisLoss = false;
+	SectionMismatchTracker mismatchTracker;
+	EventList events;
+	bool aogSeen = false;
+	std::string eventIgnoredSender;
+	std::optional<std::string> eventPcAddress;
+	std::optional<std::uint32_t> aogLostAtMs; ///< The lastAogPacketMs value when the loss was noticed
+	std::uint64_t scImplementName = 0;
+	bool scWasOn = false;
+	std::uint64_t mismatchImplementName = 0;
+	std::vector<SectionView> lastViews;
+	std::array<std::uint32_t, MAX_UI_SECTIONS> mismatchSinceMs{};
 };
