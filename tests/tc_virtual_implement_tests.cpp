@@ -1488,6 +1488,72 @@ TEST_P(SectionOverrides, ShortDemandTurnsTheMissingSectionsOff)
 	EXPECT_EQ((std::set<Command>{ { 1, 290, 0x00000001 } }), take_commands()) << "sections missing from a shorter demand go off";
 }
 
+// MyTCServer::update_section_setpoints(), called after update() by the application
+TEST_P(SectionOverrides, SetpointIsResentEveryTwoSecondsInAutomatic)
+{
+	enable_auto(); // sends the full setpoint
+	demand_all_on();
+	take_commands();
+
+	for (int i = 0; i < 5; i++)
+	{
+		demand_all_on();
+		tc->update_section_setpoints();
+	}
+	EXPECT_EQ(std::set<Command>{}, take_commands()) << "unchanged demand, refresh not due yet";
+
+	for (int i = 0; i < 6; i++)
+	{
+		demand_all_on();
+		tc->update_section_setpoints();
+	}
+	EXPECT_EQ(ALL_ON, take_commands()) << "refresh 2 s after the last full setpoint";
+}
+
+TEST_P(SectionOverrides, LostDemandTurnsSectionsOff)
+{
+	enable_auto();
+	demand_all_on();
+	tc->update_section_setpoints();
+	take_commands();
+
+	pump(2100);
+	EXPECT_EQ(std::set<Command>{}, take_commands()) << "before update_section_setpoints()";
+	tc->update_section_setpoints();
+	pump(100);
+	EXPECT_EQ(ALL_OFF, take_commands()) << "PGN 229 stopped";
+}
+
+TEST_P(SectionOverrides, RefreshKeepsTheForcedOffSection)
+{
+	enable_auto();
+	tc->toggle_section_forced_off(2);
+	demand_all_on();
+	take_commands();
+
+	for (int i = 0; i < 21; i++)
+	{
+		demand_all_on();
+		tc->update_section_setpoints();
+	}
+	EXPECT_EQ((std::set<Command>{ { 1, 290, 0x55555545 }, { 1, 289, 1 }, { 1, 291, 0xFFFFFFF5 } }), take_commands()) << "refresh with section 3 forced off";
+}
+
+TEST_P(SectionOverrides, NoRefreshWhileQuiet)
+{
+	enable_auto();
+	demand_all_on();
+	take_commands();
+
+	tc->set_quiet(true);
+	for (int i = 0; i < 25; i++)
+	{
+		demand_all_on();
+		tc->update_section_setpoints();
+	}
+	EXPECT_EQ(std::set<Command>{}, take_commands()) << "quiet";
+}
+
 INSTANTIATE_TEST_SUITE_P(Condensed18, SectionOverrides, testing::Values(CASES[0]), [](const testing::TestParamInfo<PoolCase> &info) {
 	return std::string(info.param.name);
 });

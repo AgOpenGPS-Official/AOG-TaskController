@@ -251,6 +251,22 @@ std::uint8_t ClientState::get_section_actual_state(std::uint8_t section) const
 	return SectionState::NOT_INSTALLED;
 }
 
+void ClientState::request_full_setpoint()
+{
+	fullSetpointRequested = true;
+}
+
+bool ClientState::is_full_setpoint_due(std::uint32_t nowMs, std::uint32_t intervalMs) const
+{
+	return fullSetpointRequested || (0 == lastFullSetpointMs) || ((nowMs - lastFullSetpointMs) >= intervalMs);
+}
+
+void ClientState::mark_full_setpoint_sent(std::uint32_t nowMs)
+{
+	fullSetpointRequested = false;
+	lastFullSetpointMs = (0 == nowMs) ? 1 : nowMs;
+}
+
 bool ClientState::is_any_section_setpoint_on() const
 {
 	for (std::uint8_t state : sectionSetpointStates)
@@ -958,14 +974,30 @@ bool MyTCServer::on_value_command(std::shared_ptr<isobus::ControlFunction> partn
 
 		case static_cast<std::uint16_t>(isobus::DataDescriptionIndex::SectionControlState):
 		{
-			clients[partner].set_section_control_enabled(processDataValue == 1);
+			const bool enabled = (processDataValue == 1);
+			if (enabled && !clients[partner].is_section_control_enabled())
+			{
+				// The implement went to automatic (possibly from its own terminal): give it our setpoint now
+				clients[partner].request_full_setpoint();
+			}
+			clients[partner].set_section_control_enabled(enabled);
 		}
 		break;
 
 		case static_cast<std::uint16_t>(isobus::DataDescriptionIndex::ActualWorkState):
 		{
+			// Master switch on: some implements then turn every section on until told otherwise
+			bool wasWorking = false;
+			const bool isWorking = (processDataValue == 1);
+			if (isWorking &&
+			    (!clients[partner].try_get_element_work_state(elementNumber, wasWorking) || !wasWorking) &&
+			    clients[partner].is_section_control_enabled())
+			{
+				clients[partner].request_full_setpoint();
+			}
+
 			// Store the work state per element (used for parent-off checks)
-			clients[partner].set_element_work_state(elementNumber, processDataValue == 1);
+			clients[partner].set_element_work_state(elementNumber, isWorking);
 
 			// For legacy per-element devices only: propagate to section actual states
 			// so the heartbeat (PGN 0xF0) can report them to AOG.
@@ -1333,13 +1365,9 @@ void MyTCServer::apply_section_control_state(std::shared_ptr<isobus::ControlFunc
 		// only sends changes, so an all-off demand (AOG's Auto off after a field change) would never reach
 		// the implement and it would keep running on its own state. A demand older than
 		// SECTION_DEMAND_TIMEOUT_MS (no field open) counts as all off.
-		const bool demandCurrent = is_section_demand_current();
-		for (std::uint8_t i = 0; i < state.get_number_of_sections(); i++)
-		{
-			const bool on = demandCurrent && (i < aogSectionDemand.size()) && aogSectionDemand[i] && !is_section_forced_off(i);
-			state.set_section_setpoint_state(i, on ? SectionState::ON : SectionState::OFF);
-		}
+		set_setpoints_from_demand(state);
 		send_all_section_setpoint_states(client);
+		state.mark_full_setpoint_sent(isobus::SystemTiming::get_timestamp_ms());
 	}
 }
 
@@ -1394,6 +1422,51 @@ void MyTCServer::send_changed_setpoints(const std::vector<bool> &demand)
 		{
 			std::uint8_t ddiOffset = (state.get_number_of_sections() - 1) / NUMBER_SECTIONS_PER_CONDENSED_MESSAGE;
 			send_section_setpoint_states(client.first, ddiOffset);
+		}
+	}
+}
+
+void MyTCServer::set_setpoints_from_demand(ClientState &state) const
+{
+	const bool demandCurrent = is_section_demand_current();
+	for (std::uint8_t i = 0; i < state.get_number_of_sections(); i++)
+	{
+		const bool on = demandCurrent && (i < aogSectionDemand.size()) && aogSectionDemand[i] && !is_section_forced_off(i);
+		state.set_section_setpoint_state(i, on ? SectionState::ON : SectionState::OFF);
+	}
+}
+
+void MyTCServer::update_section_setpoints()
+{
+	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
+	if (quiet)
+	{
+		return; // Implements are reconnecting; they get the setpoints when they connect
+	}
+	const std::uint32_t nowMs = isobus::SystemTiming::get_timestamp_ms();
+
+	// AOG stops sending PGN 229 when no field is open, and the last demand may have had sections on
+	const bool demandCurrent = is_section_demand_current();
+	const bool demandLost = sectionDemandReceived && !demandCurrent;
+	sectionDemandReceived = demandCurrent;
+	if (demandLost)
+	{
+		log("TC Server") << "No section demand from AOG for " << SECTION_DEMAND_TIMEOUT_MS << " ms: commanding all sections off" << std::endl;
+	}
+
+	for (auto &client : clients)
+	{
+		auto &state = client.second;
+		if ((0 == state.get_number_of_sections()) || !state.is_section_control_enabled())
+		{
+			continue;
+		}
+
+		if (demandLost || state.is_full_setpoint_due(nowMs, SECTION_SETPOINT_REFRESH_MS))
+		{
+			set_setpoints_from_demand(state);
+			send_all_section_setpoint_states(client.first);
+			state.mark_full_setpoint_sent(nowMs);
 		}
 	}
 }

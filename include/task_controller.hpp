@@ -201,6 +201,11 @@ public:
 	// Element work state management these act like master / override for actual sections
 	void set_element_work_state(std::uint16_t elementNumber, bool isWorking);
 	bool try_get_element_work_state(std::uint16_t elementNumber, bool &isWorking) const;
+	/// @brief Asks for every section setpoint to be sent on the next MyTCServer::update_section_setpoints()
+	void request_full_setpoint();
+	/// @brief Whether a full setpoint is due, either requested or because the last one is older than intervalMs
+	bool is_full_setpoint_due(std::uint32_t nowMs, std::uint32_t intervalMs) const;
+	void mark_full_setpoint_sent(std::uint32_t nowMs);
 	void clear_rate_elements();
 	const std::vector<RateElement> &get_rate_elements() const;
 	std::vector<RateElement> &get_rate_elements_mutable();
@@ -243,6 +248,8 @@ private:
 	bool isSectionControlEnabled = false; ///< Stores auto vs manual mode setting
 	bool usesPerElementControl = false; ///< Legacy mode: use per-element setpoint instead of condensed
 	std::uint16_t perElementSetpointDDI = 0; ///< The DDI to use for per-element setpoints (289 or 141), 0 if not applicable
+	bool fullSetpointRequested = false; ///< Send every section setpoint on the next update_section_setpoints()
+	std::uint32_t lastFullSetpointMs = 0; ///< When every section setpoint was last sent, 0 = never
 	std::vector<RateElement> rateElements; ///< Elements with a settable rate DDI (an element may appear more than once)
 	std::map<std::uint16_t, RxGroup> rxGroups; ///< DDI 158 groups, by the element that has the 158
 	std::map<std::uint16_t, SourceGroup> sourceGroups; ///< DDI 287 groups, by the element that has the 287
@@ -286,6 +293,13 @@ public:
 	void request_measurement_commands();
 	void update_section_states(std::vector<bool> &sectionStates);
 	void update_section_control_enabled(bool enabled);
+
+	/// @brief Keeps implements in automatic mode on AOG's section demand. Call from the update() thread.
+	/// @details Sending only on changes left an implement on its own state whenever AOG's demand did not
+	/// change: after switching to automatic, after the implement's master switch went on, and when AOG
+	/// sent no demand at all (no field open). This sends every setpoint right after those events and
+	/// every SECTION_SETPOINT_REFRESH_MS while in automatic, and treats a missing demand as all off.
+	void update_section_setpoints();
 
 	/// @brief Flips whether a section is held off regardless of AOG's demand, and resends the setpoints.
 	/// @param section 0-based section index; values of 64 and above are ignored
@@ -380,6 +394,10 @@ public:
 private:
 	static void on_process_data_for_stale_check(const isobus::CANMessage &message, void *parentPointer);
 
+	/// @brief Sets every section setpoint from AOG's demand: off when the demand is older than
+	/// SECTION_DEMAND_TIMEOUT_MS or the section is forced off
+	void set_setpoints_from_demand(ClientState &state) const;
+
 	struct RateChannel
 	{
 		std::uint16_t ddi = 0; ///< DDI of the last setpoint, 0 = never received
@@ -471,9 +489,11 @@ private:
 	bool desiredSectionControlEnabled = false; ///< Applied to implements when they connect; follows AOG's ISOBUS SC button. Guarded by clientsMutex
 	bool sectionControlOnConnect = false; ///< Whether desiredSectionControlEnabled is applied on connect at all. Guarded by clientsMutex
 
+	static constexpr std::uint32_t SECTION_SETPOINT_REFRESH_MS = 2000; ///< Resend interval while in automatic
 	static constexpr std::uint32_t SECTION_DEMAND_TIMEOUT_MS = 2000; ///< AOG sends PGN 229 every frame while a field is open
 	std::vector<bool> aogSectionDemand; ///< Last section states from AOG (PGN 229). Guarded by clientsMutex
 	std::uint32_t lastSectionDemandMs = 0; ///< When AOG's section demand was last received, 0 = never. Guarded by clientsMutex
+	bool sectionDemandReceived = false; ///< Whether AOG's section demand is currently arriving. Guarded by clientsMutex
 	std::uint64_t forcedOffSections = 0; ///< Sections held off regardless of demand, bit i = section i. Guarded by clientsMutex
 	std::array<RateChannel, MAX_RATE_CHANNELS> rateChannels; ///< Rate setpoints from RateController, index = channel - 1. Guarded by clientsMutex
 	std::vector<std::string> pendingRateMessages; ///< Element-to-channel changes for AOG's hardware message. Guarded by clientsMutex

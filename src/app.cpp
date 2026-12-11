@@ -878,6 +878,7 @@ bool Application::update()
 		const auto staleCandidates = tcServer->take_stale_client_candidates();
 		tcServer->update();
 		recover_stale_clients(staleCandidates);
+		tcServer->update_section_setpoints();
 	}
 	if (tcFunctionalities)
 		tcFunctionalities->update();
