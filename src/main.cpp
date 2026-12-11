@@ -122,6 +122,7 @@ enum class CANAdapter
 	ADAPTER_INNOMAKER_USB2CAN,
 	ADAPTER_RUSOKU_TOUCAN,
 	ADAPTER_SYS_TEC_USB2CAN,
+	ADAPTER_CANDLELIGHT,
 	ADAPTER_SOCKETCAN,
 };
 
@@ -159,6 +160,11 @@ public:
 		return fileLogging;
 	}
 
+	bool is_simulating() const
+	{
+		return simulate;
+	}
+
 private:
 	bool parse_option(std::string option)
 	{
@@ -168,10 +174,11 @@ private:
 			std::cout << "Options:\n";
 			std::cout << "  --help\t\tShow this help message\n";
 			std::cout << "  --version\t\tShow the version of the application\n";
-			std::cout << "  --can_adapter=<driver>\tSelect the CAN driver (peak-pcan, innomaker-usb2can, rusoku-toucan, sys-tec-usb2can, socketcan)\n";
+			std::cout << "  --can_adapter=<driver>\tSelect the CAN driver (peak-pcan, innomaker-usb2can, rusoku-toucan, sys-tec-usb2can, candlelight, socketcan)\n";
 			std::cout << "  --can_channel=<channel>\tSelect the CAN channel (numeric, or interface name e.g. can0 for socketcan)\n";
 			std::cout << "  --log_level=<level>\tSet the log level (debug, info, warning, error, critical)\n";
 			std::cout << "  --log2file\t\tLog to file\n";
+			std::cout << "  --simulate\t\tShow test speed and section taps on the VT. The test speed is sent on the bus as real speed and a section tap holds that section off on the implement.\n";
 			std::exit(0);
 		}
 		else if ("--version" == option)
@@ -182,6 +189,10 @@ private:
 		else if ("--log2file" == option)
 		{
 			fileLogging = true;
+		}
+		else if ("--simulate" == option)
+		{
+			simulate = true;
 		}
 		else
 		{
@@ -207,6 +218,8 @@ private:
 				{ "innomaker-usb2can", CANAdapter::ADAPTER_INNOMAKER_USB2CAN },
 				{ "rusoku-toucan", CANAdapter::ADAPTER_RUSOKU_TOUCAN },
 				{ "sys-tec-usb2can", CANAdapter::ADAPTER_SYS_TEC_USB2CAN },
+				{ "candlelight", CANAdapter::ADAPTER_CANDLELIGHT },
+				{ "gs_usb", CANAdapter::ADAPTER_CANDLELIGHT },
 				{ "socketcan", CANAdapter::ADAPTER_SOCKETCAN },
 			};
 
@@ -263,6 +276,7 @@ private:
 	CANAdapter canAdapter = CANAdapter::NONE;
 	std::string canChannel;
 	bool fileLogging = false;
+	bool simulate = false;
 };
 
 static std::shared_ptr<isobus::CANHardwarePlugin> create_can_driver(const ArgumentProcessor &args)
@@ -285,6 +299,15 @@ static std::shared_ptr<isobus::CANHardwarePlugin> create_can_driver(const Argume
 		case CANAdapter::ADAPTER_SYS_TEC_USB2CAN:
 		{
 			return std::make_shared<isobus::SysTecWindowsPlugin>(static_cast<std::uint8_t>(std::stoi(args.get_can_channel())));
+		}
+#endif
+#if defined(ISOBUS_WINDOWSCANDLELIGHT_AVAILABLE)
+		case CANAdapter::ADAPTER_CANDLELIGHT:
+		{
+			// candleLight/gs_usb firmware over WinUSB. The channel picks the adapter, 1 = first one found
+			const std::string channel = args.get_can_channel();
+			const int adapterNumber = channel.empty() ? 1 : std::stoi(channel);
+			return std::make_shared<isobus::CandleLightWindowsPlugin>(static_cast<std::uint8_t>(std::max(adapterNumber, 1) - 1));
 		}
 #endif
 #if defined(ISOBUS_SOCKETCAN_AVAILABLE)
@@ -310,7 +333,8 @@ static std::shared_ptr<isobus::CANHardwarePlugin> create_can_driver(const Argume
 // Process command-line arguments, set up logging, and create the CAN driver.
 // Returns nullptr on argument-error or driver-creation failure. Note that
 // --help / --version cause the process to exit() inside argument parsing.
-static std::shared_ptr<isobus::CANHardwarePlugin> prepare_application(const std::vector<std::string> &arguments)
+// Sets simulate from --simulate.
+static std::shared_ptr<isobus::CANHardwarePlugin> prepare_application(const std::vector<std::string> &arguments, bool &simulate)
 {
 	ArgumentProcessor argumentProcessor(arguments);
 	bool argumentsProcessed = argumentProcessor.process();
@@ -336,12 +360,13 @@ static std::shared_ptr<isobus::CANHardwarePlugin> prepare_application(const std:
 		return nullptr;
 	}
 
+	simulate = argumentProcessor.is_simulating();
 	return create_can_driver(argumentProcessor);
 }
 
-static int run_application_loop(std::shared_ptr<isobus::CANHardwarePlugin> canDriver)
+static int run_application_loop(std::shared_ptr<isobus::CANHardwarePlugin> canDriver, bool simulate)
 {
-	Application app(canDriver);
+	Application app(canDriver, simulate);
 	try
 	{
 		if (!app.initialize())
@@ -417,7 +442,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
 	}
 
 	auto arguments = ParseCommandLine(lpCmdLine);
-	auto canDriver = prepare_application(arguments);
+	bool simulate = false;
+	auto canDriver = prepare_application(arguments, simulate);
 	if (!canDriver)
 	{
 		return -1;
@@ -439,7 +465,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
 	ShowWindow(hwnd, SW_SHOWMINNOACTIVE); // Little hack: Keep the window hidden, but still allows AOG (or other applications) to gracefully close it
 
 	request_1ms_timer();
-	const int result = run_application_loop(canDriver);
+	const int result = run_application_loop(canDriver, simulate);
 	timeEndPeriod(1);
 	return result;
 }
@@ -453,11 +479,12 @@ int main(int argc, char **argv)
 	std::signal(SIGPIPE, SIG_IGN);
 
 	auto arguments = ParseCommandLine(argc, argv);
-	auto canDriver = prepare_application(arguments);
+	bool simulate = false;
+	auto canDriver = prepare_application(arguments, simulate);
 	if (!canDriver)
 	{
 		return -1;
 	}
-	return run_application_loop(canDriver);
+	return run_application_loop(canDriver, simulate);
 }
 #endif
