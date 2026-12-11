@@ -50,7 +50,7 @@ Every packet — both directions — uses the same frame:
 
 Total wire size is `N + 6` bytes. The maximum payload is currently 250 bytes (limited by the TC's 512-byte receive buffer). Most PGNs are ≤10 bytes; the outlier is `0xD6` (GPS/IMU data, see §2.5), which needs at least 39 bytes today.
 
-**Checksum**: the TC currently does **not** validate inbound checksums (the verification code is present but commented out in `udp_connections.cpp`). Clients **should still compute and include a correct checksum** so that future TC versions, or third-party listeners, can validate.
+**Checksum**: the TC validates inbound checksums. A packet whose checksum does not match is dropped together with the rest of its datagram. It is logged only if the sender is loopback or on the subnet; from any other sender it is dropped without a log line. The one exception is AgIO's fixed `0x47` on PGNs `0xC8`, `0xC9` and `0xCA`, which AgIO never recomputes.
 
 ### 2.2 Source addresses
 
@@ -66,25 +66,20 @@ Other addresses appear on the ISOBUS side but are not used in UDP frames.
 
 ### 2.3 Ports and binding
 
-The TC opens two UDP sockets:
+The TC opens one UDP socket, bound to `0.0.0.0:8888`. It receives AgIO's subnet broadcasts (`<subnet>.255`), traffic sent to `127.0.0.1` (AgOpenWeb) and the subnet-detection PGN. `SO_REUSEADDR` is set.
 
-| Socket | Bind | Purpose |
-|---|---|---|
-| Main | `<LAN-IP>:8888` | All operational traffic to/from AgIO/AgValonia |
-| Address detection | `0.0.0.0:8888` | Listens for the subnet-detection PGN so AgIO can tell the TC what subnet to use |
-
-Both sockets have `SO_REUSEADDR` set (needed on Linux so the same port can host the specific-IP bind and the wildcard bind simultaneously).
+Packets are accepted only from loopback or from senders inside the configured /24 subnet, except `0xC9` (subnet detection), which is accepted from anyone because AgIO sends it from outside the TC's current subnet. The first valid packet from a sender that is not trusted is logged, once per sender until the next subnet change.
 
 The TC sends to **`<subnet>.255:9999`** as a broadcast. The "subnet" is configured via `settings.json` and can be overridden at runtime by the subnet-detection PGN.
 
 ### 2.4 NIC selection
 
-On startup the TC enumerates network interfaces and picks the first IPv4 address whose first three octets match `settings.subnet`:
+On startup, and after each subnet-detection PGN, the TC enumerates network interfaces and picks the first IPv4 address whose first three octets match `settings.subnet`:
 
 - **Linux/macOS**: via `getifaddrs(3)`.
 - **Windows**: via the hostname-based Boost.Asio resolver.
 
-If no NIC matches, the TC falls back to loopback (`127.0.0.1`) — useful for local testing but means broadcast to LAN won't work.
+The matched address is only what the TC shows as its IP; the socket itself listens on all interfaces. If no NIC matches, the TC shows loopback (`127.0.0.1`). Sends always go to `<subnet>.255:9999`, built from the configured subnet even when no NIC matches it; the OS picks the source address.
 
 ### 2.5 PGNs inbound (client → TC)
 
@@ -102,7 +97,7 @@ All PGNs sent **by AgIO/AgValonia to the TC** use source `0x7F`, except `0xD6` (
 
 Tells the TC which `/24` subnet AgIO/AgValonia lives on. The first two payload bytes are `0xC9 0xC9` (a magic to disambiguate from other PGNs that share the source). The next three bytes are the first three octets of AgIO's IP.
 
-On receipt the TC sets `settings.subnet = [IP0, IP1, IP2]`, closes the main socket, re-runs NIC enumeration, and rebinds. Useful for plug-and-play scenarios where the host may move between subnets.
+On receipt the TC sets and saves `settings.subnet = [IP0, IP1, IP2]` and re-runs NIC enumeration for the address shown in the UI. The socket stays bound to `0.0.0.0`, so nothing is rebound. Useful for plug-and-play scenarios where the host may move between subnets.
 
 #### `0xD6` — GPS/IMU data
 
@@ -187,6 +182,8 @@ Sent every 100 ms for each connected ISOBUS implement that has sections. The pay
 
 If no implement is currently connected (or none have sections), and `aogHeartbeatEnabled` is `true` in `settings.json`, the TC still sends `0xF0` with `num_sections = 0` and no bitfield — a pure "I'm alive" beacon so AgIO can light up its ISOBUS indicator.
 
+While the TC holds its TC Status so implements reconnect (6.5 s at startup and when an implement missed a TC restart), it reports no sections the same way, so AOG maps coverage on its own. With `aogHeartbeatEnabled: false` it sends no `0xF0` during that time.
+
 > **Compatibility note:** AgOpenGPS releases **before v6.8.2 beta 5** do not handle the `num_sections = 0` heartbeat correctly. Set `aogHeartbeatEnabled: false` in `settings.json` if pairing with an older AOG. AgValonia and AOG ≥ v6.8.2 beta 5 are fine.
 
 ---
@@ -239,10 +236,11 @@ AOG-TaskController [options]
 |---|---|---|
 | `--help` | — | Print usage and exit. |
 | `--version` | — | Print git-describe version (with `-dirty` suffix on a dirty tree) and exit. |
-| `--can_adapter=<name>` | none | CAN driver. One of: `peak-pcan`, `innomaker-usb2can`, `rusoku-toucan`, `sys-tec-usb2can` (all Windows), `socketcan` (Linux), `isobridge` (Teensy ISOBridge over UDP, see [ISOBRIDGE_TESTING.md](ISOBRIDGE_TESTING.md)). **Required** — the TC will not start without a driver. |
-| `--can_channel=<id>` | — | Driver-specific channel. Numeric (`1`, `2`, ...) for Windows USB adapters; interface name (`can0`, `vcan0`) for SocketCAN; the Teensy's IPv4 address for `isobridge`. |
+| `--can_adapter=<name>` | none | CAN driver. One of: `peak-pcan`, `innomaker-usb2can`, `rusoku-toucan`, `sys-tec-usb2can`, `candlelight` (alias `gs_usb`; candleLight/gs_usb firmware over WinUSB) (all Windows), `socketcan` (Linux), `isobridge` (Teensy ISOBridge over UDP, see [ISOBRIDGE_TESTING.md](ISOBRIDGE_TESTING.md)). **Required** — the TC will not start without a driver. |
+| `--can_channel=<id>` | — | Driver-specific channel. Numeric (`1`, `2`, ...) for Windows USB adapters (for `candlelight`, which adapter when several are plugged in; empty = `1`); interface name (`can0`, `vcan0`) for SocketCAN; the Teensy's IPv4 address for `isobridge`. |
 | `--log_level=<lvl>` | — | One of `debug`, `info`, `warning`, `error`, `critical`. Filters AgIsoStack log output. |
 | `--log2file` | off | Also write all output to `<config>/logs/AOG-TaskController_YYYY-M-D_H-M.log`. |
+| `--simulate` | off | Show test speed and section taps on the VT. The test speed is sent on the bus as real speed and a section tap holds that section off on the implement. |
 
 ---
 
@@ -269,6 +267,7 @@ Common NAME fields: Industry Group `2` (Agricultural), Device Class `0`, Manufac
 | `0x1F903` (NMEA2000 XTE) | 1 Hz | TC | Cross-track error, derived from AOG's guidance-line deviation PGN. |
 | `0xFEE8` (PGN 65256 Speed/Direction) | 100 ms | TECU | Ground/Wheel/Machine-selected speed + machine direction, J1939 format. Only when TECU enabled. |
 | `0xFC8E` (Control Function Functionalities) | At claim + periodic | TECU | Announces Class 1 BasicTractorECUServer (no options). |
+| `0xFE09` (PGN 65033 Tractor Facilities) | Power-up + on request | TECU | 8-byte facility bitmask advertising which PGNs the TECU actually broadcasts. See §5.6. |
 | NMEA2000 COG/SOG | Periodic | TECU | Optional course/speed over ground. |
 | GNSS Quality (DDI 514, via `0xCB00` Process Data) | 250 ms | TC | GPS fix quality from AgIO (PGN `0xD6`, see §2.5), sent to each client whose DDOP declares DDI 514 as settable. Falls back to `1` if `0xD6` has never arrived, and to `0` once it stops arriving (see §2.5). |
 
@@ -280,6 +279,7 @@ The TC also receives all ISOBUS Process Data (PGN 0xCB00) and Section Control co
 - **Condensed actual work-state DDIs** (160, 161, 290, plus the extended range 16001–16016 per the standard): mapped into the per-client section model and forwarded to AgIO/AgValonia as PGN `0xF0`.
 - **Section control state DDI**: tracked per client.
 - **Process data acknowledges (PDACK)**: logged.
+- **PGN 65033 requests**: answered with the Tractor Facilities response (§5.6). An implement may also send PGN 65032 (Required Tractor Facilities) to advertise what it needs; the TC logs this at debug level and answers with PGN 65033.
 
 ### 5.4 ISOBUS feature scope
 
@@ -293,11 +293,45 @@ The TC also receives all ISOBUS Process Data (PGN 0xCB00) and Section Control co
 
 ### 5.5 Virtual Terminal UI
 
-The roughly 12 KB VT object pool is embedded in the executable, so deployment does not require a separate `AOG_TC.iop` file. The committed `src/AOG_TC.iop` remains its build-time source of truth, while `src/AOG_TC.iop.h` contains the ISO-Designer-generated object IDs and authored geometry.
+The VT object pool in `vt/pool/AOG_TC.iop` and its header `vt/pool/AOG_TC.iop.h` (object IDs and string capacities) are embedded into the executable at build time, so deployment does not require a separate `.iop` file. Both files are generated and are not edited by hand.
 
-The pool was authored for a 480-pixel data mask and an 80-pixel softkey designator. The client asks AgIsoStack to scale both before initialization, and includes that scaling contract in the VT cache version so a terminal cannot reuse a pool cached by an older unscaled build. The UI defines five virtual navigation softkeys; terminals with fewer than five physical softkeys must support paging.
+The pool was authored for a 480-pixel data mask and an 80-pixel softkey designator. The client asks AgIsoStack to scale both before initialization, and includes that scaling contract in the VT cache version so a terminal cannot reuse a pool cached by an older unscaled build. The UI defines six virtual navigation softkeys; terminals with fewer than six physical softkeys must support paging.
 
-At connection, the TC logs the VT version, screen dimensions, softkey dimensions, and virtual/physical softkey counts. It warns when fewer than five virtual softkeys are available. If a VT address is detected but the client has not connected after 30 seconds, it logs the reported capabilities and recovery guidance. Clear the terminal's stored/cached object pools first when diagnosing an upload failure, because stale pools and full non-volatile pool storage can prevent an otherwise compatible upload.
+At connection, the TC logs the VT version, screen dimensions, softkey dimensions, and virtual/physical softkey counts. It warns when fewer than six virtual softkeys are available. If a VT address is detected but the client has not connected after 30 seconds, it logs the reported capabilities and recovery guidance. Clear the terminal's stored/cached object pools first when diagnosing an upload failure, because stale pools and full non-volatile pool storage can prevent an otherwise compatible upload.
+
+### 5.6 Tractor Facilities (PGN 65033)
+
+When the TECU is enabled, the TC responds to PGN 65033 requests (ISO 11783-7 B.24.3) and broadcasts the response once on power-up. The 8-byte payload is a bitfield where each bit signals that the TECU actually transmits the corresponding PGN at its defined repetition rate.
+
+**Facilities advertised (bits set to 1):**
+
+| Byte | Bit(s) | Facility | Condition |
+|---|---|---|---|
+| 1 | 8,7 | TECU class | Always `00` (Class 1). |
+| 1 | 2 | Ground-based speed (PGN 65097) | `speedMessagesInterface` exists (always true when TECU is enabled). |
+| 1 | 3 | Wheel-based speed (PGN 65096) | `speedMessagesInterface` exists (always true when TECU is enabled). |
+| 3 | 7,6 | Ground-based distance + direction | Same as ground-based speed. |
+| 3 | 5,4 | Wheel-based distance + direction | Same as wheel-based speed. |
+| 5 | 3 | Selected speed (Machine Selected Speed, PGN 61474) | `speedMessagesInterface` is sending Machine Selected Speed (always true when TECU is enabled). |
+
+**Facilities NOT advertised (bits always 0):**
+
+- Engine speed — no engine CAN access.
+- Time/date (PGN 65254) — the TC does not broadcast it.
+- Power management — no key switch or power timer signals.
+- Hitch position / in-work / draft — the hydraulic lift output is a command we issue, not measured feedback; implements would trust it for work-state logic.
+- PTO shaft speed / engagement — no PTO sensor.
+- Lighting — no lighting controller.
+- Language command storage (PGN 65039) — not broadcast by the TECU.
+- Auxiliary valve commands / status — no valve interface.
+- Selected speed control — the TECU does not accept Machine Selected Speed Command (PGN 64835).
+- Navigation position data / high-output position — NMEA 2000 position PGNs are not forwarded over Fast Packet.
+- Front hitch / PTO — no front hitch or PTO sensors.
+- All reserved bits (byte 2 bits 2–1, byte 4 bits 3–1, byte 5 bit 5, byte 7, byte 8 including the reserved-bit indicator at bit 1).
+
+**Default payload** (TECU enabled, speed broadcasts active): `[0x06, 0x00, 0x78, 0x00, 0x04, 0x00, 0x00, 0x00]`. The message is sent at priority 3 (ISO 11783-7 B.24.3 default).
+
+**PGN 65032 (Required Tractor Facilities):** When an implement broadcasts what it needs, the TC logs the request at debug level and answers with one PGN 65033 (ISO 11783-9, 4.4.2.1). Requests from several implements within 250 ms share one answer. The response is not modified based on the implement's requirements — a facility bit is set to 1 only when backed by a live broadcast.
 
 ---
 
@@ -436,15 +470,15 @@ public static class TaskControllerFrame
 nc -ul 9999 | xxd | head
 
 # Send a subnet-detect packet with socat:
-printf '\x80\x81\x7f\xc9\x05\xc9\xc9\xc0\xa8\x05\x4e' | socat - UDP-DATAGRAM:192.168.5.255:8888,broadcast
+printf '\x80\x81\x7f\xc9\x05\xc9\xc9\xc0\xa8\x05\x4c' | socat - UDP-DATAGRAM:192.168.5.255:8888,broadcast
 ```
 
-(The CRC byte `0x4e` is `0x7F + 0xC9 + 0x05 + 0xC9 + 0xC9 + 0xC0 + 0xA8 + 0x05` mod 256.)
+(The CRC byte `0x4c` is `0x7F + 0xC9 + 0x05 + 0xC9 + 0xC9 + 0xC0 + 0xA8 + 0x05` = `0x44C`, mod 256.)
 
 ---
 
 ## 7. Future direction
 
-- The CRC verification path is in `udp_connections.cpp` but commented out. Clients are encouraged to send a correct checksum even though it is not enforced today.
+- The CRC is checked: a packet with a wrong CRC is dropped with the rest of its datagram, except AgIO's fixed `0x47` on `0xC8`/`0xC9`/`0xCA` (see §2.1).
 - New DDIs are routinely added to PGN `0xF2`. The set in §2.5 is a snapshot — check `src/app.cpp` for the current dispatcher.
 - macOS builds are not in CI yet, but the source compiles cleanly on macOS (with `CAN_DRIVER=MacCANPCAN`) and the config paths follow Apple conventions.

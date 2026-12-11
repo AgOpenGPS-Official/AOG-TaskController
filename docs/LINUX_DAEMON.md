@@ -132,7 +132,7 @@ The TC reads `settings.json` from `$XDG_CONFIG_HOME/AOG-TaskController/` (typica
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `subnet` | `int[3]` | `[192, 168, 5]` | First three octets of the LAN the AgIO/AgValonia host lives on. TC enumerates NICs (via `getifaddrs(3)`) and binds the one whose IP starts with these octets. AgIO can override at runtime via the subnet-detection PGN. |
+| `subnet` | `int[3]` | `[192, 168, 5]` | First three octets of the LAN the AgIO/AgValonia host lives on. TC accepts AOG packets only from loopback or from this /24, and broadcasts to its `.255`. AgIO can override it at runtime via the subnet-detection PGN. |
 | `tecuEnabled` | `bool` | `true` | Whether the TC also impersonates a Tractor ECU on the bus (Speed Messages, NMEA2000 COG/SOG, BasicTractorECUServer announce). Set `false` if the tractor already has a TECU on the harness. |
 | `nmeaSendEnabled` | `bool` | `true` | Whether the TECU sends cyclic NMEA2000 COG/SOG messages. Has no effect when `tecuEnabled` is `false`. |
 | `aogHeartbeatEnabled` | `bool` | `true` | Whether the TC sends a 100 ms heartbeat UDP packet to AgIO/AgValonia even when no implement is connected. **Set to `false` if pairing with AgOpenGPS pre-v6.8.2 beta 5** — older AOG versions choke on the heartbeat. |
@@ -189,7 +189,7 @@ When the unit is active, `--log2file` writes to `/var/lib/aog/.config/AOG-TaskCo
 
 ## 7. Networking notes
 
-- TC binds UDP **8888** on the LAN interface that matches `subnet`, **and** on `0.0.0.0:8888` for subnet detection.
+- TC binds UDP **8888** on `0.0.0.0` (all interfaces).
 - TC sends to UDP **9999** on the broadcast address of the matched subnet (e.g. `192.168.5.255:9999`).
 - Firewalls: open inbound UDP 8888 (for AgIO/AgValonia → TC) and allow outbound UDP 9999 broadcast.
 - Wi-Fi on Pi Zero 2 W is 2.4 GHz single-antenna. In a metal cab with electrical noise, you may want a Pi 4/5 or a wired link for production. Pi Zero 2 W is fine for development and bench testing.
@@ -216,7 +216,7 @@ The address-claim arbitration walked up because either (a) the bus is empty and 
 If the tractor's factory TECU is on the bus, set `tecuEnabled: false` to avoid duplicate Speed Messages and NMEA2000 broadcasts. The TC will log `[Info] Tractor ECU disabled in settings...` at startup.
 
 **VT is detected but the UI never appears**
-The VT pool is embedded in the executable, so no external `.iop` file or service working directory is required. The pool scales from a 480-pixel data mask and 80-pixel softkey designator, and it uses five virtual navigation softkeys. Check the logged screen/softkey dimensions and softkey counts; a terminal with fewer than five physical keys must support paging. If the client remains disconnected for 30 seconds, the TC emits a detailed warning. Clear the VT's stored/cached object pools, then restart the TC and VT before retrying.
+The VT pool is embedded in the executable, so no external `.iop` file or service working directory is required. The pool scales from a 480-pixel data mask and 80-pixel softkey designator, and it uses six virtual navigation softkeys. Check the logged screen/softkey dimensions and softkey counts; a terminal with fewer than six physical keys must support paging. If the client remains disconnected for 30 seconds, the TC emits a detailed warning. Clear the VT's stored/cached object pools, then restart the TC and VT before retrying.
 
 ---
 

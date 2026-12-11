@@ -1,73 +1,70 @@
 # AOG-TaskController — Concurrency Model
 
-This document exists because the threading model here is easy to get wrong by analogy with the
-main loop, and a wrong assumption here previously produced a crash with **zero trace** — no
-exception, no log line, no console output. Read this before adding a new callback (a
-`TaskControllerServer` override, an event-dispatcher listener, a raw
-`add_global_parameter_group_number_callback`) or before touching state that such a callback reads
-or writes.
+Read this before adding a callback (a `TaskControllerServer` override, a VT event listener, a raw
+PGN callback) or touching state that one reads or writes. The threading here is easy to get wrong
+by guessing, and a wrong guess has already sent work in the wrong direction once.
 
-## The two threads
+## The threads
 
-`isobus::CANHardwareInterface::start()` (called once, in `Application::setup_can_hardware()`)
-spawns its own background thread by default — this is standard AgIsoStack behavior, not something
-this repo opted into. That thread calls `CANNetworkManager::CANNetwork.update()` internally, which
-is what actually parses incoming CAN frames, handles address claims, and dispatches every PGN to
-whatever is registered to receive it.
+| Thread | Started by | Runs |
+|---|---|---|
+| **main** | the loop in `main.cpp` | `Application::update()`: the UDP socket, `tcServer->update()` and so every `MyTCServer` override, TECU / speed / NMEA `update()`, `vtClient->update()`, application-scheduled sends, VT strings |
+| **stack update** | `CANHardwareInterface::start()` in `Application::setup_can_hardware()` | `CANNetworkManager::CANNetwork.update()`: address claims, TP/ETP, transmitting queued frames, and every PGN callback, called inline as each frame is processed |
+| **stack receive** | `CANHardwareInterface`, one per CAN channel | Reads frames from the driver into a bounded queue and wakes the update thread |
+| **log writer** | the first `log()` call (`async_log.cpp`) | Writes queued log lines to `std::cout` (and the `--log2file` copy) |
 
-Meanwhile, `Application::update()` — the loop driven from `main.cpp`, doing UDP handling and
-periodic sends — runs on the **main thread**. It never calls `CANHardwareInterface::update()`
-itself; it relies entirely on that background thread.
+Application code runs on main, with two small exceptions on the stack threads: the VT event
+listeners, which only store the event for main (the button listener only logs), and the stack log
+sink `CustomLogger::sink_CAN_stack_log`, which only writes to the thread-safe `async_log::stream()`.
 
-So: **two threads exist for the lifetime of the process**, and the question for any new code is
-which one it runs on.
+## Which thread runs a callback
 
-## Which callbacks run on which thread — checked, not assumed
+- **`TaskControllerServer` overrides (`MyTCServer`): main.** For Process Data and Working Set Master
+  messages the stack update thread only calls `TaskControllerServer::store_rx_message`, which queues
+  the message. `TaskControllerServer::update()` drains that queue and calls the overrides
+  (`activate_object_pool`, `on_value_command`, ...). The library never calls `update()` itself; its
+  only caller is `Application::update()`. The server's language-command interface is the exception:
+  the stack handles that PGN inline on the stack update thread, with no override involved.
+- **VT event listeners: stack update thread.** `VirtualTerminalClient::process_rx_message` is a PGN
+  callback and calls the soft-key, button and numeric-value dispatchers inline, so the three
+  listeners in `setup_vt_client()` run there, as the frame is processed. The soft-key and
+  numeric-value listeners only store the event under `vtEventsMutex`: the last soft key, and the
+  latest value of each config checkbox. `process_vt_events()` handles them on main from
+  `update_vt_client()`, and drops a soft key that arrives while the VT is disconnected. A new
+  listener that touches app state does the same.
+- **Raw PGN callbacks** (`add_global_parameter_group_number_callback`,
+  `add_any_control_function_parameter_group_number_callback`): the stack update thread, the only
+  thread that calls `CANNetwork.update()`. The start-up wait loops only sleep and poll
+  `get_address_valid()`; do not call `CANNetwork.update()` from main.
+- **AOG UDP packets: main.** `handle_incoming_packets()` runs inside `Application::update()`.
 
-Don't guess this from a class's "manual update mode" comment (that pattern is unrelated to this
-question and led to a wrong conclusion once already). Check how the *specific* callback is
-registered:
-
-- **Runs on the CAN stack background thread by default** (CANHardwareInterface's updateThread): `TaskControllerServer`
-  (`MyTCServer`). Treat every `TaskControllerServer` override (`activate_object_pool`,
-  `on_value_command`, ...) as background-thread code unless you have traced the library
-  implementation and proven it is deferred to `TaskControllerServer::update()`.
-- **Runs directly on the background thread, synchronously, as the frame is processed** — not
-  deferred to any `update()` call: `VirtualTerminalClient` (confirmed: `process_rx_message` is
-  registered via `add_global_parameter_group_number_callback` and invokes
-  `softKeyEventDispatcher`/`buttonEventDispatcher`/`changeNumericValueEventDispatcher`/etc.
-  synchronously). Any raw
-  `add_global_parameter_group_number_callback`/`add_any_control_function_parameter_group_number_callback`
-  registered directly in `app.cpp` is in this category too, unless proven otherwise the same way:
-  read the registration call, not the surrounding comments.
-
-If you're not sure which category a new callback falls into, trace it the way this file's history
-did: find where it's registered with `CANNetworkManager`/`ControlFunction` and check whether that
-registration point itself defers to an `update()` call, or invokes the listener/dispatcher inline.
+For a new callback, find where it is registered. A PGN callback runs inline on the stack update
+thread. If the library only queues the message and handles it in an `update()` that the app calls
+from main, it runs on main. Read the code, not the comments around it.
 
 ## What's protected today
 
-- **`MyTCServer::clients` / `uploadedPools`** (`task_controller.hpp`/`.cpp`) — guarded by
-  `MyTCServer::clientsMutex` (a `std::recursive_mutex`, since several methods call each other:
-  e.g. `update_section_states()` → `send_section_setpoint_states()`). Locked at the top of every
-  `TaskControllerServer` override and every method `Application` calls into. `get_clients()`
-  returns a **copy**, not a reference — call sites hold the result across multiple operations or
-  take a second `get_clients()` call, either of which would leave a dangling reference to a
-  temporary if it returned by reference. If you add a new method that reads or writes `clients`,
-  take `clientsMutex` at its top, even though (per the note above) the `TaskControllerServer`
-  overrides may turn out to already be main-thread-only — the lock is cheap insurance and keeps
-  every entry point consistent regardless of how the library's internals might change.
+- **`MyTCServer::clients` / `uploadedPools` and the section-control fields**: guarded by `MyTCServer::clientsMutex` (recursive,
+  since these methods call each other, e.g. `update_section_states()` → `send_section_setpoint_states()`).
+  Only main takes it today. It stays for a host that calls these methods from another thread; it
+  does not cover the inherited `TaskControllerServer` methods or objects shared through the pools. A new method that reads or writes `clients` takes it at the top,
+  like the others. `get_clients()` returns a copy, so the result stays valid after the lock is
+  released.
+- **`Settings`**: every accessor takes `settingsMutex`. Saves hold that mutex across the disk
+  write; they all run on main.
 
-## What's *not* protected yet — known gap
+## What's *not* protected yet: known gaps
 
-Calls into `vtClient` (`isobus::VirtualTerminalClient`) happen from both the main thread
-(`Application::update_vt_client()` and everything it calls: `send_vt_string_if_changed`,
-`vtUpdateHelper`, etc.) **and** from the VT event-dispatcher lambdas registered in
-`setup_vt_client()` (soft-key, button, numeric-value-change), which — per the confirmed
-registration pattern above — run on the background thread. Whether `VirtualTerminalClient`'s own
-internal state is safe under that concurrent access is not verified; no external mutex wraps
-`vtClient` usage today. If a crash dump ever points into `isobus::VirtualTerminalClient`, or a
-crash correlates with VT/AUX-N activity rather than DDOP upload, this is the first place to look.
+- **`vtClient` is used from both threads with no lock.** Main calls `update()`, the string sends and
+  the update helper. The stack update thread runs `process_rx_message`, which updates the client's
+  state as each VT message arrives. `vtUpdateHelper` is the same: main calls `set_numeric_value`
+  while the helper's own numeric-value listener reads those cached values on the stack update thread
+  and sends a reply. If a crash points into `isobus::VirtualTerminalClient` or its update helper, or
+  correlates with VT activity rather than DDOP upload, look here first.
+- **Some stack interfaces are shared the same way.** The speed and NMEA 2000 interfaces add received
+  messages to their lists on the stack update thread, and main prunes those lists in `update()`.
+  `ControlFunctionFunctionalities` sets transmit flags from request callbacks while main processes
+  them in `update()`. None of these is locked.
 
 ## Also worth knowing: `get_object_by_index()` can return null
 

@@ -26,6 +26,8 @@
 #if defined(_WIN32)
 #include <shellapi.h>
 #include <windows.h>
+
+#include <timeapi.h>
 #define TRAY_ICON_ID 1
 #else
 #include <csignal>
@@ -47,6 +49,22 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
 			return DefWindowProc(hwnd, message, wParam, lParam);
 	}
 	return 0;
+}
+
+// The main loop waits 1 ms per pass, which Windows rounds up to the 15.6 ms system tick unless the process asks for
+// a 1 ms timer. Windows 11 can ignore that request from a process without a visible window unless it also opts out of
+// timer-resolution throttling. SetProcessInformation is looked up at run time: the build's _WIN32_WINNT hides its
+// declaration, and Windows 7 does not have it.
+static void request_1ms_timer()
+{
+	using SetProcessInformationFn = BOOL(WINAPI *)(HANDLE, PROCESS_INFORMATION_CLASS, LPVOID, DWORD);
+	const auto setProcessInformation = reinterpret_cast<SetProcessInformationFn>(GetProcAddress(GetModuleHandle(TEXT("kernel32.dll")), "SetProcessInformation"));
+	if (setProcessInformation)
+	{
+		PROCESS_POWER_THROTTLING_STATE state = { PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, 0 };
+		setProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &state, sizeof(state));
+	}
+	timeBeginPeriod(1);
 }
 
 std::vector<std::string> ParseCommandLine(LPSTR /*lpCmdLine*/)
@@ -105,6 +123,7 @@ enum class CANAdapter
 	ADAPTER_INNOMAKER_USB2CAN,
 	ADAPTER_RUSOKU_TOUCAN,
 	ADAPTER_SYS_TEC_USB2CAN,
+	ADAPTER_CANDLELIGHT,
 	ADAPTER_SOCKETCAN,
 	ADAPTER_ISOBRIDGE,
 };
@@ -143,6 +162,11 @@ public:
 		return fileLogging;
 	}
 
+	bool is_simulating() const
+	{
+		return simulate;
+	}
+
 private:
 	bool parse_option(std::string option)
 	{
@@ -152,10 +176,11 @@ private:
 			std::cout << "Options:\n";
 			std::cout << "  --help\t\tShow this help message\n";
 			std::cout << "  --version\t\tShow the version of the application\n";
-			std::cout << "  --can_adapter=<driver>\tSelect the CAN driver (peak-pcan, innomaker-usb2can, rusoku-toucan, sys-tec-usb2can, socketcan, isobridge)\n";
-			std::cout << "  --can_channel=<channel>\tSelect the CAN channel (numeric, interface name e.g. can0 for socketcan, or the Teensy IPv4 address for isobridge)\n";
+			std::cout << "  --can_adapter=<driver>\tSelect the CAN driver (peak-pcan, innomaker-usb2can, rusoku-toucan, sys-tec-usb2can, candlelight, socketcan, isobridge)\n";
+			std::cout << "  --can_channel=<channel>\tSelect the CAN channel (numeric, or interface name e.g. can0 for socketcan, or the Teensy IPv4 address for isobridge)\n";
 			std::cout << "  --log_level=<level>\tSet the log level (debug, info, warning, error, critical)\n";
 			std::cout << "  --log2file\t\tLog to file\n";
+			std::cout << "  --simulate\t\tShow test speed and section taps on the VT. The test speed is sent on the bus as real speed and a section tap holds that section off on the implement.\n";
 			std::exit(0);
 		}
 		else if ("--version" == option)
@@ -166,6 +191,10 @@ private:
 		else if ("--log2file" == option)
 		{
 			fileLogging = true;
+		}
+		else if ("--simulate" == option)
+		{
+			simulate = true;
 		}
 		else
 		{
@@ -191,6 +220,8 @@ private:
 				{ "innomaker-usb2can", CANAdapter::ADAPTER_INNOMAKER_USB2CAN },
 				{ "rusoku-toucan", CANAdapter::ADAPTER_RUSOKU_TOUCAN },
 				{ "sys-tec-usb2can", CANAdapter::ADAPTER_SYS_TEC_USB2CAN },
+				{ "candlelight", CANAdapter::ADAPTER_CANDLELIGHT },
+				{ "gs_usb", CANAdapter::ADAPTER_CANDLELIGHT },
 				{ "socketcan", CANAdapter::ADAPTER_SOCKETCAN },
 				{ "isobridge", CANAdapter::ADAPTER_ISOBRIDGE },
 			};
@@ -248,6 +279,7 @@ private:
 	CANAdapter canAdapter = CANAdapter::NONE;
 	std::string canChannel;
 	bool fileLogging = false;
+	bool simulate = false;
 };
 
 static std::shared_ptr<isobus::CANHardwarePlugin> create_can_driver(const ArgumentProcessor &args)
@@ -281,6 +313,15 @@ static std::shared_ptr<isobus::CANHardwarePlugin> create_can_driver(const Argume
 			}
 			return std::make_shared<ISOBridgeCANPlugin>(args.get_can_channel());
 		}
+#if defined(ISOBUS_WINDOWSCANDLELIGHT_AVAILABLE)
+		case CANAdapter::ADAPTER_CANDLELIGHT:
+		{
+			// candleLight/gs_usb firmware over WinUSB. The channel picks the adapter, 1 = first one found
+			const std::string channel = args.get_can_channel();
+			const int adapterNumber = channel.empty() ? 1 : std::stoi(channel);
+			return std::make_shared<isobus::CandleLightWindowsPlugin>(static_cast<std::uint8_t>(std::max(adapterNumber, 1) - 1));
+		}
+#endif
 #if defined(ISOBUS_SOCKETCAN_AVAILABLE)
 		case CANAdapter::ADAPTER_SOCKETCAN:
 		{
@@ -304,7 +345,8 @@ static std::shared_ptr<isobus::CANHardwarePlugin> create_can_driver(const Argume
 // Process command-line arguments, set up logging, and create the CAN driver.
 // Returns nullptr on argument-error or driver-creation failure. Note that
 // --help / --version cause the process to exit() inside argument parsing.
-static std::shared_ptr<isobus::CANHardwarePlugin> prepare_application(const std::vector<std::string> &arguments)
+// Sets simulate from --simulate.
+static std::shared_ptr<isobus::CANHardwarePlugin> prepare_application(const std::vector<std::string> &arguments, bool &simulate)
 {
 	ArgumentProcessor argumentProcessor(arguments);
 	bool argumentsProcessed = argumentProcessor.process();
@@ -330,12 +372,13 @@ static std::shared_ptr<isobus::CANHardwarePlugin> prepare_application(const std:
 		return nullptr;
 	}
 
+	simulate = argumentProcessor.is_simulating();
 	return create_can_driver(argumentProcessor);
 }
 
-static int run_application_loop(std::shared_ptr<isobus::CANHardwarePlugin> canDriver)
+static int run_application_loop(std::shared_ptr<isobus::CANHardwarePlugin> canDriver, bool simulate)
 {
-	Application app(canDriver);
+	Application app(canDriver, simulate);
 	try
 	{
 		if (!app.initialize())
@@ -411,7 +454,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
 	}
 
 	auto arguments = ParseCommandLine(lpCmdLine);
-	auto canDriver = prepare_application(arguments);
+	bool simulate = false;
+	auto canDriver = prepare_application(arguments, simulate);
 	if (!canDriver)
 	{
 		return -1;
@@ -432,7 +476,10 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
 	}
 	ShowWindow(hwnd, SW_SHOWMINNOACTIVE); // Little hack: Keep the window hidden, but still allows AOG (or other applications) to gracefully close it
 
-	return run_application_loop(canDriver);
+	request_1ms_timer();
+	const int result = run_application_loop(canDriver, simulate);
+	timeEndPeriod(1);
+	return result;
 }
 #else
 int main(int argc, char **argv)
@@ -444,11 +491,12 @@ int main(int argc, char **argv)
 	std::signal(SIGPIPE, SIG_IGN);
 
 	auto arguments = ParseCommandLine(argc, argv);
-	auto canDriver = prepare_application(arguments);
+	bool simulate = false;
+	auto canDriver = prepare_application(arguments, simulate);
 	if (!canDriver)
 	{
 		return -1;
 	}
-	return run_application_loop(canDriver);
+	return run_application_loop(canDriver, simulate);
 }
 #endif
