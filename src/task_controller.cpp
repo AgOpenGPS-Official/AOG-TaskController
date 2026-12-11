@@ -983,7 +983,7 @@ bool MyTCServer::on_value_command(std::shared_ptr<isobus::ControlFunction> partn
 		}
 	}
 
-	// prescription control state / mode and default rates of the rate elements (step 3)
+	// prescription control state / mode and default rates of the rate elements
 	on_rx_value(partner, clients[partner], dataDescriptionIndex, elementNumber, processDataValue);
 
 	// actual rates and totals of the rate elements, for RateController (PGN 0xF5)
@@ -1695,6 +1695,12 @@ void MyTCServer::update_rx_confirm(std::shared_ptr<isobus::ControlFunction> clie
 						member.rxState = RxState::Refused;
 						names += (names.empty() ? "" : ", ") + member.designator;
 					}
+					else if (member.has158 && member.rxElement == groupElement && member.rxState == RxState::Blocked)
+					{
+						member.rxState = RxState::Off; // not blocked by a 158 that isn't on
+						member.heldRate = false;
+						log("Rate") << rate_element_text(member) << ": off, no reply to 158 = 1 on element " << groupElement << std::endl;
+					}
 				}
 				group.commanded = -1; // unknown: the next request sends 158 = 1 again
 				if (!names.empty())
@@ -1772,6 +1778,12 @@ void MyTCServer::on_rx_group_value(std::shared_ptr<isobus::ControlFunction> clie
 						wasOn = wasOn || member.rxState != RxState::Starting;
 						member.rxState = RxState::Refused;
 						names += (names.empty() ? "" : ", ") + member.designator;
+					}
+					else if (isMember(member) && member.rxState == RxState::Blocked)
+					{
+						member.rxState = RxState::Off; // wanted its own rate: has it now
+						member.heldRate = false;
+						log("Rate") << rate_element_text(member) << ": off, the implement refused 158 = 1 on element " << groupElement << std::endl;
 					}
 				}
 				group.commanded = 0; // the implement's choice; "Ask again" sends 1 again

@@ -107,7 +107,7 @@ struct RateElement
 	std::uint32_t areaMs = 0; ///< When it arrived, 0 = never
 	bool pollArea = false; ///< As pollActual, for DDI 116
 
-	// prescription control (step 3): each DDI on the element or its nearest parent that has it
+	// prescription control: each DDI on the element or its nearest parent that has it
 	bool has158 = false; ///< DDI 158 Prescription Control State is declared
 	std::uint16_t rxElement = 0; ///< The element that has 158
 	bool has287 = false; ///< DDI 287 Setpoint Prescription Mode is declared and settable

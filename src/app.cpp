@@ -630,7 +630,7 @@ void Application::setup_udp_connections()
 			return;
 		}
 
-		constexpr std::uint16_t DDI_RX_STATE = 158; // RateController's prescription request (step 3)
+		constexpr std::uint16_t DDI_RX_STATE = 158; // RateController's prescription request
 		if (src == RATE_CONTROLLER_SOURCE)
 		{
 			// RateController (clsTaskControllerRate) sends from its own source, so its 0xF4 can't be taken for AOG's

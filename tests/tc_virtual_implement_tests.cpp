@@ -939,6 +939,37 @@ TEST_F(RateImplement, SharedBoom158RefusedMakesEveryBinRefusedWithOneAlert)
 	EXPECT_EQ(0, actuals(1).flags & 0x20) << "not \"no reply\"";
 }
 
+// A bin blocked under a 158 = 1 that is refused isn't blocked any more: the implement is at 0, so it has its own rate.
+TEST_F(RateImplement, SharedBoom158RefusedTakesABlockedBinOff)
+{
+	start(shared_boom());
+	set_implement_keeps(BOOM_ELEMENT_NUMBER, DDI_RX_STATE, 0);
+	set_rate(1, 1000);
+	pump(5000);
+
+	EXPECT_EQ(RxState::Refused, state_of(bin(1)));
+	EXPECT_EQ(RxState::Off, state_of(bin(2))) << "not blocked by a 158 the implement refused";
+	EXPECT_EQ(0, actuals(2).states & (RateChannelState::Blocked | RateChannelState::HeldRate));
+	EXPECT_EQ(1u, count_containing(tc->take_rate_alerts(), "Bin 1")) << "the alert names only the bin that wanted RC's rate";
+}
+
+TEST_F(RateImplement, SharedBoom158NoReplyTakesABlockedBinOff)
+{
+	RateShape shape = shared_boom();
+	shape.bins[1].defaultRate = -1; // bin 2 blocked holds the last rate
+	start(shape);
+	set_implement_silent(BOOM_ELEMENT_NUMBER, DDI_RX_STATE, true);
+	set_implement_keeps(BOOM_ELEMENT_NUMBER, DDI_RX_STATE, 0); // the command is taken but nothing is reported
+	set_rate(1, 1000);
+	pump(1000);
+	ASSERT_EQ(RxState::Blocked, state_of(bin(2))) << "blocked while 158 = 1 waits for its answer";
+
+	pump(8000);
+	EXPECT_EQ(RxState::Refused, state_of(bin(1)));
+	EXPECT_EQ(RxState::Off, state_of(bin(2))) << "not blocked by a 158 that never answered";
+	EXPECT_EQ(0, actuals(2).states & (RateChannelState::Blocked | RateChannelState::HeldRate));
+}
+
 TEST_F(RateImplement, SharedBoom158TurnedOffOnTheImplementRefusesEveryBin)
 {
 	start(shared_boom());
