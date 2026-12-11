@@ -23,7 +23,7 @@ enum class SectionControlMethod : std::uint8_t
 	PerElementActualWorkState ///< DDI 141 on each section element written as the setpoint
 };
 
-/// @brief Short name of a method, as used in logs and in tools/testdata/implements/manifest.csv
+/// @brief Short name of a method, as used in logs and in tests/testdata/implements/manifest.csv
 const char *to_string(SectionControlMethod method);
 
 /// @brief What to write, and to which element, to switch an implement's sections

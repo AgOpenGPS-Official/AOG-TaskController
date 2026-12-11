@@ -216,7 +216,7 @@ The address-claim arbitration walked up because either (a) the bus is empty and 
 If the tractor's factory TECU is on the bus, set `tecuEnabled: false` to avoid duplicate Speed Messages and NMEA2000 broadcasts. The TC will log `[Info] Tractor ECU disabled in settings...` at startup.
 
 **VT is detected but the UI never appears**
-The VT pool is embedded in the executable, so no external `.iop` file or service working directory is required. The pool scales from a 480-pixel data mask and 80-pixel softkey designator, and it uses five virtual navigation softkeys. Check the logged screen/softkey dimensions and softkey counts; a terminal with fewer than five physical keys must support paging. If the client remains disconnected for 30 seconds, the TC emits a detailed warning. Clear the VT's stored/cached object pools, then restart the TC and VT before retrying.
+The VT pool is embedded in the executable, so no external `.iop` file or service working directory is required. The pool scales from a 480-pixel data mask and 80-pixel softkey designator, and it uses six virtual navigation softkeys. Check the logged screen/softkey dimensions and softkey counts; a terminal with fewer than six physical keys must support paging. If the client remains disconnected for 30 seconds, the TC emits a detailed warning. Clear the VT's stored/cached object pools, then restart the TC and VT before retrying.
 
 ---
 
