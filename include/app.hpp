@@ -120,7 +120,7 @@ private:
 	/// @param sections the number of sections to lay out, at most 64
 	void layout_vt_bars(std::uint8_t sections);
 	void update_vt_events();
-	void update_vt_devices(ClientState *implement, const std::shared_ptr<isobus::ControlFunction> &implementCF);
+	void update_vt_devices(const UiStatus &status, ClientState *implement, const std::shared_ptr<isobus::ControlFunction> &implementCF);
 	void update_vt_settings();
 
 	void send_hardware_message(const std::string &text, std::uint8_t duration, std::uint8_t color);
