@@ -11,8 +11,9 @@
 
 using namespace testing;
 
-namespace
+class UiStatusTest : public testing::Test
 {
+protected:
 	UiInputs working_inputs()
 	{
 		UiInputs in;
@@ -26,6 +27,7 @@ namespace
 		in.sectionCount = 6;
 		in.sections.assign(6, SectionView::Off);
 		in.sectionControlOn = true;
+		in.aogSubnet = "192.168.5";
 		return in;
 	}
 
@@ -76,9 +78,9 @@ namespace
 		EXPECT_TRUE(lines_fit(status.homeHint, HomeHint_COLS)) << label;
 		EXPECT_TRUE(status.homeHint.size() <= HomeHint_LEN) << label;
 	}
-} // namespace
+};
 
-TEST(UiStatus, AogRow)
+TEST_F(UiStatusTest, AogRow)
 {
 	UiInputs in = working_inputs();
 	check_row(compute_ui_status(in).aog, "Connected", UiColour::Green, "connected");
@@ -94,7 +96,7 @@ TEST(UiStatus, AogRow)
 	check_row(compute_ui_status(in).aog, "No data for 3 s", UiColour::Red, "lost at the timeout");
 }
 
-TEST(UiStatus, ImplementRow)
+TEST_F(UiStatusTest, ImplementRow)
 {
 	UiInputs in = working_inputs();
 	check_row(compute_ui_status(in).implement, "Planter", UiColour::Green, "implement name");
@@ -106,7 +108,7 @@ TEST(UiStatus, ImplementRow)
 	check_row(compute_ui_status(in).implement, "None connected", UiColour::Grey, "no implement");
 }
 
-TEST(UiStatus, SectionControlRow)
+TEST_F(UiStatusTest, SectionControlRow)
 {
 	UiInputs in = working_inputs();
 	check_row(compute_ui_status(in).sectionControl, "On", UiColour::Green, "on");
@@ -142,7 +144,7 @@ TEST(UiStatus, SectionControlRow)
 	check_row(compute_ui_status(in).sectionControl, "None connected", UiColour::Grey, "no implement");
 }
 
-TEST(UiStatus, FieldRow)
+TEST_F(UiStatusTest, FieldRow)
 {
 	UiInputs in = working_inputs();
 	check_row(compute_ui_status(in).field, "North", UiColour::Green, "name");
@@ -158,7 +160,7 @@ TEST(UiStatus, FieldRow)
 	check_row(compute_ui_status(in).field, "Unknown", UiColour::Grey, "never seen");
 }
 
-TEST(UiStatus, GuidanceRow)
+TEST_F(UiStatusTest, GuidanceRow)
 {
 	UiInputs in = working_inputs();
 	check_row(compute_ui_status(in).guidance, "3 cm left of line", UiColour::Green, "left");
@@ -179,7 +181,7 @@ TEST(UiStatus, GuidanceRow)
 	check_row(compute_ui_status(in).guidance, "Unknown", UiColour::Grey, "lost");
 }
 
-TEST(UiStatus, SectionsOnRow)
+TEST_F(UiStatusTest, SectionsOnRow)
 {
 	UiInputs in = working_inputs();
 	check_row(compute_ui_status(in).sectionsOn, "0 of 6", UiColour::Grey, "none on");
@@ -196,7 +198,7 @@ TEST(UiStatus, SectionsOnRow)
 	check_row(compute_ui_status(in).sectionsOn, "None connected", UiColour::Grey, "no implement");
 }
 
-TEST(UiStatus, Header)
+TEST_F(UiStatusTest, Header)
 {
 	UiInputs in = working_inputs();
 	check_row(compute_ui_status(in).header, "Ready", UiColour::Green, "ready");
@@ -229,7 +231,7 @@ TEST(UiStatus, Header)
 	check_row(compute_ui_status(in).header, "Problem", UiColour::Red, "working without demand alone");
 }
 
-TEST(UiStatus, ProblemOrder)
+TEST_F(UiStatusTest, ProblemOrder)
 {
 	UiInputs in = working_inputs();
 	EXPECT_EQ("", compute_ui_status(in).problem) << "no problem";
@@ -254,7 +256,7 @@ TEST(UiStatus, ProblemOrder)
 	EXPECT_EQ("", compute_ui_status(in).problem) << "never seen is not a problem";
 }
 
-TEST(UiStatus, MismatchText)
+TEST_F(UiStatusTest, MismatchText)
 {
 	UiInputs in = working_inputs();
 	in.sections[2] = SectionView::ShouldBeOn;
@@ -285,7 +287,7 @@ TEST(UiStatus, MismatchText)
 	EXPECT_EQ("Section 1 reports off, but\nAgOpenGPS asks for it on. Check\nthe implement's section switches.", compute_ui_status(in).problem) << "the lowest section picks the kind";
 }
 
-TEST(UiStatus, Hint)
+TEST_F(UiStatusTest, Hint)
 {
 	UiInputs in = working_inputs();
 	EXPECT_EQ("Sections follow AgOpenGPS.", compute_ui_status(in).homeHint) << "following";
@@ -296,12 +298,12 @@ TEST(UiStatus, Hint)
 	in.implementPresent = false;
 	EXPECT_EQ("Waiting for an implement to connect.", compute_ui_status(in).homeHint) << "no implement";
 	in.aogSilentMs.reset();
-	EXPECT_EQ("Waiting for AgOpenGPS. Check that\nAgIO is running.", compute_ui_status(in).homeHint) << "never seen";
+	EXPECT_EQ("Waiting for AgOpenGPS on 192.168.5.x.\nCheck that AgIO is running.", compute_ui_status(in).homeHint) << "never seen";
 	in.aogSilentMs = 8000;
 	EXPECT_EQ("", compute_ui_status(in).homeHint) << "no hint while a problem shows";
 }
 
-TEST(UiStatus, SectionsHintText)
+TEST_F(UiStatusTest, SectionsHintText)
 {
 	EXPECT_EQ("Filled is on, empty is off, as the implement reports.", sections_hint(false, 0, 6)) << "not simulating";
 	EXPECT_EQ("Filled is on, empty is off, as the implement reports.", sections_hint(false, 0xFF, 6)) << "forced bits are not shown when not simulating";
@@ -316,7 +318,7 @@ TEST(UiStatus, SectionsHintText)
 	EXPECT_TRUE(sections_hint(true, ~0ULL, 64).size() <= SectionsHint_LEN) << "the count form fits";
 }
 
-TEST(UiStatus, Alarm)
+TEST_F(UiStatusTest, Alarm)
 {
 	UiInputs in = working_inputs();
 	in.aogSilentMs = 8000;
@@ -341,7 +343,7 @@ TEST(UiStatus, Alarm)
 	EXPECT_EQ(1, beyond.sectionsReportedOn) << "a section past the bars counts as on";
 }
 
-TEST(UiStatus, Tracker)
+TEST_F(UiStatusTest, Tracker)
 {
 	SectionMismatchTracker tracker;
 	const std::vector<bool> on{ true };
@@ -377,7 +379,7 @@ TEST(UiStatus, Tracker)
 	EXPECT_TRUE(2 == views.size() && SectionView::On == views[0] && SectionView::Off == views[1]) << "a missing setpoint counts as off";
 }
 
-TEST(UiStatus, LayoutBar)
+TEST_F(UiStatusTest, LayoutBar)
 {
 	BarLayout layout = layout_bar(1);
 	EXPECT_TRUE(445 == layout.width && 5 == layout.gap && 1 == layout.x.size() && 0 == layout.x[0]) << "1 section";
@@ -417,7 +419,7 @@ TEST(UiStatus, LayoutBar)
 	EXPECT_TRUE(0 == layout.width && 0 == layout.gap && layout.x.empty() && !layout.numbersInside) << "0 sections";
 }
 
-TEST(UiStatus, EventList)
+TEST_F(UiStatusTest, EventList)
 {
 	EventList list;
 	for (int i = 0; i < 9; ++i)
@@ -440,7 +442,7 @@ TEST(UiStatus, EventList)
 	EXPECT_TRUE(onlyAog) << "resolve clears only that key";
 }
 
-TEST(UiStatus, TextHelpers)
+TEST_F(UiStatusTest, TextHelpers)
 {
 	EXPECT_EQ("D\xFCngerstreuer", to_latin1("D\xC3\xBCngerstreuer")) << "u with diaeresis becomes 0xFC";
 	EXPECT_EQ("???", to_latin1("\xE6\x92\xAD\xE7\xA7\x8D\xE6\x9C\xBA")) << "CJK becomes ???";
@@ -478,7 +480,48 @@ TEST(UiStatus, TextHelpers)
 	EXPECT_STREQ("Implement", device_class_name(255)) << "class 255";
 }
 
-TEST(UiStatus, Capacity)
+TEST_F(UiStatusTest, SubnetProblem)
+{
+	const std::string neverSeen = "AgOpenGPS is on another subnet.\nSent from: 10.0.0.5\nListening on: 192.168.5.x\nSet the subnet in AgIO.";
+	UiInputs in = working_inputs();
+	in.aogIgnoredSender = "10.0.0.5";
+	in.aogSilentMs.reset();
+	const UiStatus status = compute_ui_status(in);
+	EXPECT_EQ(neverSeen, status.problem) << "never seen";
+	check_row(status.aog, "Wrong subnet", UiColour::Red, "never seen aog row");
+	check_row(status.header, "Problem", UiColour::Red, "never seen header");
+
+	in.aogSilentMs = 8000;
+	EXPECT_EQ(neverSeen, compute_ui_status(in).problem) << "ignored beats plain lost";
+
+	in.sections[0] = SectionView::On;
+	EXPECT_EQ("AgOpenGPS stopped sending.\nImplement reports 1 section on.\nCheck AgIO and the cable.", compute_ui_status(in).problem) << "lost with a section on still wins";
+
+	in = working_inputs();
+	in.aogIgnoredSender = "10.0.0.5";
+	const UiStatus connected = compute_ui_status(in);
+	EXPECT_EQ("", connected.problem) << "connected is not a problem";
+	check_row(connected.aog, "Connected", UiColour::Green, "connected aog row");
+}
+
+TEST_F(UiStatusTest, NoAddressOnSubnet)
+{
+	UiInputs in = working_inputs();
+	in.pcOnAogSubnet = false;
+	in.aogSilentMs.reset();
+	in.pcAddress = "10.0.0.12";
+	EXPECT_EQ("This PC is 10.0.0.12, not on 192.168.5.x.\nCheck the network cable and the subnet in AgIO.", compute_ui_status(in).homeHint) << "never seen, other address";
+	in.pcAddress.clear();
+	EXPECT_EQ("This PC has no network address.\nCheck the network cable and the subnet in AgIO.", compute_ui_status(in).homeHint) << "never seen, no address";
+
+	in.aogSilentMs = 8000;
+	in.pcAddress = "10.0.0.12";
+	EXPECT_EQ("AgOpenGPS stopped sending.\nThis PC is 10.0.0.12, not\non 192.168.5.x. Check the\ncable and the subnet in AgIO.", compute_ui_status(in).problem) << "lost, other address";
+	in.pcAddress.clear();
+	EXPECT_EQ("AgOpenGPS stopped sending.\nThis PC has no network address.\nCheck the cable and the subnet\nin AgIO.", compute_ui_status(in).problem) << "lost, no address";
+}
+
+TEST_F(UiStatusTest, Capacity)
 {
 	UiInputs in = working_inputs();
 	in.sectionCount = 64;
@@ -534,4 +577,19 @@ TEST(UiStatus, Capacity)
 	expect_texts_fit(in, "never seen");
 	in.aogSilentMs = 8000;
 	expect_texts_fit(in, "lost with no sections on");
+
+	in = working_inputs();
+	in.aogSubnet = "192.168.100";
+	in.aogIgnoredSender = "192.168.100.200";
+	in.aogSilentMs.reset();
+	expect_texts_fit(in, "wrong subnet, never seen");
+	in.aogSilentMs = 8000;
+	expect_texts_fit(in, "wrong subnet, lost");
+
+	in.aogIgnoredSender.clear();
+	in.pcOnAogSubnet = false;
+	in.pcAddress = "192.168.100.200";
+	expect_texts_fit(in, "PC off the subnet, lost");
+	in.aogSilentMs.reset();
+	expect_texts_fit(in, "PC off the subnet, never seen");
 }
