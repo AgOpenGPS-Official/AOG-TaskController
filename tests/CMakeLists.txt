@@ -72,6 +72,18 @@ aog_tc_add_test(
   LIBRARIES
   Threads::Threads)
 
+# The section control method picked for each captured DDOP in
+# testdata/implements, against the section_control column of its manifest.csv.
+aog_tc_add_test(
+  section_control_method_tests
+  SOURCES
+  section_control_method_tests.cpp
+  ${AOG_TC_ROOT}/src/section_control_method.cpp
+  LIBRARIES
+  ${STACK_LIBS}
+  DEFINITIONS
+  IMPLEMENTS_DIR="${CMAKE_CURRENT_LIST_DIR}/testdata/implements")
+
 aog_tc_add_test(element_hierarchy_tests SOURCES element_hierarchy_tests.cpp
                 LIBRARIES ${STACK_LIBS})
 
@@ -112,6 +124,7 @@ aog_tc_add_test(
   SOURCES
   tc_virtual_implement_tests.cpp
   ${AOG_TC_ROOT}/src/task_controller.cpp
+  ${AOG_TC_ROOT}/src/section_control_method.cpp
   ${AOG_TC_ROOT}/src/settings.cpp
   ${AOG_TC_ROOT}/src/async_log.cpp
   LIBRARIES

@@ -14,6 +14,7 @@
 #include "isobus/isobus/isobus_device_descriptor_object_pool.hpp"
 #include "isobus/isobus/isobus_standard_data_description_indices.hpp"
 #include "isobus/isobus/isobus_task_controller_server.hpp"
+#include "section_control_method.hpp"
 
 #include <array>
 #include <cstdint>
@@ -180,9 +181,8 @@ public:
 	bool is_section_control_enabled() const;
 	void set_section_control_enabled(bool state);
 	bool uses_per_element_control() const;
-	void set_uses_per_element_control(bool state);
-	std::uint16_t get_per_element_setpoint_ddi() const;
-	void set_per_element_setpoint_ddi(std::uint16_t ddi);
+	const SectionControlPlan &get_section_control_plan() const;
+	void set_section_control_plan(const SectionControlPlan &plan);
 	isobus::DeviceDescriptorObjectPool &get_pool();
 	bool are_measurement_commands_sent() const;
 	void mark_measurement_commands_sent();
@@ -241,8 +241,7 @@ private:
 	std::map<std::uint16_t, bool> elementWorkStates; ///< Work state per element (element number -> is working)
 	element_hierarchy::ParentMap elementParents; ///< Parent of each element, built once at pool activation
 	bool isSectionControlEnabled = false; ///< Stores auto vs manual mode setting
-	bool usesPerElementControl = false; ///< Legacy mode: use per-element setpoint instead of condensed
-	std::uint16_t perElementSetpointDDI = 0; ///< The DDI to use for per-element setpoints (289 or 141), 0 if not applicable
+	SectionControlPlan sectionControlPlan; ///< How to switch the sections, resolved from the DDOP at activation
 	std::vector<RateElement> rateElements; ///< Elements with a settable rate DDI (an element may appear more than once)
 	std::map<std::uint16_t, RxGroup> rxGroups; ///< DDI 158 groups, by the element that has the 158
 	std::map<std::uint16_t, SourceGroup> sourceGroups; ///< DDI 287 groups, by the element that has the 287
@@ -460,7 +459,6 @@ private:
 	bool is_section_demand_current() const;
 	/// @brief Sends the sections that differ from demand (forced-off sections count as off, missing entries as off). Caller must hold clientsMutex.
 	void send_changed_setpoints(const std::vector<bool> &demand);
-	bool is_ddi_settable(std::shared_ptr<isobus::ControlFunction> client, std::uint16_t ddi);
 
 	std::map<std::shared_ptr<isobus::ControlFunction>, ClientState> clients;
 	std::map<std::shared_ptr<isobus::ControlFunction>, std::deque<std::vector<std::uint8_t>>> uploadedPools;
