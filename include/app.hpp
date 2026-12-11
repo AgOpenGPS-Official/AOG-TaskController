@@ -9,6 +9,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <boost/asio.hpp>
 #include <cstdint>
 #include <map>
@@ -175,6 +176,21 @@ private:
 	static constexpr std::uint32_t GNSS_QUALITY_TIMEOUT_MS = 2000; ///< No PGN 0xD6 for this long = fix quality unknown
 	DistanceCounter distanceCounter;
 	std::uint32_t lastAogPacketMs = 0;
+	static constexpr std::uint8_t RATE_CONTROLLER_SOURCE = 0x70; ///< AgIO-framing source of RateController's 0xF2 / 0xF4 (AOG's own 0xF4 comes from 0x7F)
+	std::optional<udp::endpoint> rateControllerEndpoint; ///< Where RateController's channel info (PGN 0xF4) came from: actuals (0xF5) go back there
+	std::uint32_t lastRateActualsMs = 0; ///< When PGN 0xF5 was last sent
+	/// The VT's Language Command byte 4 (mass bits 0-1, volume 2-3, area 4-5, distance 6-7), 0xFF = none yet;
+	/// set on the CAN thread, sent to RateController in 0xF5 byte 28 so its units follow the VT
+	std::atomic<std::uint8_t> vtUnits{ 0xFF };
+	std::uint8_t vtUnitsLogged = 0xFF;
+	std::uint32_t lastVtUnitsRequestMs = 0;
+	static void on_language_command(const isobus::CANMessage &message, void *parent);
+	void update_vt_units();
+	std::uint32_t lastRateControllerMs = 0; ///< When RateController's channel info (PGN 0xF4) last came
+	static constexpr std::uint32_t RATE_CONTROLLER_TIMEOUT_MS = 5000; ///< No 0xF4 for this long (RC sends it every 2 s): RC closed, no more 0xF5
+
+	/// @brief Sends each rate channel's actual rate and total to RateController (PGN 0xF5), once a second
+	void send_rate_actuals();
 
 	bool tractorFacilitiesSentOnPowerUp = false;
 

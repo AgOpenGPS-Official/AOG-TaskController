@@ -75,6 +75,53 @@ static bool find_owning_element_number(isobus::DeviceDescriptorObjectPool &pool,
 	return false;
 }
 
+// The device element with the given element number, nullptr when there is none.
+static std::shared_ptr<isobus::task_controller_object::DeviceElementObject> element_by_number(isobus::DeviceDescriptorObjectPool &pool, std::uint16_t elementNumber)
+{
+	std::shared_ptr<isobus::task_controller_object::DeviceElementObject> result;
+	for (std::uint32_t i = 0; i < pool.size() && !result; i++)
+	{
+		auto object = pool.get_object_by_index(i);
+		if (object && object->get_object_type() == isobus::task_controller_object::ObjectTypes::DeviceElement)
+		{
+			auto elementObject = std::dynamic_pointer_cast<isobus::task_controller_object::DeviceElementObject>(object);
+			if (elementObject && elementObject->get_element_number() == elementNumber)
+			{
+				result = elementObject;
+			}
+		}
+	}
+	return result;
+}
+
+// The designator of the device element with the given number, "" when there is none.
+static std::string element_designator(isobus::DeviceDescriptorObjectPool &pool, std::uint16_t elementNumber)
+{
+	const auto element = element_by_number(pool, elementNumber);
+	return element ? element->get_designator() : std::string();
+}
+
+// The process data object with the given DDI among the element's children, nullptr when there is none.
+static std::shared_ptr<isobus::task_controller_object::DeviceProcessDataObject> child_process_data(isobus::DeviceDescriptorObjectPool &pool,
+                                                                                                   const isobus::task_controller_object::DeviceElementObject &element,
+                                                                                                   std::uint16_t ddi)
+{
+	std::shared_ptr<isobus::task_controller_object::DeviceProcessDataObject> result;
+	for (std::uint16_t childId : element.get_child_object_ids())
+	{
+		auto object = pool.get_object_by_id(childId);
+		if (!result && object && object->get_object_type() == isobus::task_controller_object::ObjectTypes::DeviceProcessData)
+		{
+			auto processData = std::dynamic_pointer_cast<isobus::task_controller_object::DeviceProcessDataObject>(object);
+			if (processData && processData->get_ddi() == ddi)
+			{
+				result = processData;
+			}
+		}
+	}
+	return result;
+}
+
 // Logs and keeps the DDOP bytes exactly as received, so pools from different sessions can be compared byte for byte.
 // Files are named by hash, so each distinct pool is written once. Never affects activation.
 static void save_received_ddop(std::uint64_t clientName, const std::vector<std::uint8_t> &rawPool, const std::vector<std::size_t> &chunkSizes)
@@ -333,6 +380,11 @@ void ClientState::build_element_hierarchy()
 	elementParents = element_hierarchy::build_parent_map(pool);
 }
 
+const element_hierarchy::ParentMap &ClientState::get_element_parents() const
+{
+	return elementParents;
+}
+
 void ClientState::set_element_work_state(std::uint16_t elementNumber, bool isWorking)
 {
 	elementWorkStates[elementNumber] = isWorking;
@@ -349,14 +401,121 @@ bool ClientState::try_get_element_work_state(std::uint16_t elementNumber, bool &
 	return false;
 }
 
+void ClientState::clear_rate_elements()
+{
+	rateElements.clear();
+	rxGroups.clear();
+	sourceGroups.clear();
+	rateSubscriptions.clear();
+	rateSubscribed = false;
+	rateReported = false;
+}
+
+std::vector<RateSubscription> &ClientState::get_rate_subscriptions()
+{
+	return rateSubscriptions;
+}
+
+std::map<std::uint16_t, RxGroup> &ClientState::get_rx_groups()
+{
+	return rxGroups;
+}
+
+std::map<std::uint16_t, SourceGroup> &ClientState::get_source_groups()
+{
+	return sourceGroups;
+}
+
+const std::vector<RateElement> &ClientState::get_rate_elements() const
+{
+	return rateElements;
+}
+
+std::vector<RateElement> &ClientState::get_rate_elements_mutable()
+{
+	return rateElements;
+}
+
+void ClientState::store_rate_value(std::uint16_t elementNumber, std::uint16_t ddi, std::int32_t value, std::uint32_t nowMs)
+{
+	for (auto &element : rateElements)
+	{
+		if (element.actualDdi == ddi && element.elementNumber == elementNumber)
+		{
+			element.actualValue = value;
+			element.actualMs = nowMs;
+		}
+		if (element.totalDdi == ddi && element.totalElement == elementNumber)
+		{
+			element.totalValue = value; // a parent's total is kept by every rate element under it
+			element.totalMs = nowMs;
+		}
+		if (ddi == static_cast<std::uint16_t>(isobus::DataDescriptionIndex::ActualWorkingWidth) && element.hasWidth && element.widthElement == elementNumber)
+		{
+			element.widthValue = value; // a parent's width (the boom) is kept by every rate element under it
+			element.widthMs = nowMs;
+		}
+		if (ddi == static_cast<std::uint16_t>(isobus::DataDescriptionIndex::TotalArea) && element.hasArea && element.areaElement == elementNumber)
+		{
+			element.areaValue = value;
+			element.areaMs = nowMs;
+		}
+	}
+}
+
+void ClientState::set_section_width_mm(std::uint8_t section, std::int32_t widthMm)
+{
+	if (section < numberOfSections)
+	{
+		if (sectionWidthsMm.size() < numberOfSections)
+		{
+			sectionWidthsMm.resize(numberOfSections, 0);
+		}
+		sectionWidthsMm[section] = std::max<std::int32_t>(0, widthMm);
+	}
+}
+
+std::int32_t ClientState::get_active_section_width_mm() const
+{
+	std::int64_t result = 0;
+	for (std::uint8_t i = 0; i < numberOfSections && i < sectionWidthsMm.size(); i++)
+	{
+		if (get_section_actual_state(i) == SectionState::ON)
+		{
+			result += sectionWidthsMm[i];
+		}
+	}
+	return static_cast<std::int32_t>(std::min<std::int64_t>(result, INT32_MAX));
+}
+
+void ClientState::add_fallback_area(std::int32_t widthMm, std::int32_t speedMmPerSecond, std::uint32_t nowMs)
+{
+	if (fallbackAreaMs != 0)
+	{
+		const std::uint32_t elapsedMs = nowMs - fallbackAreaMs;
+		if (elapsedMs <= 5000 && widthMm > 0) // a long gap (no updates) counts nothing
+		{
+			fallbackAreaM2 += (static_cast<double>(widthMm) / 1000.0) * (std::abs(static_cast<double>(speedMmPerSecond)) / 1000.0) * (elapsedMs / 1000.0);
+		}
+	}
+	fallbackAreaMs = std::max<std::uint32_t>(nowMs, 1);
+}
+
+std::int32_t ClientState::get_fallback_area_m2() const
+{
+	return static_cast<std::int32_t>(std::min<double>(fallbackAreaM2, INT32_MAX));
+}
+
 MyTCServer::MyTCServer(std::shared_ptr<isobus::InternalControlFunction> internalControlFunction,
-                       isobus::TaskControllerServer::TaskControllerVersion version) :
+                       isobus::TaskControllerServer::TaskControllerVersion version,
+                       bool tcGeo) :
   TaskControllerServer(internalControlFunction,
                        1, // AOG limits to 1 boom
                        64, // AOG limits to 16 sections of unique width but can be 64 by using zones
                        64, // 64 channels for position based control
                        isobus::TaskControllerOptions()
-                         .with_implement_section_control(), // We support section control
+                         .with_implement_section_control() // We support section control
+                         .with_tc_geo_without_position_based_control(tcGeo), // the TC sends rate setpoints (RateController's map)
                        version)
 {
 }
@@ -603,6 +762,11 @@ bool MyTCServer::activate_object_pool(std::shared_ptr<isobus::ControlFunction> p
 		for (std::uint8_t i = 0; i < numberOfSections && i < sectionElementNumbers.size(); i++)
 		{
 			state.set_element_number_for_section(i, sectionElementNumbers[i]);
+			// the DDOP width (DDI 68), for the working width of an implement without DDI 67 (see PROTOCOL.md "Width and area")
+			if (i < geometryRows.size() && geometryRows[i].section.width_mm.exists())
+			{
+				state.set_section_width_mm(i, geometryRows[i].section.width_mm.get());
+			}
 		}
 
 		// Scan the DDOP to determine which section control method the device supports
@@ -819,6 +983,12 @@ bool MyTCServer::on_value_command(std::shared_ptr<isobus::ControlFunction> partn
 		}
 	}
 
+	// prescription control state / mode and default rates of the rate elements
+	on_rx_value(partner, clients[partner], dataDescriptionIndex, elementNumber, processDataValue);
+
+	// actual rates and totals of the rate elements, for RateController (PGN 0xF5)
+	clients[partner].store_rate_value(elementNumber, dataDescriptionIndex, processDataValue, std::max<std::uint32_t>(isobus::SystemTiming::get_timestamp_ms(), 1));
+
 	return true;
 }
 
@@ -977,8 +1147,76 @@ void MyTCServer::request_measurement_commands()
 				}
 			}
 
+			// List the settable rate DDIs (1/6/11); match_rate_elements() puts each on the channel of the same type.
+			// Interim until RateController can assign a channel per element.
+			client.second.clear_rate_elements();
+			for (std::uint32_t i = 0; i < client.second.get_pool().size(); i++)
+			{
+				auto object = client.second.get_pool().get_object_by_index(i);
+				if (!object || object->get_object_type() != isobus::task_controller_object::ObjectTypes::DeviceProcessData)
+				{
+					continue;
+				}
+
+				auto processDataObject = std::dynamic_pointer_cast<isobus::task_controller_object::DeviceProcessDataObject>(object);
+				if (!processDataObject || !is_rate_setpoint_ddi(processDataObject->get_ddi()))
+				{
+					continue;
+				}
+
+				const auto &entry = isobus::DataDictionary::get_entry(processDataObject->get_ddi());
+				if (!processDataObject->has_property(isobus::task_controller_object::DeviceProcessDataObject::PropertiesBit::Settable))
+				{
+					log("Rate") << "DDI " << processDataObject->get_ddi() << " (" << entry.to_string() << ") is declared but not settable, so no rate is sent to it" << std::endl;
+					continue;
+				}
+
+				std::uint16_t elementNumber = 0;
+				if (find_owning_element_number(client.second.get_pool(), *processDataObject, elementNumber))
+				{
+					const std::string designator = element_designator(client.second.get_pool(), elementNumber);
+					RateElement rateElement{ processDataObject->get_ddi(), elementNumber, 0, designator };
+
+					// the setpoint's presentation (DVP), if declared: the implement's own unit for RateController
+					std::string dvpLog = "no DVP";
+					auto dvpObject = client.second.get_pool().get_object_by_id(processDataObject->get_device_value_presentation_object_id());
+					if (dvpObject && dvpObject->get_object_type() == isobus::task_controller_object::ObjectTypes::DeviceValuePresentation)
+					{
+						auto dvp = std::dynamic_pointer_cast<isobus::task_controller_object::DeviceValuePresentationObject>(dvpObject);
+						if (dvp)
+						{
+							std::string text = dvp->get_designator();
+							while (!text.empty() && (text.back() == ' ' || text.back() == '\0'))
+							{
+								text.pop_back();
+							}
+							if (text.size() > 32)
+							{
+								text.resize(32);
+							}
+							rateElement.dvpScale = dvp->get_scale();
+							rateElement.dvpText = text;
+							std::ostringstream dvpText;
+							dvpText << "DVP \"" << text << "\" x " << rateElement.dvpScale;
+							dvpLog = dvpText.str();
+						}
+					}
+					client.second.get_rate_elements_mutable().push_back(rateElement);
+					log("Rate") << "Rate element " << elementNumber << " \"" << designator << "\": DDI " << processDataObject->get_ddi()
+					            << " (" << entry.to_string() << "), " << dvpLog << std::endl;
+				}
+			}
+			for (auto &element : client.second.get_rate_elements_mutable())
+			{
+				subscribe_rate_actuals(client.first, client.second, element);
+				find_rx_ddis(client.first, client.second, element);
+			}
+			match_rate_elements(client.first, client.second, true); // logged; shown on AOG only once RateController is heard
+			client.second.rateReported = rcHeard && isobus::SystemTiming::time_expired_ms(rcHeardMs, RC_INFO_SETTLE_MS);
+
 			log() << "Measurement commands sent." << std::endl;
 			client.second.mark_measurement_commands_sent();
+			update_rate_subscriptions(client.first, client.second); // RC already there: the rate subscriptions now
 
 			// Switch the implement to automatic shortly after it connects, so AOG's SC button
 			// does not need pressing on every connect. With the setting off, send nothing, as before.
@@ -1145,6 +1383,1552 @@ void MyTCServer::send_all_section_setpoint_states(std::shared_ptr<isobus::Contro
 	for (std::uint8_t block = 0; block * NUMBER_SECTIONS_PER_CONDENSED_MESSAGE < numberOfSections; block++)
 	{
 		send_section_setpoint_states(client, block, true);
+	}
+}
+
+bool MyTCServer::is_rate_setpoint_ddi(std::uint16_t ddi)
+{
+	return ddi == static_cast<std::uint16_t>(isobus::DataDescriptionIndex::SetpointVolumePerAreaApplicationRate) ||
+	  ddi == static_cast<std::uint16_t>(isobus::DataDescriptionIndex::SetpointMassPerAreaApplicationRate) ||
+	  ddi == static_cast<std::uint16_t>(isobus::DataDescriptionIndex::SetpointCountPerAreaApplicationRate);
+}
+
+void MyTCServer::send_rate_to_elements(std::uint8_t channel, std::uint16_t ddi, std::int32_t value)
+{
+	for (auto &client : clients)
+	{
+		for (const auto &element : client.second.get_rate_elements())
+		{
+			if (element.channel == channel && element.ddi == ddi &&
+			    (element.rxState == RxState::Starting || element.rxState == RxState::Active))
+			{
+				send_set_value(client.first, ddi, element.elementNumber, value);
+			}
+		}
+	}
+}
+
+std::string MyTCServer::rate_element_text(const RateElement &element)
+{
+	return "Element " + std::to_string(element.elementNumber) + " \"" + element.designator + "\"";
+}
+
+std::string MyTCServer::rate_element_to_default(std::shared_ptr<isobus::ControlFunction> client, RateElement &element, RxState newState)
+{
+	std::string how;
+	// ISO 11783-10 DDI 287 = 2 (Prescription Default): 158 stays 1, 287 = 2 labels the setpoint, the implement applies it.
+	// Shares (later): the default x the module's share, so a 0% module gets 287 = 2 and 0.
+	if (element.hasDefault)
+	{
+		how = "default rate " + std::to_string(element.defaultRate);
+		element.rxState = newState;
+		element.rxWanted = 1;
+		element.heldRate = false;
+		element.no158Last = false; // on its default now, not on the last rate
+		ClientState &state = clients[client];
+		if (element.has287)
+		{
+			update_source_group(client, state, element.sourceElement); // 2 once no member of the 287 is on RC's rate
+		}
+		if (element.has158 && newState == RxState::Default)
+		{
+			update_rx_group(client, state, element.rxElement); // 158 = 1 again after VR off; nothing when it already is
+		}
+		// RC lost (FALLBACK): no 158 command, the 158 stays as it is
+		send_element_rate(client, element);
+	}
+	else if (element.has158)
+	{
+		hand_back_rate_element(client, element, (newState == RxState::Default) ? RxState::Off : newState);
+		how = (element.rxState == RxState::Blocked) ? "blocked (158 shared with an element on RC's rate), holds the last rate" : "handed back (158 = 0)";
+	}
+	else
+	{
+		element.rxState = newState;
+		how = release_without_158(client, element, newState != RxState::Fallback); // FALLBACK raises its own "RC lost" alert
+	}
+	return how;
+}
+
+std::string MyTCServer::release_without_158(std::shared_ptr<isobus::ControlFunction> client, RateElement &element, bool alert)
+{
+	element.rxWanted = 0;
+	element.heldRate = false;
+	if (element.hasDefault)
+	{
+		send_set_value(client, element.ddi, element.elementNumber, element.defaultRate);
+		return "no 158, its default rate " + std::to_string(element.defaultRate) + " sent once";
+	}
+	const std::string how = "no 158 and no default rate: no setpoint sent, the implement keeps the last rate";
+	if (!element.no158Last)
+	{
+		element.no158Last = true;
+		log("Rate") << rate_element_text(element) << ": " << how << std::endl;
+		if (alert)
+		{
+			pendingRateAlerts.push_back(element.designator + ": no prescription on/off, keeps the last rate");
+		}
+	}
+	return how;
+}
+
+void MyTCServer::send_element_rate(std::shared_ptr<isobus::ControlFunction> client, const RateElement &element)
+{
+	switch (element.rxState)
+	{
+		case RxState::Starting:
+		case RxState::Active:
+			if (element.channel != 0)
+			{
+				const RateChannel &rate = rateChannels[element.channel - 1];
+				if (rate.ddi == element.ddi && rate.lastReceivedMs != 0)
+				{
+					send_set_value(client, element.ddi, element.elementNumber, rate.value);
+				}
+			}
+			break;
+
+		case RxState::Default:
+		case RxState::Fallback:
+		case RxState::Blocked:
+		case RxState::NotReleased:
+			if (element.hasDefault)
+			{
+				send_set_value(client, element.ddi, element.elementNumber, element.defaultRate);
+			}
+			break;
+
+		default:
+			break;
+	}
+}
+
+void MyTCServer::update_source_group(std::shared_ptr<isobus::ControlFunction> client, ClientState &state, std::uint16_t groupElement, bool force)
+{
+	constexpr std::uint16_t DDI_RX_SOURCE = 287; // Setpoint Prescription Mode
+	bool onRate = false;
+	bool onDefault = false;
+	for (const auto &member : state.get_rate_elements())
+	{
+		if (!member.has287 || member.sourceElement != groupElement)
+		{
+			continue;
+		}
+		switch (member.rxState)
+		{
+			case RxState::Starting:
+			case RxState::Active:
+				onRate = true;
+				break;
+
+			case RxState::Default:
+			case RxState::Fallback:
+			case RxState::Blocked:
+			case RxState::NotReleased:
+				onDefault = onDefault || member.hasDefault;
+				break;
+
+			default:
+				break;
+		}
+	}
+
+	SourceGroup &group = state.get_source_groups()[groupElement];
+	// one 287 for several elements: 1 while any of them is on RC's rate; an element on its default meanwhile gets the
+	// default as its setpoint under 287 = 1 (the numbers are right, only its label isn't)
+	const std::int8_t wanted = onRate ? 1 : (onDefault ? 2 : -1);
+	if (wanted == -1)
+	{
+		group.sent = -1; // nothing under RC's control: leave it, and send it again when something is
+		return;
+	}
+	if (wanted != group.sent || force)
+	{
+		send_set_value(client, DDI_RX_SOURCE, groupElement, wanted);
+		group.sent = wanted;
+	}
+}
+
+void MyTCServer::update_rx_group(std::shared_ptr<isobus::ControlFunction> client, ClientState &state, std::uint16_t groupElement, bool freshRequest)
+{
+	constexpr std::uint16_t DDI_RX_STATE = 158; // Prescription Control State
+	RxGroup &group = state.get_rx_groups()[groupElement];
+
+	bool anyWants = false;
+	for (const auto &member : state.get_rate_elements())
+	{
+		if (member.has158 && member.rxElement == groupElement && member.rxWanted == 1 && member.rxState != RxState::Refused)
+		{
+			anyWants = true;
+		}
+	}
+
+	// one command for the whole group: 1 while any member wants RC's rate, 0 only when none does
+	const std::int8_t desired = anyWants ? 1 : 0;
+	const bool alreadyOn = (group.reported == 1) && !group.confirming;
+	if (desired != group.commanded || (freshRequest && desired == 1 && !alreadyOn))
+	{
+		send_set_value(client, DDI_RX_STATE, groupElement, desired);
+		group.commanded = desired;
+		group.confirming = true;
+		group.commandMs = std::max<std::uint32_t>(isobus::SystemTiming::get_timestamp_ms(), 1);
+		group.asked = false;
+		group.tries = 1;
+		group.noReply = false;
+		log("Rate") << "158 on element " << groupElement << ": " << int(desired) << " sent" << std::endl;
+	}
+
+	// members that want the implement's own rate: blocked while the 158 stays 1, off with it
+	for (auto &member : state.get_rate_elements_mutable())
+	{
+		if (!member.has158 || member.rxElement != groupElement || member.rxWanted != 0 || member.rxState == RxState::Refused)
+		{
+			continue;
+		}
+		if (desired == 1 && member.rxState != RxState::Blocked)
+		{
+			member.rxState = RxState::Blocked;
+			member.heldRate = !member.hasDefault;
+			log("Rate") << rate_element_text(member) << ": blocked, 158 on element " << groupElement << " stays on for another element, "
+			            << (member.hasDefault ? "its default rate " + std::to_string(member.defaultRate) : std::string("holds the last rate")) << std::endl;
+			if (member.has287)
+			{
+				update_source_group(client, state, member.sourceElement);
+			}
+			send_element_rate(client, member);
+		}
+		else if (desired == 0 && member.rxState == RxState::Blocked)
+		{
+			member.rxState = RxState::Off;
+			member.heldRate = false;
+			log("Rate") << rate_element_text(member) << ": off with 158 on element " << groupElement << std::endl;
+		}
+	}
+}
+
+void MyTCServer::start_rate_element(std::shared_ptr<isobus::ControlFunction> client, RateElement &element, const RateChannel &rate, bool freshRequest)
+{
+	(void)rate; // the setpoint is the channel's (send_element_rate)
+	element.rxWanted = 1;
+	element.heldRate = false;
+	element.no158Last = false; // the TC's rate again
+	ClientState &state = clients[client];
+	if (!element.has158)
+	{
+		element.rxState = RxState::Active;
+		if (element.has287)
+		{
+			update_source_group(client, state, element.sourceElement);
+		}
+		send_element_rate(client, element);
+		return;
+	}
+
+	// ON in this order: 287 = 1 (TC rate), 158 = 1, then the setpoint straight after, without waiting
+	element.rxState = RxState::Starting;
+	if (element.has287)
+	{
+		update_source_group(client, state, element.sourceElement);
+	}
+	update_rx_group(client, state, element.rxElement, freshRequest);
+	const RxGroup &group = state.get_rx_groups()[element.rxElement];
+	if (group.commanded == 1 && !group.confirming && group.reported == 1)
+	{
+		element.rxState = RxState::Active; // its 158 is shared and already on
+		log("Rate") << rate_element_text(element) << ": on RC's rate (158 on element " << element.rxElement << " already on)" << std::endl;
+	}
+	else
+	{
+		log("Rate") << rate_element_text(element) << ": asking for prescription control (287 = 1, 158 = 1)" << std::endl;
+	}
+	send_element_rate(client, element);
+}
+
+void MyTCServer::hand_back_rate_element(std::shared_ptr<isobus::ControlFunction> client, RateElement &element, RxState newState)
+{
+	element.rxState = newState;
+	element.rxWanted = 0;
+	element.heldRate = false;
+	if (element.has158)
+	{
+		ClientState &state = clients[client];
+		if (element.has287)
+		{
+			update_source_group(client, state, element.sourceElement);
+		}
+		update_rx_group(client, state, element.rxElement); // no 0 setpoint: in manual the implement uses its own rate
+	}
+	else
+	{
+		release_without_158(client, element, true); // never a 0 setpoint: that would stop it, not hand it back
+	}
+}
+
+void MyTCServer::update_rx_confirm(std::shared_ptr<isobus::ControlFunction> client, ClientState &state, std::uint16_t groupElement, std::uint32_t now)
+{
+	constexpr std::uint16_t DDI_RX_STATE = 158;
+	RxGroup &group = state.get_rx_groups()[groupElement];
+	if (!group.confirming)
+	{
+		return;
+	}
+
+	if (!group.asked)
+	{
+		if (isobus::SystemTiming::time_expired_ms(group.commandMs, RX_CONFIRM_MS))
+		{
+			// a lost command causes no change, so the implement wouldn't report anything: ask for it
+			send_request_value(client, DDI_RX_STATE, groupElement);
+			group.asked = true;
+			group.askedMs = std::max<std::uint32_t>(now, 1);
+		}
+	}
+	else if (isobus::SystemTiming::time_expired_ms(group.askedMs, RX_CONFIRM_MS))
+	{
+		if (group.tries < RX_TRIES)
+		{
+			// not answered: resend; for ON also each member's 287 and rate (as the first command)
+			send_set_value(client, DDI_RX_STATE, groupElement, group.commanded);
+			group.tries++;
+			group.commandMs = std::max<std::uint32_t>(now, 1);
+			group.asked = false;
+			if (group.commanded == 1)
+			{
+				for (auto &member : state.get_rate_elements_mutable())
+				{
+					if (member.has158 && member.rxElement == groupElement && member.rxWanted == 1 && member.rxState != RxState::Refused)
+					{
+						if (member.has287)
+						{
+							update_source_group(client, state, member.sourceElement, true);
+						}
+						send_element_rate(client, member);
+					}
+				}
+			}
+		}
+		else
+		{
+			group.confirming = false;
+			group.noReply = true;
+			log("Rate") << "158 on element " << groupElement << ": no reply to prescription control state" << std::endl;
+			if (group.commanded == 1)
+			{
+				std::string names;
+				for (auto &member : state.get_rate_elements_mutable())
+				{
+					if (member.has158 && member.rxElement == groupElement && member.rxWanted == 1 && member.rxState != RxState::Refused)
+					{
+						member.rxState = RxState::Refused;
+						names += (names.empty() ? "" : ", ") + member.designator;
+					}
+					else if (member.has158 && member.rxElement == groupElement && member.rxState == RxState::Blocked)
+					{
+						member.rxState = RxState::Off; // 158 = 1 got no reply: not counted as on, so not blocked by it
+						member.heldRate = false;
+						log("Rate") << rate_element_text(member) << ": off, no reply to 158 = 1 on element " << groupElement << std::endl;
+					}
+				}
+				group.commanded = -1; // unknown: the next request sends 158 = 1 again
+				if (!names.empty())
+				{
+					pendingRateAlerts.push_back(names + ": no reply to prescription control");
+				}
+			}
+			// for OFF: the members stay OFF, setpoints stop anyway
+		}
+	}
+}
+
+void MyTCServer::on_rx_group_value(std::shared_ptr<isobus::ControlFunction> client, ClientState &state, std::uint16_t groupElement, std::int32_t value)
+{
+	RxGroup &group = state.get_rx_groups()[groupElement];
+	const std::int32_t before = group.reported;
+	group.reported = value;
+	group.reportedMs = std::max<std::uint32_t>(isobus::SystemTiming::get_timestamp_ms(), 1);
+	group.noReply = false;
+
+	auto isMember = [groupElement](const RateElement &element) {
+		return element.has158 && element.rxElement == groupElement;
+	};
+	auto underRc = [](const RateElement &element) {
+		return element.rxWanted == 1 && element.rxState != RxState::Refused;
+	};
+	auto valueText = [value](bool wasOn) {
+		if (value == 2)
+		{
+			return std::string("reports a prescription control error");
+		}
+		if (value == 3)
+		{
+			return std::string("reports prescription control not installed");
+		}
+		return std::string(wasOn ? "turned prescription control off" : "refused prescription control");
+	};
+
+	if (group.confirming)
+	{
+		const bool matches = (value == group.commanded) || (group.commanded == 0 && value == 3); // 3 = not installed answers OFF too
+		if (!matches && !group.asked)
+		{
+			// no sequence number on the bus: before our request this report may predate the command, so it is only stored
+			if (before != value)
+			{
+				log("Rate") << "158 on element " << groupElement << ": " << value << " reported before the answer to " << int(group.commanded) << ", waiting" << std::endl;
+			}
+			return;
+		}
+		group.confirming = false;
+
+		if (group.commanded == 1)
+		{
+			if (value == 1)
+			{
+				for (auto &member : state.get_rate_elements_mutable())
+				{
+					if (isMember(member) && member.rxState == RxState::Starting)
+					{
+						member.rxState = RxState::Active;
+						log("Rate") << rate_element_text(member) << ": prescription control on" << std::endl;
+					}
+				}
+			}
+			else
+			{
+				// refused (a refusal is an answer): every member that wanted RC's rate, one alert. Never asked again by itself.
+				std::string names;
+				bool wasOn = false;
+				for (auto &member : state.get_rate_elements_mutable())
+				{
+					if (isMember(member) && underRc(member))
+					{
+						wasOn = wasOn || member.rxState != RxState::Starting;
+						member.rxState = RxState::Refused;
+						names += (names.empty() ? "" : ", ") + member.designator;
+					}
+					else if (isMember(member) && member.rxState == RxState::Blocked)
+					{
+						member.rxState = RxState::Off; // wanted its own rate: has it now
+						member.heldRate = false;
+						log("Rate") << rate_element_text(member) << ": off, the implement refused 158 = 1 on element " << groupElement << std::endl;
+					}
+				}
+				group.commanded = 0; // the implement's choice; "Ask again" sends 1 again
+				log("Rate") << "158 on element " << groupElement << ": implement " << valueText(wasOn) << " (" << names << ")" << std::endl;
+				if (!names.empty())
+				{
+					pendingRateAlerts.push_back(names + ": " + valueText(wasOn));
+				}
+			}
+		}
+		else if (value == 0 || value == 3)
+		{
+			log("Rate") << "158 on element " << groupElement << ": prescription control off" << std::endl;
+		}
+		else
+		{
+			// the implement keeps prescription control: an answer, not "no reply"; the OFF isn't resent by itself
+			std::string names;
+			for (auto &member : state.get_rate_elements_mutable())
+			{
+				if (isMember(member) && member.rxWanted == 0 && member.rxState != RxState::Refused)
+				{
+					member.rxState = RxState::NotReleased;
+					member.heldRate = !member.hasDefault;
+					names += (names.empty() ? "" : ", ") + member.designator;
+					if (member.has287)
+					{
+						update_source_group(client, state, member.sourceElement);
+					}
+					send_element_rate(client, member);
+				}
+			}
+			log("Rate") << "158 on element " << groupElement << ": implement answered " << value << " to 158 = 0, keeps prescription control (" << names << ")" << std::endl;
+			if (!names.empty())
+			{
+				pendingRateAlerts.push_back(names + ": implement keeps prescription control");
+			}
+		}
+		return;
+	}
+
+	if (before == value)
+	{
+		return;
+	}
+
+	if (value == 1)
+	{
+		// the implement or its operator turned prescription control on. A REFUSED member follows RC's setpoints again while
+		// RC's VR is on (setpoints only go to STARTING / ACTIVE elements), starting with the current one.
+		bool reactivated = false;
+		for (auto &member : state.get_rate_elements_mutable())
+		{
+			if (!isMember(member) || member.rxState != RxState::Refused || member.channel == 0)
+			{
+				continue;
+			}
+			const RateChannel &rate = rateChannels[member.channel - 1];
+			if (!rate.vrOn || rate.lost)
+			{
+				continue;
+			}
+			if (!reactivated)
+			{
+				group.commanded = 1; // already on: no 158 command for it
+				reactivated = true;
+			}
+			if (rate.offMap)
+			{
+				log("Rate") << rate_element_text(member) << ": implement turned prescription control on, off the map" << std::endl;
+				rate_element_to_default(client, member, RxState::Default);
+			}
+			else
+			{
+				member.rxState = RxState::Active;
+				member.rxWanted = 1;
+				log("Rate") << rate_element_text(member) << ": implement turned prescription control on" << std::endl;
+				if (member.has287)
+				{
+					update_source_group(client, state, member.sourceElement);
+				}
+				send_element_rate(client, member);
+			}
+		}
+		if (reactivated)
+		{
+			update_rx_group(client, state, groupElement); // members that want their own rate are blocked now
+		}
+		else
+		{
+			log("Rate") << "158 on element " << groupElement << ": prescription control state 1" << std::endl;
+		}
+		return;
+	}
+
+	// 0, 2 or 3 with nothing pending: the implement or its operator chose this, for the whole group
+	std::string names;
+	bool wasOn = false;
+	for (auto &member : state.get_rate_elements_mutable())
+	{
+		if (!isMember(member))
+		{
+			continue;
+		}
+		if (underRc(member) && member.rxState != RxState::Off)
+		{
+			wasOn = wasOn || member.rxState != RxState::Starting;
+			member.rxState = RxState::Refused;
+			names += (names.empty() ? "" : ", ") + member.designator;
+		}
+		else if (member.rxState == RxState::Blocked || (member.rxState == RxState::NotReleased && value != 2))
+		{
+			member.rxState = RxState::Off; // wanted its own rate: has it now
+			member.heldRate = false;
+			log("Rate") << rate_element_text(member) << ": off, the implement turned 158 on element " << groupElement << " to " << value << std::endl;
+		}
+	}
+	group.commanded = 0;
+	if (!names.empty())
+	{
+		log("Rate") << "158 on element " << groupElement << ": implement " << valueText(wasOn) << " (" << names << ")" << std::endl;
+		pendingRateAlerts.push_back(names + ": " + valueText(wasOn));
+	}
+	else
+	{
+		log("Rate") << "158 on element " << groupElement << ": prescription control state " << value << std::endl;
+	}
+}
+
+void MyTCServer::on_rx_value(std::shared_ptr<isobus::ControlFunction> client, ClientState &state, std::uint16_t ddi, std::uint16_t elementNumber, std::int32_t value)
+{
+	constexpr std::uint16_t DDI_RX_STATE = 158;
+	constexpr std::uint16_t DDI_RX_MODE = 288; // Actual Prescription Mode
+
+	if (ddi == DDI_RX_STATE)
+	{
+		if (state.get_rx_groups().count(elementNumber) != 0)
+		{
+			on_rx_group_value(client, state, elementNumber, value); // once for the 158, not per element under it
+		}
+		return;
+	}
+
+	for (auto &element : state.get_rate_elements_mutable())
+	{
+		if (ddi == DDI_RX_MODE && element.has288 && element.modeElement == elementNumber)
+		{
+			element.modeReported = value;
+		}
+
+		if (element.liveDefault && element.defaultElement == elementNumber && ddi == element.ddi + 2) // 1 -> 3, 6 -> 8, 11 -> 13
+		{
+			// live default (DDI 3 / 8 / 13 as process data, e.g. edited on the implement's VT): an element on its default rate (DEFAULT, FALLBACK, BLOCKED,
+			// NOT_RELEASED) gets the new one at once; only this element, so another product's setpoint never moves
+			const bool first = !element.hasDefault;
+			const bool changed = first || element.defaultRate != value;
+			element.hasDefault = true;
+			element.defaultRate = value;
+			if (element.rxState == RxState::Blocked || element.rxState == RxState::NotReleased)
+			{
+				element.heldRate = false;
+			}
+
+			// the first default after the element was handed back for want of one (off the map, or RC lost, before the
+			// requested default arrived): now it goes to that default, as it would have with it known
+			const RateChannel *rate = (element.channel != 0) ? &rateChannels[element.channel - 1] : nullptr;
+			const bool waiting = first && rate && element.rxWanted == 0 && element.rxState != RxState::Refused;
+			if (waiting && (rate->lost || (rate->vrOn && rate->offMap)))
+			{
+				const RxState to = rate->lost ? RxState::Fallback : RxState::Default;
+				const std::string how = rate_element_to_default(client, element, to);
+				log("Rate") << rate_element_text(element) << ": default rate known, " << (rate->lost ? "fallback, " : "off the map, ") << how << std::endl;
+			}
+			else if (changed && (element.rxState == RxState::Default || element.rxState == RxState::Fallback || element.rxState == RxState::Blocked || element.rxState == RxState::NotReleased))
+			{
+				log("Rate") << rate_element_text(element) << ": default rate now " << value << ", sent" << std::endl;
+				send_element_rate(client, element);
+			}
+		}
+	}
+}
+
+void MyTCServer::find_rx_ddis(std::shared_ptr<isobus::ControlFunction> client, ClientState &state, RateElement &element)
+{
+	using Trigger = isobus::task_controller_object::DeviceProcessDataObject::AvailableTriggerMethods;
+	constexpr std::uint16_t DDI_RX_STATE = 158;
+	constexpr std::uint16_t DDI_RX_SOURCE = 287;
+	constexpr std::uint16_t DDI_RX_MODE = 288;
+	const std::uint16_t defaultDdi = element.ddi + 2; // 3 volume, 8 mass, 13 count per area
+	auto &pool = state.get_pool();
+
+	auto onChange = [&](isobus::task_controller_object::DeviceProcessDataObject &processData, std::uint16_t elementNumber) {
+		if (processData.has_trigger_method(Trigger::OnChange))
+		{
+			state.get_rate_subscriptions().push_back({ processData.get_ddi(), elementNumber, 0 }); // sent once RC is heard
+		}
+		else if (processData.has_trigger_method(Trigger::TimeInterval))
+		{
+			state.get_rate_subscriptions().push_back({ processData.get_ddi(), elementNumber, 1 });
+		}
+		// else: the confirm requests it after each command
+	};
+
+	// the element, then each parent element up to the device (the activation's parent map; a cycle can't loop)
+	element_hierarchy::any_in_chain(state.get_element_parents(), element.elementNumber, [&](std::uint16_t number) {
+		auto level = element_by_number(pool, number);
+		if (!level)
+		{
+			return true;
+		}
+		if (!element.has158)
+		{
+			auto processData = child_process_data(pool, *level, DDI_RX_STATE);
+			if (processData)
+			{
+				element.has158 = true;
+				element.rxElement = number;
+				// one group per 158: an element under a 158 another rate element already has joins its group
+				if (state.get_rx_groups().count(number) == 0)
+				{
+					state.get_rx_groups()[number] = RxGroup{};
+					onChange(*processData, number);
+				}
+				else
+				{
+					log("Rate") << rate_element_text(element) << ": shares 158 on element " << number << " with another rate element" << std::endl;
+				}
+			}
+		}
+		if (!element.has287)
+		{
+			auto processData = child_process_data(pool, *level, DDI_RX_SOURCE);
+			if (processData && processData->has_property(isobus::task_controller_object::DeviceProcessDataObject::PropertiesBit::Settable))
+			{
+				element.has287 = true;
+				element.sourceElement = number;
+				state.get_source_groups()[number]; // its 287 group (shared when another rate element is under the same 287)
+			}
+		}
+		if (!element.has288)
+		{
+			auto processData = child_process_data(pool, *level, DDI_RX_MODE);
+			if (processData)
+			{
+				element.has288 = true;
+				element.modeElement = number;
+				onChange(*processData, number);
+			}
+		}
+		if (!element.hasDefault && !element.liveDefault)
+		{
+			// the default rate as a fixed property, or as process data the implement is asked for
+			for (std::uint16_t childId : level->get_child_object_ids())
+			{
+				auto object = pool.get_object_by_id(childId);
+				if (!element.hasDefault && object && object->get_object_type() == isobus::task_controller_object::ObjectTypes::DeviceProperty)
+				{
+					auto property = std::dynamic_pointer_cast<isobus::task_controller_object::DevicePropertyObject>(object);
+					if (property && property->get_ddi() == defaultDdi)
+					{
+						element.hasDefault = true;
+						element.defaultRate = property->get_value();
+					}
+				}
+			}
+			if (!element.hasDefault)
+			{
+				auto processData = child_process_data(pool, *level, defaultDdi);
+				if (processData)
+				{
+					element.defaultElement = number;
+					element.liveDefault = true;
+					state.get_rate_subscriptions().push_back({ defaultDdi, number, 2 });
+					onChange(*processData, number); // live: a VT base-rate edit arrives without a DDOP re-upload
+				}
+			}
+		}
+		return false; // on to the parent
+	});
+
+	log("Rate") << rate_element_text(element) << ": 158 " << (element.has158 ? "on element " + std::to_string(element.rxElement) : std::string("no"))
+	            << ", 287 " << (element.has287 ? "on element " + std::to_string(element.sourceElement) : std::string("no"))
+	            << ", 288 " << (element.has288 ? "on element " + std::to_string(element.modeElement) : std::string("no"))
+	            << ", default rate " << (element.hasDefault ? std::to_string(element.defaultRate) : (element.liveDefault ? std::string("requested") : std::string("no")))
+	            << std::endl;
+}
+
+void MyTCServer::update_rate_rx_request(std::uint8_t channel, std::int32_t value)
+{
+	if (channel < 1 || channel > MAX_RATE_CHANNELS)
+	{
+		return;
+	}
+
+	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
+	note_rc_heard();
+	RateChannel &rate = rateChannels[channel - 1];
+	rate.lastRcMs = std::max<std::uint32_t>(isobus::SystemTiming::get_timestamp_ms(), 1);
+	if (quiet)
+	{
+		return; // Implements are reconnecting; RC repeats its request every second, so it acts once they are back
+	}
+	rate.lost = false;
+
+	if (value == 0)
+	{
+		// VR off: the implement's own rate. Repeating 0 is harmless; only a change acts.
+		if (rate.vrOn || !rate.vrOffLogged)
+		{
+			log("Rate") << "Channel " << int(channel) << ": VR off, elements use their own rate (158 = 0)" << std::endl;
+		}
+		rate.vrOn = false;
+		rate.vrOffLogged = true;
+		rate.offMap = false;
+		for (auto &client : clients)
+		{
+			for (auto &element : client.second.get_rate_elements_mutable())
+			{
+				// also an element that is OFF but never commanded (just connected) and not known to be off; one that already
+				// wants its own rate (OFF, BLOCKED, NOT_RELEASED) stays as it is
+				bool neverCommanded = false;
+				if (element.has158 && element.rxState == RxState::Off)
+				{
+					const RxGroup &group = client.second.get_rx_groups()[element.rxElement];
+					neverCommanded = (group.commanded == -1) && (group.reported != 0);
+				}
+				if (element.channel == channel && (element.rxWanted == 1 || neverCommanded))
+				{
+					hand_back_rate_element(client.first, element, RxState::Off);
+				}
+			}
+		}
+	}
+	else if (value == 1)
+	{
+		// "Ask again": a fresh request for elements that refused, didn't reply, or are blocked / not released
+		log("Rate") << "Channel " << int(channel) << ": RateController asks again for prescription control" << std::endl;
+		for (auto &client : clients)
+		{
+			for (auto &element : client.second.get_rate_elements_mutable())
+			{
+				const bool noReply = element.has158 && client.second.get_rx_groups()[element.rxElement].noReply;
+				const bool waiting = element.rxState == RxState::Refused || element.rxState == RxState::Blocked || element.rxState == RxState::NotReleased;
+				if (element.channel == channel && (waiting || noReply))
+				{
+					if (rate.offMap)
+					{
+						rate_element_to_default(client.first, element, RxState::Default); // off the map: not the last zone rate
+					}
+					else
+					{
+						start_rate_element(client.first, element, rate);
+					}
+				}
+			}
+		}
+	}
+	else if (value == 2)
+	{
+		// RC's OffMap (see PROTOCOL.md; an RC value, not ISO 158 = 2): 158 stays 1, each element on its
+		// default rate (287 = 2). Not a hand-back, so the implement shows no fault. Sent every
+		// second; only the first acts. REFUSED stays until "Ask again".
+		if (!rate.offMap)
+		{
+			log("Rate") << "Channel " << int(channel) << ": off the map, elements on their default rate (RC OffMap; ISO 158 stays 1, 287 = 2)" << std::endl;
+			rate.offMap = true;
+			rate.vrOn = true;
+			rate.vrOffLogged = false;
+			for (auto &client : clients)
+			{
+				for (auto &element : client.second.get_rate_elements_mutable())
+				{
+					if (element.channel == channel && element.rxState != RxState::Refused && element.rxState != RxState::Default)
+					{
+						const std::string how = rate_element_to_default(client.first, element, RxState::Default);
+						log("Rate") << rate_element_text(element) << ": off the map, " << how << std::endl;
+					}
+				}
+			}
+		}
+	}
+}
+
+std::vector<std::string> MyTCServer::take_rate_alerts()
+{
+	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
+	std::vector<std::string> result;
+	result.swap(pendingRateAlerts);
+	return result;
+}
+
+void MyTCServer::update_rate_setpoint(std::uint8_t channel, std::uint16_t ddi, std::int32_t value)
+{
+	if (channel < 1 || channel > MAX_RATE_CHANNELS || !is_rate_setpoint_ddi(ddi))
+	{
+		return;
+	}
+
+	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
+	note_rc_heard();
+	RateChannel &rate = rateChannels[channel - 1];
+	const std::uint32_t now = std::max<std::uint32_t>(isobus::SystemTiming::get_timestamp_ms(), 1);
+	value = std::max<std::int32_t>(value, 0);
+	if (quiet)
+	{
+		rate.lastRcMs = now; // RC is there: no FALLBACK when the quiet period ends
+		return; // Implements are reconnecting; RC repeats its setpoint every second, so it is sent once they are back
+	}
+
+	if (rate.ddi != 0 && rate.ddi != ddi && !rate.lost)
+	{
+		// the channel changed DDI: the elements on the old one go back to their own rate, as when they leave a channel
+		for (auto &client : clients)
+		{
+			for (auto &element : client.second.get_rate_elements_mutable())
+			{
+				if (element.channel == channel && element.ddi == rate.ddi && element.rxWanted == 1)
+				{
+					hand_back_rate_element(client.first, element, RxState::Off);
+				}
+			}
+		}
+	}
+
+	const bool changed = (rate.lastReceivedMs == 0) || rate.lost || (rate.ddi != ddi) || (rate.value != value);
+	if (rate.lost)
+	{
+		log("Rate") << "Channel " << int(channel) << ": RateController heard again, setpoints resumed" << std::endl;
+	}
+	if (!rate.vrOn && rate.lastReceivedMs != 0)
+	{
+		log("Rate") << "Channel " << int(channel) << ": VR on, RateController's rate" << std::endl;
+	}
+	if (rate.offMap)
+	{
+		log("Rate") << "Channel " << int(channel) << ": on the map again, RateController's rate" << std::endl;
+		rate.offMap = false;
+	}
+	const bool typeChanged = !rate.infoReceived && rate.ddi != ddi; // without channel info the setpoints give the type
+	rate.ddi = ddi;
+	rate.value = value;
+	rate.lastReceivedMs = now;
+	rate.lastRcMs = now;
+	rate.lost = false;
+	rate.vrOn = true;
+
+	if (typeChanged)
+	{
+		match_rate_elements();
+	}
+
+	if (changed)
+	{
+		log("Rate") << "Channel " << int(channel) << ": DDI " << ddi << " setpoint " << value << std::endl;
+		send_rate_to_elements(channel, ddi, value);
+		rate.lastSentMs = now;
+	}
+
+	// OFF (VR was off, or a new implement / DDOP), FALLBACK, DEFAULT (back on the map: 287 = 1 again), BLOCKED and
+	// NOT_RELEASED want RC's rate again; REFUSED waits for "Ask again"
+	for (auto &client : clients)
+	{
+		for (auto &element : client.second.get_rate_elements_mutable())
+		{
+			if (element.channel == channel && element.ddi == ddi &&
+			    (element.rxState == RxState::Off || element.rxState == RxState::Fallback || element.rxState == RxState::Default ||
+			     element.rxState == RxState::Blocked || element.rxState == RxState::NotReleased))
+			{
+				start_rate_element(client.first, element, rate, false);
+			}
+		}
+	}
+}
+
+void MyTCServer::update_rate_setpoints()
+{
+	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
+	const std::uint32_t now = isobus::SystemTiming::get_timestamp_ms();
+	for (auto &client : clients)
+	{
+		update_rate_subscriptions(client.first, client.second); // once RC is heard: none without RateController
+	}
+
+	// confirm 158 after each command, whatever RC is doing: per 158 group, also for members off any channel (an element
+	// that left its channel keeps its group, so its hand-back is confirmed too)
+	for (auto &client : clients)
+	{
+		for (auto &group : client.second.get_rx_groups())
+		{
+			update_rx_confirm(client.first, client.second, group.first, now);
+		}
+	}
+
+	for (std::uint8_t i = 0; i < MAX_RATE_CHANNELS; i++)
+	{
+		RateChannel &rate = rateChannels[i];
+		const std::uint8_t channel = i + 1;
+
+		if (rate.lastRcMs == 0 || rate.lost)
+		{
+			continue;
+		}
+
+		if (isobus::SystemTiming::time_expired_ms(rate.lastRcMs, RATE_TIMEOUT_MS))
+		{
+			// FALLBACK: nothing from RC (no setpoint, no 158 = 0). Per element on RC's rate: its default rate with 287 = 2 if
+			// the DDOP has one, else hand back (158 = 0, or BLOCKED); without 158 either, no setpoint: it keeps the last rate
+			// (rate_element_to_default). OFF, REFUSED and DEFAULT (already on the default rate) stay as they are.
+			log("Rate") << "Channel " << int(channel) << ": nothing from RateController for " << RATE_TIMEOUT_MS / 1000 << " s, fallback" << std::endl;
+			rate.lost = true;
+			rate.offMap = false; // RC's next OffMap acts again
+			bool alerted = false;
+			for (auto &client : clients)
+			{
+				for (auto &element : client.second.get_rate_elements_mutable())
+				{
+					if (element.channel != channel || (element.rxState != RxState::Starting && element.rxState != RxState::Active))
+					{
+						continue;
+					}
+
+					const std::string how = rate_element_to_default(client.first, element, RxState::Fallback);
+					log("Rate") << rate_element_text(element) << ": fallback, " << how << std::endl;
+					pendingRateAlerts.push_back(element.designator + ": RC lost, " + how);
+					alerted = true;
+				}
+			}
+			if (!alerted)
+			{
+				// no element on RC's rate (VR off, or OFF / REFUSED): nothing changes on the implement, but RC is gone
+				pendingRateAlerts.push_back("Channel " + std::to_string(int(channel)) + ": RC lost (implements on their own rate)");
+			}
+		}
+		else if (rate.vrOn && rate.lastReceivedMs != 0 && isobus::SystemTiming::time_expired_ms(rate.lastSentMs, RATE_RESEND_MS))
+		{
+			// sent continuously to the elements on RC's rate, so one that reconnects gets it within a second
+			send_rate_to_elements(channel, rate.ddi, rate.value);
+			rate.lastSentMs = now;
+		}
+	}
+}
+
+std::uint16_t MyTCServer::rate_channel_ddi(std::uint8_t channel) const
+{
+	const RateChannel &rate = rateChannels[channel - 1];
+	return rate.infoReceived ? rate.infoDdi : rate.ddi;
+}
+
+void MyTCServer::update_rate_channel_info(std::uint8_t channel, std::uint16_t ddi, const std::string &name)
+{
+	if (channel < 1 || channel > MAX_RATE_CHANNELS)
+	{
+		return;
+	}
+	if (!is_rate_setpoint_ddi(ddi))
+	{
+		ddi = 0; // not a rate type: the channel is not in use
+	}
+
+	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
+	note_rc_heard();
+	if (quiet)
+	{
+		return; // Implements are reconnecting; RC repeats its channel info every 2 s, so a change acts once they are back
+	}
+	RateChannel &rate = rateChannels[channel - 1];
+	const std::uint16_t before = rate_channel_ddi(channel);
+	const bool first = !rate.infoReceived;
+	const bool renamed = rate.name != name;
+	rate.infoReceived = true;
+	rate.infoDdi = ddi;
+	rate.name = name;
+	if (ddi == 0)
+	{
+		// RC stopped the channel on purpose (DDI 0 hands its elements back): no FALLBACK or "RC lost" for it.
+		// Its timer starts again with the next setpoint or DDI 158 once the channel is back in use.
+		rate.lastRcMs = 0;
+		rate.lost = false;
+	}
+
+	if (first || renamed || before != ddi)
+	{
+		log("Rate") << "Channel " << int(channel) << " \"" << name << "\": " << (ddi != 0 ? "DDI " + std::to_string(ddi) : std::string("not in use")) << std::endl;
+	}
+	if (before != ddi)
+	{
+		match_rate_elements();
+	}
+	else if (ddi != 0 && (first || renamed))
+	{
+		// same type, new name (or the first info after the setpoints already matched elements): log their mapping with it
+		for (auto &client : clients)
+		{
+			for (const auto &element : client.second.get_rate_elements())
+			{
+				if (element.channel == channel)
+				{
+					log("Rate") << "Element " << element.elementNumber << " \"" << element.designator << "\" (DDI " << element.ddi
+					            << ") -> channel " << int(channel) << " \"" << name << "\"" << std::endl;
+					pendingRateMessages.push_back(element.designator + " -> " + (name.empty() ? "channel " + std::to_string(channel) : name));
+				}
+			}
+		}
+	}
+}
+
+std::vector<std::string> MyTCServer::take_rate_messages()
+{
+	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
+	std::vector<std::string> result;
+	result.swap(pendingRateMessages);
+	return result;
+}
+
+void MyTCServer::note_rc_heard()
+{
+	if (!rcHeard)
+	{
+		rcHeard = true;
+		rcHeardMs = std::max<std::uint32_t>(isobus::SystemTiming::get_timestamp_ms(), 1);
+		log("Rate") << "RateController heard: rate subscriptions start" << std::endl;
+	}
+}
+
+void MyTCServer::update_rate_subscriptions(std::shared_ptr<isobus::ControlFunction> client, ClientState &state)
+{
+	if (!rcHeard || quiet || !state.are_measurement_commands_sent())
+	{
+		return; // no RateController (an AOG user without it): no rate traffic on the bus
+	}
+
+	if (!state.rateSubscribed)
+	{
+		state.rateSubscribed = true;
+		for (const auto &subscription : state.get_rate_subscriptions())
+		{
+			switch (subscription.kind)
+			{
+				case 0:
+					send_change_threshold_measurement_command(client, subscription.ddi, subscription.element, 1);
+					break;
+
+				case 1:
+					send_time_interval_measurement_command(client, subscription.ddi, subscription.element, 1000);
+					break;
+
+				default:
+					send_request_value(client, subscription.ddi, subscription.element);
+					break;
+			}
+		}
+		log("Rate") << state.get_rate_subscriptions().size() << " rate subscriptions / requests sent" << std::endl;
+		state.get_rate_subscriptions().clear();
+	}
+
+	if (!state.rateReported && isobus::SystemTiming::time_expired_ms(rcHeardMs, RC_INFO_SETTLE_MS))
+	{
+		state.rateReported = true;
+		match_rate_elements(client, state, true); // RC's channels are known now: each element's match on AOG once
+	}
+}
+
+void MyTCServer::subscribe_rate_actuals(std::shared_ptr<isobus::ControlFunction> client, ClientState &state, RateElement &element)
+{
+	using Trigger = isobus::task_controller_object::DeviceProcessDataObject::AvailableTriggerMethods;
+	auto &pool = state.get_pool();
+
+	// time interval 1 s if offered, else on change, else the caller requests it every second
+	auto subscribe = [&](isobus::task_controller_object::DeviceProcessDataObject &processData, std::uint16_t elementNumber, bool &poll, bool *onChange = nullptr) -> std::string {
+		std::string how;
+		if (processData.has_trigger_method(Trigger::TimeInterval))
+		{
+			state.get_rate_subscriptions().push_back({ processData.get_ddi(), elementNumber, 1 });
+			how = "every 1 s";
+		}
+		else if (processData.has_trigger_method(Trigger::OnChange))
+		{
+			state.get_rate_subscriptions().push_back({ processData.get_ddi(), elementNumber, 0 }); // sent once RC is heard
+			how = "on change";
+			if (onChange)
+			{
+				*onChange = true; // a steady value isn't sent again: valid while the implement is connected
+			}
+		}
+		else
+		{
+			poll = true;
+			how = "requested every 1 s";
+		}
+		return how;
+	};
+
+	std::string actualText = "no actual rate";
+	auto rateElement = element_by_number(pool, element.elementNumber);
+	if (rateElement)
+	{
+		auto actual = child_process_data(pool, *rateElement, element.ddi + 1); // 1 -> 2, 6 -> 7, 11 -> 12
+		if (actual)
+		{
+			element.actualDdi = actual->get_ddi();
+			actualText = "actual DDI " + std::to_string(element.actualDdi) + " " + subscribe(*actual, element.elementNumber, element.pollActual, &element.actualOnChange);
+		}
+	}
+
+	// a total of the same kind, the finer one first, on the element or the nearest parent that has one
+	std::vector<std::uint16_t> totalDdis;
+	if (element.ddi == static_cast<std::uint16_t>(isobus::DataDescriptionIndex::SetpointVolumePerAreaApplicationRate))
+	{
+		totalDdis = { static_cast<std::uint16_t>(isobus::DataDescriptionIndex::ApplicationTotalVolume_ml), static_cast<std::uint16_t>(isobus::DataDescriptionIndex::ApplicationTotalVolume_L) };
+	}
+	else if (element.ddi == static_cast<std::uint16_t>(isobus::DataDescriptionIndex::SetpointMassPerAreaApplicationRate))
+	{
+		totalDdis = { static_cast<std::uint16_t>(isobus::DataDescriptionIndex::ApplicationTotalMassGram_g), static_cast<std::uint16_t>(isobus::DataDescriptionIndex::ApplicationTotalMass_kg) };
+	}
+	else
+	{
+		totalDdis = { static_cast<std::uint16_t>(isobus::DataDescriptionIndex::ApplicationTotalCount) };
+	}
+
+	std::string totalText = "no total";
+	element_hierarchy::any_in_chain(state.get_element_parents(), element.elementNumber, [&](std::uint16_t number) {
+		auto level = element_by_number(pool, number);
+		if (!level)
+		{
+			return true;
+		}
+		for (std::uint16_t ddi : totalDdis)
+		{
+			auto total = (element.totalDdi == 0) ? child_process_data(pool, *level, ddi) : nullptr;
+			if (total)
+			{
+				element.totalDdi = ddi;
+				element.totalElement = level->get_element_number();
+				totalText = "total DDI " + std::to_string(ddi) + " on element " + std::to_string(element.totalElement) + " " + subscribe(*total, element.totalElement, element.pollTotal, &element.totalOnChange);
+			}
+		}
+		return element.totalDdi != 0; // found, else on to the parent
+	});
+
+	// working width (DDI 67, usually on the boom) and area (DDI 116), each on the element or the nearest parent that
+	// has it (see PROTOCOL.md "Width and area"); without them the TC uses the sections' widths and counts the area itself
+	auto findUp = [&](std::uint16_t ddi, bool &found, std::uint16_t &foundElement, bool &poll, const char *name) -> std::string {
+		std::string text = std::string("no ") + name + " (TC works it out)";
+		element_hierarchy::any_in_chain(state.get_element_parents(), element.elementNumber, [&](std::uint16_t number) {
+			auto search = element_by_number(pool, number);
+			if (!search)
+			{
+				return true;
+			}
+			auto processData = child_process_data(pool, *search, ddi);
+			if (processData)
+			{
+				found = true;
+				foundElement = search->get_element_number();
+				text = std::string(name) + " DDI " + std::to_string(ddi) + " on element " + std::to_string(foundElement) + " " + subscribe(*processData, foundElement, poll);
+			}
+			return found; // found, else on to the parent
+		});
+		return text;
+	};
+	const std::string widthText = findUp(static_cast<std::uint16_t>(isobus::DataDescriptionIndex::ActualWorkingWidth), element.hasWidth, element.widthElement, element.pollWidth, "width");
+	const std::string areaText = findUp(static_cast<std::uint16_t>(isobus::DataDescriptionIndex::TotalArea), element.hasArea, element.areaElement, element.pollArea, "area");
+
+	log("Rate") << "Element " << element.elementNumber << " \"" << element.designator << "\": " << actualText << ", " << totalText << std::endl;
+	log("Rate") << "Element " << element.elementNumber << " \"" << element.designator << "\": " << widthText << ", " << areaText << std::endl;
+}
+
+void MyTCServer::set_ground_speed_mm_s(std::int32_t speedMmPerSecond)
+{
+	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
+	groundSpeedMmPerSecond = speedMmPerSecond;
+}
+
+std::vector<RateChannelActuals> MyTCServer::get_rate_channel_actuals()
+{
+	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
+	const std::uint32_t now = isobus::SystemTiming::get_timestamp_ms();
+	std::vector<RateChannelActuals> result;
+
+	// each implement's own area count (used for elements without DDI 116): its width (DDI 67 if it reports it,
+	// else the DDOP widths of the sections on) x the tractor's speed x time
+	for (auto &client : clients)
+	{
+		std::int32_t widthMm = client.second.get_active_section_width_mm();
+		for (const auto &element : client.second.get_rate_elements())
+		{
+			if (element.hasWidth && element.widthMs != 0)
+			{
+				widthMm = element.widthValue;
+				break;
+			}
+		}
+		client.second.add_fallback_area(widthMm, groundSpeedMmPerSecond, now);
+	}
+
+	for (std::uint8_t channel = 1; channel <= MAX_RATE_CHANNELS; channel++)
+	{
+		RateChannelActuals actuals;
+		actuals.channel = channel;
+		// width: each width element (or an implement's sections) once, so two bins on one boom count one boom and
+		// implements side by side add up; area: per implement the largest of its elements' areas (its bins cover the
+		// same ground), added up over implements
+		std::vector<std::pair<isobus::ControlFunction *, std::uint32_t>> widthsCounted;
+		std::int64_t widthSum = 0;
+		bool widthSeen = false;
+		std::map<isobus::ControlFunction *, std::int32_t> areaByClient;
+		std::int64_t rateSum = 0;
+		std::uint8_t rateCount = 0;
+		std::int64_t totalSum = 0;
+		bool totalSeen = false;
+		std::vector<std::pair<isobus::ControlFunction *, std::uint32_t>> totalsCounted; // a parent's total once
+		bool any158 = false;
+		bool all158On = true;
+		std::int32_t lowestOther = 3;
+		bool noReply = false;
+		bool modeSeen = false;
+
+		for (auto &client : clients)
+		{
+			for (auto &element : client.second.get_rate_elements_mutable())
+			{
+				if (element.channel != channel)
+				{
+					continue;
+				}
+				actuals.elements++;
+
+				// 158 = 1 only if every element with 158 reports 1, else the lowest other value; 288 from the first
+				if (element.has158)
+				{
+					any158 = true;
+					const RxGroup &group = client.second.get_rx_groups()[element.rxElement]; // the 158 the element is under
+					const std::int32_t reported = (group.reported < 0) ? 0 : group.reported;
+					if (reported != 1)
+					{
+						all158On = false;
+						lowestOther = std::min(lowestOther, reported);
+					}
+					noReply = noReply || group.noReply;
+					if (group.confirming)
+					{
+						actuals.states |= RateChannelState::Confirming; // ON or OFF, until answered or "no reply"
+					}
+				}
+				if (element.rxState == RxState::Blocked)
+				{
+					actuals.states |= RateChannelState::Blocked;
+				}
+				if (element.rxState == RxState::NotReleased)
+				{
+					actuals.states |= RateChannelState::NotReleased;
+				}
+				if (element.heldRate)
+				{
+					actuals.states |= RateChannelState::HeldRate;
+				}
+				if (element.no158Last)
+				{
+					actuals.states |= RateChannelState::No158LastRate;
+				}
+				if (element.has288 && !modeSeen)
+				{
+					modeSeen = true;
+					actuals.mode = static_cast<std::uint8_t>(std::max<std::int32_t>(0, std::min<std::int32_t>(element.modeReported, 255)));
+				}
+				// the default rate (on our board the operator's VT base rate), from the first element that has one: what
+				// the implement applies when the channel hands back, so RateController can show it with VR off
+				if (element.hasDefault && actuals.defaultRate < 0)
+				{
+					actuals.defaultRate = std::max<std::int32_t>(0, element.defaultRate);
+				}
+				// the rate's unit as the implement presents it (DVP), from the first element that declares one
+				if (actuals.dvpText.empty() && !element.dvpText.empty())
+				{
+					actuals.dvpScale = element.dvpScale;
+					actuals.dvpText = element.dvpText;
+				}
+
+				// values the implement only sends on request (none while quiet: implements are reconnecting)
+				if (element.pollActual && !quiet && client.second.rateSubscribed)
+				{
+					send_request_value(client.first, element.actualDdi, element.elementNumber);
+				}
+				if (element.pollTotal && !quiet && client.second.rateSubscribed)
+				{
+					send_request_value(client.first, element.totalDdi, element.totalElement);
+				}
+				if (element.hasWidth && element.pollWidth && !quiet && client.second.rateSubscribed)
+				{
+					send_request_value(client.first, static_cast<std::uint16_t>(isobus::DataDescriptionIndex::ActualWorkingWidth), element.widthElement);
+				}
+				if (element.hasArea && element.pollArea && !quiet && client.second.rateSubscribed)
+				{
+					send_request_value(client.first, static_cast<std::uint16_t>(isobus::DataDescriptionIndex::TotalArea), element.areaElement);
+				}
+
+				// width and area are states, not rates: valid from the first value while the implement is connected
+				const bool widthReported = element.hasWidth && element.widthMs != 0;
+				const std::pair<isobus::ControlFunction *, std::uint32_t> widthKey(client.first.get(), widthReported ? element.widthElement : 0x10000u);
+				if (std::find(widthsCounted.begin(), widthsCounted.end(), widthKey) == widthsCounted.end())
+				{
+					widthsCounted.push_back(widthKey);
+					widthSum += widthReported ? element.widthValue : client.second.get_active_section_width_mm();
+					widthSeen = true;
+				}
+				// an element with its own area (DDI 116) counts only once that has come: the fallback before it (width x
+				// speed since the connection, from 0) made RateController take ~0 as its base and count the implement's
+				// whole stored total again after every reconnect
+				const bool areaPending = element.hasArea && element.areaMs == 0;
+				if (!areaPending)
+				{
+					const std::int32_t area = element.hasArea ? element.areaValue : client.second.get_fallback_area_m2();
+					auto areaEntry = areaByClient.find(client.first.get());
+					if (areaEntry == areaByClient.end())
+					{
+						areaByClient[client.first.get()] = area;
+					}
+					else
+					{
+						areaEntry->second = std::max(areaEntry->second, area);
+					}
+				}
+
+				if (element.actualDdi != 0 && element.actualMs != 0 && (element.actualOnChange || !isobus::SystemTiming::time_expired_ms(element.actualMs, RATE_ACTUAL_FRESH_MS)))
+				{
+					actuals.actualDdi = element.actualDdi;
+					rateSum += element.actualValue;
+					rateCount++;
+				}
+
+				const std::pair<isobus::ControlFunction *, std::uint32_t> totalKey(client.first.get(), (static_cast<std::uint32_t>(element.totalElement) << 16) | element.totalDdi);
+				if (element.totalDdi != 0 && element.totalMs != 0 && (element.totalOnChange || !isobus::SystemTiming::time_expired_ms(element.totalMs, RATE_ACTUAL_FRESH_MS)) &&
+				    std::find(totalsCounted.begin(), totalsCounted.end(), totalKey) == totalsCounted.end())
+				{
+					totalsCounted.push_back(totalKey);
+					// in mL, g or count: DDI 80 (L) and 81 (kg) x 1000
+					std::int64_t value = element.totalValue;
+					std::uint16_t fineDdi = element.totalDdi;
+					if (element.totalDdi == static_cast<std::uint16_t>(isobus::DataDescriptionIndex::ApplicationTotalVolume_L))
+					{
+						value *= 1000;
+						fineDdi = static_cast<std::uint16_t>(isobus::DataDescriptionIndex::ApplicationTotalVolume_ml);
+					}
+					else if (element.totalDdi == static_cast<std::uint16_t>(isobus::DataDescriptionIndex::ApplicationTotalMass_kg))
+					{
+						value *= 1000;
+						fineDdi = static_cast<std::uint16_t>(isobus::DataDescriptionIndex::ApplicationTotalMassGram_g);
+					}
+					actuals.totalDdi = fineDdi;
+					totalSum += value;
+					totalSeen = true;
+				}
+			}
+		}
+
+		if (rateCount > 0)
+		{
+			actuals.rate = static_cast<std::int32_t>(rateSum / rateCount);
+			actuals.flags |= 0x01;
+		}
+		if (totalSeen)
+		{
+			actuals.total = static_cast<std::int32_t>(std::min<std::int64_t>(totalSum, INT32_MAX));
+			actuals.flags |= 0x02;
+		}
+		if (any158)
+		{
+			const std::int32_t state = all158On ? 1 : lowestOther;
+			actuals.flags |= static_cast<std::uint8_t>((state & 0x03) << 2);
+			actuals.flags |= 0x10;
+		}
+		if (noReply)
+		{
+			actuals.flags |= 0x20;
+		}
+		if (widthSeen)
+		{
+			actuals.widthMm = static_cast<std::int32_t>(std::max<std::int64_t>(0, std::min<std::int64_t>(widthSum, INT32_MAX)));
+			actuals.flags |= 0x40;
+		}
+		if (!areaByClient.empty())
+		{
+			std::int64_t areaSum = 0;
+			for (const auto &entry : areaByClient)
+			{
+				areaSum += std::max<std::int32_t>(0, entry.second);
+			}
+			actuals.areaM2 = static_cast<std::int32_t>(std::min<std::int64_t>(areaSum, INT32_MAX));
+			actuals.flags |= 0x80;
+		}
+
+		// log width / area: when they become valid or are lost, on a width change over 1 %, and at most every 30 s
+		// while the area changes
+		const std::uint8_t widthAreaFlags = actuals.flags & 0xC0;
+		const std::int32_t loggedWidth = widthLoggedMm[channel - 1];
+		const bool widthChanged = std::abs(static_cast<std::int64_t>(actuals.widthMm) - loggedWidth) * 100 > std::max<std::int64_t>(loggedWidth, 100);
+		const bool areaDue = (actuals.areaM2 != areaLoggedM2[channel - 1]) && isobus::SystemTiming::time_expired_ms(widthAreaLoggedMs[channel - 1], 30000);
+		if (widthAreaFlags != widthAreaLoggedFlags[channel - 1] || (widthAreaFlags != 0 && (widthChanged || areaDue)))
+		{
+			if (widthAreaFlags == 0)
+			{
+				log("Rate") << "Channel " << int(channel) << ": no width / area" << std::endl;
+			}
+			else
+			{
+				log("Rate") << "Channel " << int(channel) << ": width " << actuals.widthMm << " mm, area " << std::fixed << std::setprecision(2)
+				            << (actuals.areaM2 / 10000.0) << " ha" << std::defaultfloat << std::endl;
+			}
+			widthAreaLoggedFlags[channel - 1] = widthAreaFlags;
+			widthLoggedMm[channel - 1] = actuals.widthMm;
+			areaLoggedM2[channel - 1] = actuals.areaM2;
+			widthAreaLoggedMs[channel - 1] = now;
+		}
+
+		// every channel RC announced (0xF4 DDI != 0), with elements = 0 when none are matched, so RC can tell
+		// "TC there, nothing matched" from "no TC"; and once more after a channel loses its elements
+		const bool hasElements = actuals.elements > 0;
+		const bool announced = rateChannels[channel - 1].infoReceived && rateChannels[channel - 1].infoDdi != 0;
+		if (hasElements || announced || actualsReported[channel - 1])
+		{
+			result.push_back(actuals);
+		}
+		if (hasElements != actualsReported[channel - 1])
+		{
+			log("Rate") << "Channel " << int(channel) << ": " << (hasElements ? "reporting actuals to RateController" : "no elements, actuals stopped") << std::endl;
+		}
+		actualsReported[channel - 1] = hasElements;
+	}
+	return result;
+}
+
+void MyTCServer::match_rate_elements()
+{
+	for (auto &client : clients)
+	{
+		match_rate_elements(client.first, client.second, false);
+	}
+}
+
+void MyTCServer::match_rate_elements(std::shared_ptr<isobus::ControlFunction> client, ClientState &state, bool reportAll)
+{
+	const std::vector<RateElement> elements = state.get_rate_elements(); // a copy: channels are set below
+	for (std::size_t i = 0; i < elements.size(); i++)
+	{
+		const RateElement &element = elements[i];
+
+		// the channels of the element's type; exactly one is a match, two or more need an assignment
+		std::uint8_t match = 0;
+		std::uint8_t count = 0;
+		std::string sameType;
+		for (std::uint8_t channel = 1; channel <= MAX_RATE_CHANNELS; channel++)
+		{
+			if (rate_channel_ddi(channel) == element.ddi)
+			{
+				match = channel;
+				count++;
+				sameType += (sameType.empty() ? "" : ", ") + std::to_string(channel) + " \"" + rateChannels[channel - 1].name + "\"";
+			}
+		}
+		const std::uint8_t channel = (count == 1) ? match : 0;
+		const bool changed = (channel != element.channel);
+
+		if (changed)
+		{
+			RateElement &live = state.get_rate_elements_mutable()[i];
+			if (element.channel != 0 && live.rxWanted == 1)
+			{
+				// leaves its channel: back to its own rate (never a 0 setpoint); it stays in its 158 group, so the hand-back is
+				// confirmed, and it is BLOCKED while another element holds the shared 158 on
+				hand_back_rate_element(client, live, RxState::Off);
+			}
+			live.channel = channel;
+
+			const RateChannel &rate = rateChannels[channel == 0 ? 0 : channel - 1];
+			// off the map first: the channel keeps its last setpoint (lastReceivedMs, the value) after RC goes off the map
+			// or restarts, so an element joining then was started on the last zone's rate instead of its default
+			if (channel != 0 && rate.vrOn && rate.offMap && !rate.lost)
+			{
+				// joins a channel that is off the map: RC's OffMap acts only on the elements already there (only the
+				// first acts), and RC sends its 0xF2 before its 0xF4, so an element matched at start-up off the map
+				// stayed handed back (158 = 0) instead of going to its default rate
+				const std::string how = rate_element_to_default(client, live, RxState::Default);
+				log("Rate") << rate_element_text(live) << ": joins channel " << int(channel) << " off the map, " << how << std::endl;
+			}
+			else if (channel != 0 && rate.vrOn && rate.lastReceivedMs != 0 && !rate.lost && rate.ddi == element.ddi)
+			{
+				start_rate_element(client, live, rate); // the channel's rate at once, as a fresh request
+			}
+		}
+
+		if (changed || reportAll)
+		{
+			const std::string elementText = "Element " + std::to_string(element.elementNumber) + " \"" + element.designator + "\" (DDI " + std::to_string(element.ddi) + ")";
+			std::string logText;
+			std::string messageText;
+			if (channel != 0)
+			{
+				const std::string &name = rateChannels[channel - 1].name;
+				logText = elementText + " -> channel " + std::to_string(channel) + " \"" + name + "\"";
+				messageText = element.designator + " -> " + (name.empty() ? "channel " + std::to_string(channel) : name);
+			}
+			else if (count > 1)
+			{
+				logText = elementText + ": channels " + sameType + " are the same type, assignment needed";
+				messageText = element.designator + ": assignment needed";
+			}
+			else
+			{
+				logText = elementText + ": no RateController product of this type";
+				messageText = element.designator + ": no RC product of this type";
+			}
+			log("Rate") << logText << std::endl;
+			// without a channel, shown on AOG only once RC's channels are known: an AOG user without RateController sees nothing
+			if (channel != 0 || (rcHeard && isobus::SystemTiming::time_expired_ms(rcHeardMs, RC_INFO_SETTLE_MS)))
+			{
+				pendingRateMessages.push_back(messageText);
+			}
+		}
 	}
 }
 
