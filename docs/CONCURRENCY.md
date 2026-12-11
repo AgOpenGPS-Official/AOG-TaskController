@@ -66,6 +66,8 @@ from main, it runs on main. Read the code, not the comments around it.
   65033. So `teardown_tecu()` calls `shutdown()`, after which the callback returns at once, and keeps the
   shut-down object alive in `retiredTractorFacilities` until the next teardown. `TractorFacilities::providedFacilities` is under its own mutex
   (set on the main thread, read when answering a PGN 65033 request).
+- **`TractorFacilities::timeDateActive`** — atomic: set on the main thread from the TECU plan, read on the
+  background thread when answering a request for PGN 65033 or PGN 65254.
 
 ## What's *not* protected yet: known gaps
 

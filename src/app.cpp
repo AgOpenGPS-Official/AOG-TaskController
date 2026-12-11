@@ -490,7 +490,7 @@ void Application::setup_tecu_interfaces()
 
 		// The primary sends everything. A secondary sends nothing until it knows what the other
 		// Tractor ECUs provide (update_tecu()), so it never doubles one of their messages.
-		const TecuMessagePlan plan = plan_tecu_messages(TecuRole::Primary == tecuRole, Facilities{}, {});
+		const TecuMessagePlan plan = (TecuRole::Primary == tecuRole) ? plan_tecu_messages(true, Facilities{}, {}) : TecuMessagePlan{};
 
 		log("Init") << "Creating Speed Messages Interface on TECU..." << std::endl;
 		create_speed_messages_interface(plan);
@@ -506,6 +506,7 @@ void Application::setup_tecu_interfaces()
 		tractorFacilities->set_speed_messages_interface(speedMessagesInterface.get());
 		tractorFacilities->set_nmea2000_message_interface(nmea2000MessageInterface.get());
 		tractorFacilities->set_provided_facilities(facilities_for_plan(plan));
+		tractorFacilities->set_time_date_active(plan.sends(TecuMessage::TimeDate));
 		if (!tractorFacilities->initialize())
 		{
 			// The power-up broadcast still goes out from update(), but PGN 65033
@@ -651,6 +652,7 @@ void Application::apply_tecu_plan(const TecuMessagePlan &plan)
 	if (tractorFacilities)
 	{
 		tractorFacilities->set_provided_facilities(facilities_for_plan(plan));
+		tractorFacilities->set_time_date_active(plan.sends(TecuMessage::TimeDate));
 		if (tractorFacilitiesSentOnPowerUp)
 		{
 			// Implements that cached our earlier response learn what changed
