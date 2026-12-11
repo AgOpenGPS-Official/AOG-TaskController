@@ -1283,8 +1283,6 @@ void Application::send_task_controller_status_message()
 	lastTCStatusTransmit = transmitAttemptTimestamp;
 }
 
-
-
 void Application::stop()
 {
 	if (vtClient && vtClientStarted)
