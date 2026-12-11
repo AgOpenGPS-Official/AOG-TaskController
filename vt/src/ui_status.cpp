@@ -63,9 +63,9 @@ namespace
 		const std::string target = std::string(1 == numbers.size() ? "it" : "them") + (shouldBeOn ? " on" : " off");
 		if (developerMode)
 		{
-			return line1 + "\nthe task controller asks for\n" + target + ". Check the implement's\nsection switches.";
+			return line1 + "\nthe task controller asks for\n" + target + ". Check the implement's\nsection switches.\nSee the Devices page.";
 		}
-		return line1 + "\nAgOpenGPS asks for " + target + ". Check\nthe implement's section switches.";
+		return line1 + "\nAgOpenGPS asks for " + target + ". Check\nthe implement's section switches.\nSee the Devices page.";
 	}
 } // namespace
 
@@ -89,7 +89,7 @@ UiStatus compute_ui_status(const UiInputs &in)
 			++mismatched;
 			firstMismatch = firstMismatch.value_or(i);
 		}
-		if (SectionView::On == view || SectionView::ShouldBeOff == view)
+		if (SectionView::On == view || SectionView::ShouldBeOff == view || SectionView::Manual == view)
 		{
 			++reportedOn;
 		}
@@ -232,7 +232,7 @@ UiStatus compute_ui_status(const UiInputs &in)
 
 	if (!in.tcAddressOk)
 	{
-		out.problem = "This task controller could not\nclaim address 247. Another device\nmay use it.";
+		out.problem = "This task controller could not\nclaim address 247. Another device\nmay use it.\nSee the Devices page.";
 	}
 	else if (lostAlarm && reportedOn > 0)
 	{
@@ -260,14 +260,23 @@ UiStatus compute_ui_status(const UiInputs &in)
 	}
 	else if (in.tecuClaimFailed)
 	{
-		out.problem = "The Tractor ECU could not claim\naddress 240. Implements get no\nspeed from this task controller.";
+		out.problem = "The Tractor ECU could not claim\naddress 240. Implements get no\nspeed from this task controller.\nSee the Devices page.";
 	}
 
 	if (out.problem.empty())
 	{
-		if (in.developerMode)
+		if (in.developerMode && in.implementPresent && !in.sectionControlOn)
+		{
+			out.homeHint = "Developer mode: section control is off,\nthe implement's own switches decide.";
+		}
+		else if (in.developerMode && in.implementPresent && !in.anySectionAsked)
+		{
+			out.homeHint = "Developer mode: the task controller asks\nfor no sections. Tap one on the Sections page.";
+		}
+		else if (in.developerMode)
 		{
 			out.homeHint = "Developer mode: AgOpenGPS sections\nand speed are ignored.";
+			out.sectionsHint = "Developer mode: tap a section to switch it.";
 		}
 		else if (!connected)
 		{
@@ -286,21 +295,30 @@ UiStatus compute_ui_status(const UiInputs &in)
 		}
 		else if (!in.sectionControlOn)
 		{
-			out.homeHint = "Turn section control on in AgOpenGPS.";
+			out.homeHint = "Section control is off: the implement's own\nswitches decide. Turn it on in AgOpenGPS.";
 		}
 		else if (!in.sectionDemandArriving)
 		{
 			out.homeHint = "Open a field in AgOpenGPS to start.";
 		}
+		else if (!in.anySectionAsked && 0 == reportedOn)
+		{
+			out.homeHint = "Sections are off: AgOpenGPS asks for none\n(slow, reversing or already covered).";
+		}
 		else
 		{
 			out.homeHint = "Sections follow AgOpenGPS.";
+			out.sectionsHint = "Filled is on, empty is off, as the implement reports.";
+		}
+		if (out.sectionsHint.empty())
+		{
+			out.sectionsHint = out.homeHint;
 		}
 	}
 	return out;
 }
 
-std::vector<SectionView> SectionMismatchTracker::update(const std::vector<bool> &setpointOn, const std::vector<bool> &actualOn, bool checking, std::uint32_t nowMs)
+std::vector<SectionView> SectionMismatchTracker::update(const std::vector<bool> &setpointOn, const std::vector<bool> &actualOn, bool checking, std::uint32_t nowMs, bool sectionControlOn)
 {
 	std::vector<SectionView> views(actualOn.size());
 	if (!checking)
@@ -308,7 +326,7 @@ std::vector<SectionView> SectionMismatchTracker::update(const std::vector<bool> 
 		pairs_.clear();
 		for (std::size_t i = 0; i < actualOn.size(); ++i)
 		{
-			views[i] = actualOn[i] ? SectionView::On : SectionView::Off;
+			views[i] = actualOn[i] ? (sectionControlOn ? SectionView::On : SectionView::Manual) : SectionView::Off;
 		}
 		return views;
 	}
@@ -420,6 +438,17 @@ std::string to_latin1(std::string_view utf8)
 		}
 	}
 	return out;
+}
+
+std::string shorten(std::string text, std::size_t capacity)
+{
+	if (text.size() > capacity)
+	{
+		const std::size_t dots = std::min<std::size_t>(capacity, 2);
+		text.resize(capacity - dots);
+		text.append(dots, '.');
+	}
+	return text;
 }
 
 std::string format_speed(std::int32_t mmPerS)
