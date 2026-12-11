@@ -25,6 +25,8 @@
 #if defined(_WIN32)
 #include <shellapi.h>
 #include <windows.h>
+
+#include <timeapi.h>
 #define TRAY_ICON_ID 1
 #else
 #include <csignal>
@@ -46,6 +48,22 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
 			return DefWindowProc(hwnd, message, wParam, lParam);
 	}
 	return 0;
+}
+
+// The main loop waits 1 ms per pass, which Windows rounds up to the 15.6 ms system tick unless the process asks for
+// a 1 ms timer. Windows 11 can ignore that request from a process without a visible window unless it also opts out of
+// timer-resolution throttling. SetProcessInformation is looked up at run time: the build's _WIN32_WINNT hides its
+// declaration, and Windows 7 does not have it.
+static void request_1ms_timer()
+{
+	using SetProcessInformationFn = BOOL(WINAPI *)(HANDLE, PROCESS_INFORMATION_CLASS, LPVOID, DWORD);
+	const auto setProcessInformation = reinterpret_cast<SetProcessInformationFn>(GetProcAddress(GetModuleHandle(TEXT("kernel32.dll")), "SetProcessInformation"));
+	if (setProcessInformation)
+	{
+		PROCESS_POWER_THROTTLING_STATE state = { PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, 0 };
+		setProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &state, sizeof(state));
+	}
+	timeBeginPeriod(1);
 }
 
 std::vector<std::string> ParseCommandLine(LPSTR /*lpCmdLine*/)
@@ -432,7 +450,10 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
 	}
 	ShowWindow(hwnd, SW_SHOWMINNOACTIVE); // Little hack: Keep the window hidden, but still allows AOG (or other applications) to gracefully close it
 
-	return run_application_loop(canDriver);
+	request_1ms_timer();
+	const int result = run_application_loop(canDriver);
+	timeEndPeriod(1);
+	return result;
 }
 #else
 int main(int argc, char **argv)
