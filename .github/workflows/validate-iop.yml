@@ -34,7 +34,7 @@ jobs:
           -Wno-dev
 
       - name: Build
-        run: cmake --build build --config Release --target aog_tc_tests
+        run: cmake --build build --config Release --target aog_tc_tests describe_section_layout
 
       - name: Validate object pool and run tests
         run: ctest --test-dir build --output-on-failure

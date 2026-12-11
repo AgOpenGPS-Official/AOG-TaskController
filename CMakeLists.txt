@@ -164,6 +164,17 @@ install(TARGETS ${PROJECT_NAME} RUNTIME DESTINATION bin COMPONENT applications)
 if(AOG_TC_VALIDATE_IOP)
   # BUILD_TESTING stays off so FetchContent dependencies do not add their suites
   enable_testing()
+  # Prints the condensed-DDI owners and section grouping for captured DDOPs. Not
+  # a test; validate-iop.yml builds it so it keeps compiling.
+  add_executable(describe_section_layout
+                 ${CMAKE_CURRENT_LIST_DIR}/tools/describe_section_layout.cpp)
+  target_compile_features(describe_section_layout PRIVATE cxx_std_20)
+  set_target_properties(describe_section_layout PROPERTIES CXX_EXTENSIONS OFF)
+  target_include_directories(describe_section_layout
+                             PRIVATE ${CMAKE_CURRENT_LIST_DIR}/include)
+  target_link_libraries(describe_section_layout PRIVATE isobus::Isobus
+                                                        isobus::Utility)
+
   # Build every test with the aog_tc_tests target.
   add_subdirectory(tests)
 endif()

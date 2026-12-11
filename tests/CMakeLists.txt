@@ -75,6 +75,9 @@ aog_tc_add_test(
 aog_tc_add_test(element_hierarchy_tests SOURCES element_hierarchy_tests.cpp
                 LIBRARIES ${STACK_LIBS})
 
+aog_tc_add_test(section_layout_tests SOURCES section_layout_tests.cpp LIBRARIES
+                isobus::Isobus isobus::Utility)
+
 aog_tc_add_test(
   tractor_facilities_tests
   SOURCES

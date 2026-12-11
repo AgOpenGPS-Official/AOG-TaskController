@@ -38,7 +38,8 @@ public:
 	/// own section Auto button is off after a field change
 	/// @param client the implement's address, for the log
 	/// @param automatic whether the implement's section control is on
-	Warning check_working(std::uint64_t name, const std::string &client, bool automatic, const std::vector<bool> &actual, std::uint32_t nowMs);
+	/// @param aogSectionOf the AOG section each implement section follows (grouped sections share one); empty = section i follows AOG section i
+	Warning check_working(std::uint64_t name, const std::string &client, bool automatic, const std::vector<bool> &actual, std::uint32_t nowMs, const std::vector<std::uint8_t> &aogSectionOf = {});
 	bool is_warned(std::uint64_t name) const;
 	void forget(std::uint64_t name);
 

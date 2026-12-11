@@ -56,3 +56,21 @@ TEST(SectionDemand, NoWarningWhileAogAsksForASection)
 	EXPECT_EQ(SectionDemand::Warning::None, demand.check_working(1, "0x80", true, { true, true }, warnMs));
 	EXPECT_FALSE(demand.is_warned(1));
 }
+
+// Grouped sections (groupOverlappingSections) follow a shared AOG section
+TEST(SectionDemand, GroupedSectionsFollowTheirAogSection)
+{
+	SectionDemand demand;
+	demand.receive({ false, false, true }, 0);
+	demand.update_arriving(0);
+	const std::uint32_t warnMs = SectionDemand::WORKING_WITHOUT_DEMAND_WARNING_MS;
+
+	// Four implement sections on AOG sections 0, 0, 1, 1: AOG section 2 is on but none of them follows it
+	const std::vector<std::uint8_t> aogSectionOf = { 0, 0, 1, 1 };
+	EXPECT_EQ(SectionDemand::Warning::None, demand.check_working(1, "0x80", true, { true, true, true, true }, 0, aogSectionOf));
+	EXPECT_EQ(SectionDemand::Warning::Raised, demand.check_working(1, "0x80", true, { true, true, true, true }, warnMs, aogSectionOf));
+
+	// AOG section 1 on: implement sections 3 and 4 are asked for
+	demand.receive({ false, true, false }, warnMs);
+	EXPECT_EQ(SectionDemand::Warning::Cleared, demand.check_working(1, "0x80", true, { true, true, true, true }, warnMs + 100, aogSectionOf));
+}

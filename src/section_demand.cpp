@@ -58,10 +58,14 @@ bool SectionDemand::is_arriving() const
 	return arriving;
 }
 
-SectionDemand::Warning SectionDemand::check_working(std::uint64_t name, const std::string &client, bool automatic, const std::vector<bool> &actual, std::uint32_t nowMs)
+SectionDemand::Warning SectionDemand::check_working(std::uint64_t name, const std::string &client, bool automatic, const std::vector<bool> &actual, std::uint32_t nowMs, const std::vector<std::uint8_t> &aogSectionOf)
 {
-	const auto demandedEnd = demand.begin() + static_cast<std::ptrdiff_t>(std::min(actual.size(), demand.size()));
-	const bool demanded = arriving && (demandedEnd != std::find(demand.begin(), demandedEnd, true));
+	bool demanded = false;
+	for (std::size_t i = 0; arriving && !demanded && (i < actual.size()); i++)
+	{
+		const std::size_t demandIndex = (i < aogSectionOf.size()) ? aogSectionOf[i] : i;
+		demanded = (demandIndex < demand.size()) && demand[demandIndex];
+	}
 	const bool workingNow = (actual.end() != std::find(actual.begin(), actual.end(), true));
 
 	if (!automatic || !workingNow || demanded)
