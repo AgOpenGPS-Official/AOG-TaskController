@@ -1,5 +1,5 @@
 /**
- * @brief Unit tests for send_if_changed, which keeps VtCommandCache from resending what the VT already shows.
+ * @brief Unit tests for send_if_changed, which keeps VtCommandCache from resending what the stack already queued.
  */
 
 #include "vt_command_cache.hpp"
@@ -25,7 +25,7 @@ TEST(SendIfChanged, SendsOnlyWhenTheValueChanges)
 	EXPECT_EQ(3, sends) << "each object keeps its own value";
 }
 
-TEST(SendIfChanged, RefusedSendIsTriedAgain)
+TEST(SendIfChanged, UnqueuedSendIsTriedAgain)
 {
 	std::map<std::uint16_t, std::uint32_t> cache;
 	int sends = 0;

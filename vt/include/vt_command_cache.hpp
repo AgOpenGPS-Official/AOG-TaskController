@@ -1,6 +1,6 @@
 /**
  * @file vt_command_cache.hpp
- * @brief Sends VT commands only when the value differs from what the VT last accepted
+ * @brief Sends VT commands only when the value differs from what the stack last queued
  */
 #pragma once
 
@@ -12,7 +12,8 @@
 
 #include "isobus/isobus/isobus_virtual_terminal_client.hpp"
 
-/// Caches only what the VT accepted, so a refused send is tried again
+/// Caches what the stack queued. The VT's reply never reaches us, so a value the VT rejects is not sent again until it
+/// changes. A send the stack could not queue is tried again.
 template<typename Cache, typename Key, typename Value, typename Send>
 bool send_if_changed(Cache &cache, const Key &key, const Value &value, Send &&send)
 {
@@ -34,7 +35,7 @@ class VtCommandCache
 public:
 	VtCommandCache(std::shared_ptr<isobus::VirtualTerminalClient> client, std::uint16_t workingSet);
 
-	/// Each sender returns true when the VT shows the value
+	/// Each sender returns true when the stack queued the command, now or before
 	/// @param latin1 ISO 8859-1 bytes, cut to the capacity of the VT object
 	bool string(std::uint16_t id, const std::string &latin1, std::size_t capacity);
 	bool number(std::uint16_t id, std::uint32_t value);
@@ -48,7 +49,7 @@ public:
 	void remember_number(std::uint16_t id, std::uint32_t value);
 	void remember_string(std::uint16_t id, const std::string &text);
 	void reset();
-	bool empty() const; ///< True until something was sent or remembered since construction or reset()
+	bool empty() const; ///< True until a number was sent or remembered since construction or reset()
 
 private:
 	std::shared_ptr<isobus::VirtualTerminalClient> client;
