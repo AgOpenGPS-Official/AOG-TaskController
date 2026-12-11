@@ -160,6 +160,17 @@ public:
 	void update_section_states(std::vector<bool> &sectionStates);
 	void update_section_control_enabled(bool enabled);
 
+	/// @brief Flips whether a section is held off regardless of AOG's demand, and resends the setpoints.
+	/// @param section 0-based section index; values of 64 and above are ignored
+	void toggle_section_forced_off(std::uint8_t section);
+
+	/// @brief Returns the forced-off sections, bit i = section i.
+	std::uint64_t get_forced_off_sections() const;
+
+	/// @brief Commands every section off on every client in automatic. Clients in manual are left alone.
+	/// @details AOG's next section demand turns sections on again; forced-off sections stay off.
+	void turn_all_sections_off();
+
 	/// @brief Sets whether implements are switched to section control when they connect (settings: sectionControlOnConnect).
 	/// @details When on, section control starts enabled for implements that connect before AOG asks for a state.
 	/// When off, nothing is sent on connect, as before; AOG's SC button still switches every connected client.
@@ -220,6 +231,11 @@ private:
 	void send_section_control_state(std::shared_ptr<isobus::ControlFunction> client, bool enabled);
 	/// @brief Sets the local auto/manual flag and commands DDI 160 if the client supports it. Caller must hold clientsMutex.
 	void apply_section_control_state(std::shared_ptr<isobus::ControlFunction> client, ClientState &state, bool enabled);
+	bool is_section_forced_off(std::uint8_t section) const;
+	/// @brief Whether AOG's last section demand is newer than SECTION_DEMAND_TIMEOUT_MS. Caller must hold clientsMutex.
+	bool is_section_demand_current() const;
+	/// @brief Sends the sections that differ from demand (forced-off sections count as off, missing entries as off). Caller must hold clientsMutex.
+	void send_changed_setpoints(const std::vector<bool> &demand);
 	bool is_ddi_settable(std::shared_ptr<isobus::ControlFunction> client, std::uint16_t ddi);
 
 	std::map<std::shared_ptr<isobus::ControlFunction>, ClientState> clients;
@@ -231,6 +247,7 @@ private:
 	static constexpr std::uint32_t SECTION_DEMAND_TIMEOUT_MS = 2000; ///< AOG sends PGN 229 every frame while a field is open
 	std::vector<bool> aogSectionDemand; ///< Last section states from AOG (PGN 229). Guarded by clientsMutex
 	std::uint32_t lastSectionDemandMs = 0; ///< When AOG's section demand was last received, 0 = never. Guarded by clientsMutex
+	std::uint64_t forcedOffSections = 0; ///< Sections held off regardless of demand, bit i = section i. Guarded by clientsMutex
 
 	/// @brief Guards clients, uploadedPools and the section-control fields above.
 	///

@@ -161,7 +161,7 @@ AOG's real-time AB-line/track guidance state. 12-byte payload:
 
 AOG sends this when the guidance state changes and at least once per second, also in free drive (AgOpenGPS-Official/AgOpenGPS#1218). The TC rejects any packet whose sequence number isn't strictly ahead of the last accepted one (catches duplicates, freezes, and reordered/stale UDP delivery). A rejected or too-short packet is ignored: the TC keeps the track it has until the next packet. A packet is logged only when its content changes.
 
-**Track-number offset:** the TC adds `+1` to all three track numbers (current/left/right) before announcing them — confirmed by field testing, not documented anywhere on AOG's side. As sent raw by AOG, a tramline implement's own on-board phase (which pass of N is "on") was consistently one pass out of sync with AOG's own intended on/off state, for both left and right passes; a uniform `+1` (independent of sign) brought them into agreement. See `GuidanceTrackProvider::parse()` (`AOG_TRACK_NUMBER_OFFSET`).
+**Track-number offset:** the TC adds `+1` to all three track numbers (current/left/right) before announcing them. ISO TRACK (AEF Guideline 053) numbers the reference line's own pass as track 0, right positive. When AOG saves a line it shifts it half a working width toward the chosen reference side (default right), and `howManyPathsAway` puts pass n's centre at (n + 0.5) × width from the saved line, so the pass driven to record the line is AOG pass -1. With a line saved on the left reference side the driven pass is AOG pass 0 and the offset is one track off; AOG doesn't store the side, so the TC can't correct for it. See `GuidanceTrackProvider::parse()` (`AOG_TRACK_NUMBER_OFFSET`).
 
 ### 2.6 PGNs outbound (TC → client)
 
@@ -264,10 +264,11 @@ AOG-TaskController [options]
 |---|---|---|
 | `--help` | — | Print usage and exit. |
 | `--version` | — | Print git-describe version (with `-dirty` suffix on a dirty tree) and exit. |
-| `--can_adapter=<name>` | none | CAN driver. One of: `peak-pcan`, `innomaker-usb2can`, `rusoku-toucan`, `sys-tec-usb2can` (all Windows), `socketcan` (Linux). **Required** — the TC will not start without a driver. |
-| `--can_channel=<id>` | — | Driver-specific channel. Numeric (`1`, `2`, ...) for Windows USB adapters; interface name (`can0`, `vcan0`) for SocketCAN. |
+| `--can_adapter=<name>` | none | CAN driver. One of: `peak-pcan`, `innomaker-usb2can`, `rusoku-toucan`, `sys-tec-usb2can`, `candlelight` (alias `gs_usb`; candleLight/gs_usb firmware over WinUSB) (all Windows), `socketcan` (Linux). **Required** — the TC will not start without a driver. |
+| `--can_channel=<id>` | — | Driver-specific channel. Numeric (`1`, `2`, ...) for Windows USB adapters (for `candlelight`, which adapter when several are plugged in; empty = `1`); interface name (`can0`, `vcan0`) for SocketCAN. |
 | `--log_level=<lvl>` | — | One of `debug`, `info`, `warning`, `error`, `critical`. Filters AgIsoStack log output. |
 | `--log2file` | off | Also write all output to `<config>/logs/AOG-TaskController_YYYY-M-D_H-M.log`. |
+| `--simulate` | off | Show test speed and section taps on the VT. The test speed is sent on the bus as real speed and a section tap holds that section off on the implement. |
 
 ---
 
@@ -352,11 +353,11 @@ Only DDI 515 (`TrackControlState`: `0` = manual/off, `1` = automatic/on) depends
 
 ### 5.5 Virtual Terminal UI
 
-The roughly 12 KB VT object pool is embedded in the executable, so deployment does not require a separate `AOG_TC.iop` file. The committed `src/AOG_TC.iop` remains its build-time source of truth, while `src/AOG_TC.iop.h` contains the ISO-Designer-generated object IDs and authored geometry.
+The VT object pool in `vt/pool/AOG_TC.iop` and its header `vt/pool/AOG_TC.iop.h` (object IDs and string capacities) are embedded into the executable at build time, so deployment does not require a separate `.iop` file. Both files are generated and are not edited by hand.
 
-The pool was authored for a 480-pixel data mask and an 80-pixel softkey designator. The client asks AgIsoStack to scale both before initialization, and includes that scaling contract in the VT cache version so a terminal cannot reuse a pool cached by an older unscaled build. The UI defines five virtual navigation softkeys; terminals with fewer than five physical softkeys must support paging.
+The pool was authored for a 480-pixel data mask and an 80-pixel softkey designator. The client asks AgIsoStack to scale both before initialization, and includes that scaling contract in the VT cache version so a terminal cannot reuse a pool cached by an older unscaled build. The UI defines six virtual navigation softkeys; terminals with fewer than six physical softkeys must support paging.
 
-At connection, the TC logs the VT version, screen dimensions, softkey dimensions, and virtual/physical softkey counts. It warns when fewer than five virtual softkeys are available. If a VT address is detected but the client has not connected after 30 seconds, it logs the reported capabilities and recovery guidance. Clear the terminal's stored/cached object pools first when diagnosing an upload failure, because stale pools and full non-volatile pool storage can prevent an otherwise compatible upload.
+At connection, the TC logs the VT version, screen dimensions, softkey dimensions, and virtual/physical softkey counts. It warns when fewer than six virtual softkeys are available. If a VT address is detected but the client has not connected after 30 seconds, it logs the reported capabilities and recovery guidance. Clear the terminal's stored/cached object pools first when diagnosing an upload failure, because stale pools and full non-volatile pool storage can prevent an otherwise compatible upload.
 
 ### 5.6 Tractor Facilities (PGN 65033)
 

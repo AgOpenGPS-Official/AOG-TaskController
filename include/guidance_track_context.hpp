@@ -49,8 +49,9 @@ struct GuidanceTrackContext
  *   Bytes 10-11: Swath Width in mm (uint16 LE)
  *
  * Track numbers (current/left/right) are each shifted by +1 from the raw wire value
- * (see AOG_TRACK_NUMBER_OFFSET in parse()) to match the tram-pattern phase implements
- * expect — confirmed by field testing, not part of AOG's own documented wire format.
+ * (see AOG_TRACK_NUMBER_OFFSET in parse()): ISO TRACK numbers the reference line's
+ * pass as track 0, AOG numbers it -1 when the line is saved with the default (right)
+ * reference side.
  *
  * Sequence tracking:
  *   - Rejects any packet whose sequence number is not strictly ahead of the last
