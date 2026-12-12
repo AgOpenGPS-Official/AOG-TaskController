@@ -1600,7 +1600,7 @@ void MyTCServer::update_source_group(std::shared_ptr<isobus::ControlFunction> cl
 			case RxState::Fallback:
 			case RxState::Blocked:
 			case RxState::NotReleased:
-				onDefault = onDefault || member.hasDefault;
+				onDefault = onDefault || member.hasDefault || (member.share < 100); // below 100% it is sent 0, never its own rate
 				break;
 
 			default:
