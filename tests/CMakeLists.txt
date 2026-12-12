@@ -111,6 +111,7 @@ aog_tc_add_test(
   tc_virtual_implement_tests
   SOURCES
   tc_virtual_implement_tests.cpp
+  timer_resolution.cpp
   ${AOG_TC_ROOT}/src/task_controller.cpp
   ${AOG_TC_ROOT}/src/settings.cpp
   ${AOG_TC_ROOT}/src/async_log.cpp
@@ -127,6 +128,10 @@ aog_tc_add_test(
   60
   ENVIRONMENT
   "XDG_CONFIG_HOME=${CMAKE_CURRENT_BINARY_DIR}/tc_virtual_implement_config")
+if(WIN32)
+  # winmm: timeBeginPeriod (timer_resolution.cpp).
+  target_link_libraries(tc_virtual_implement_tests PRIVATE winmm)
+endif()
 
 # The real pool must pass, and a deliberately broken one must be caught.
 aog_tc_add_test(
