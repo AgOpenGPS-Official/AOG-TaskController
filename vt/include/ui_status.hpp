@@ -56,7 +56,7 @@ struct UiInputs
 	bool workingWithoutDemand = false;
 	bool tcAddressOk = true;
 	bool tecuClaimFailed = false;
-	std::int32_t testSpeedMmPerS = 0;
+	bool developerMode = false; ///< AOG is ignored on purpose
 	std::string aogSubnet; ///< first three octets, e.g. "192.168.5"
 	bool pcOnAogSubnet = true;
 	std::string pcAddress; ///< this PC's address, empty: it has none
@@ -141,6 +141,3 @@ std::string offset_text(std::optional<std::int32_t> boomX, std::optional<std::in
 /// @brief Names a device class.
 /// @returns the isobus.net device class short name, "Implement" for an unknown class
 const char *device_class_name(std::uint8_t deviceClass);
-/// @brief The hint line under the section bar.
-/// @param forcedOff bit i set: section i + 1 is forced off by the simulation
-std::string sections_hint(bool simulate, std::uint64_t forcedOff, std::uint8_t sections);

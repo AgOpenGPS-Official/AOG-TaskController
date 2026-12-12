@@ -29,7 +29,7 @@ namespace
 		return std::to_string(cm) + " cm " + (raw > 0 ? "left" : "right") + " of line";
 	}
 
-	std::string mismatch_problem(const std::vector<SectionView> &sections)
+	std::string mismatch_problem(const std::vector<SectionView> &sections, bool developerMode)
 	{
 		std::optional<SectionView> kind;
 		std::vector<std::size_t> numbers;
@@ -60,7 +60,12 @@ namespace
 		{
 			line1 = std::to_string(numbers.size()) + (shouldBeOn ? " sections report off, but" : " sections report on, but");
 		}
-		return line1 + "\nAgOpenGPS asks for " + (1 == numbers.size() ? "it" : "them") + (shouldBeOn ? " on" : " off") + ". Check\nthe implement's section switches.";
+		const std::string target = std::string(1 == numbers.size() ? "it" : "them") + (shouldBeOn ? " on" : " off");
+		if (developerMode)
+		{
+			return line1 + "\nthe task controller asks for\n" + target + ". Check the implement's\nsection switches.";
+		}
+		return line1 + "\nAgOpenGPS asks for " + target + ". Check\nthe implement's section switches.";
 	}
 } // namespace
 
@@ -70,6 +75,8 @@ UiStatus compute_ui_status(const UiInputs &in)
 	const bool connected = in.aogSilentMs && *in.aogSilentMs < AOG_CONNECTED_MS;
 	const bool lost = in.aogSilentMs && !connected;
 	const bool ignored = !connected && !in.aogIgnoredSender.empty();
+	// Developer mode ignores AOG, so losing it is no fault
+	const bool lostAlarm = !in.developerMode && lost;
 
 	std::size_t mismatched = 0;
 	std::optional<std::size_t> firstMismatch;
@@ -89,7 +96,7 @@ UiStatus compute_ui_status(const UiInputs &in)
 	}
 	reportedOn += in.reportedOnBeyondBars;
 	out.sectionsReportedOn = static_cast<std::uint8_t>(reportedOn);
-	out.alarm = lost && in.sectionControlOn && reportedOn > 0;
+	out.alarm = lostAlarm && in.sectionControlOn && reportedOn > 0;
 
 	if (connected)
 	{
@@ -133,6 +140,10 @@ UiStatus compute_ui_status(const UiInputs &in)
 	else if (!in.sectionControlOn)
 	{
 		out.sectionControl = { "Off", UiColour::Grey };
+	}
+	else if (in.developerMode)
+	{
+		out.sectionControl = { "On", UiColour::Green };
 	}
 	else if (!connected && reportedOn > 0)
 	{
@@ -195,14 +206,16 @@ UiStatus compute_ui_status(const UiInputs &in)
 		out.sectionsOn.colour = mismatched > 0 ? UiColour::Red : (reportedOn > 0 ? UiColour::Green : UiColour::Grey);
 	}
 
-	const bool anyRed = UiColour::Red == out.aog.colour || UiColour::Red == out.sectionControl.colour || UiColour::Red == out.sectionsOn.colour;
-	if (anyRed || in.workingWithoutDemand || !in.tcAddressOk || in.tecuClaimFailed)
+	const bool anyRed = (!in.developerMode && UiColour::Red == out.aog.colour) || UiColour::Red == out.sectionControl.colour || UiColour::Red == out.sectionsOn.colour;
+	const bool fault = anyRed || in.workingWithoutDemand || !in.tcAddressOk || in.tecuClaimFailed;
+	if (in.developerMode)
+	{
+		// Named even on a fault: on a 16-colour VT the navy bar can look like the normal dark one
+		out.header = { "Developer", fault ? UiColour::Red : UiColour::Amber };
+	}
+	else if (fault)
 	{
 		out.header = { "Problem", UiColour::Red };
-	}
-	else if (in.testSpeedMmPerS > 0)
-	{
-		out.header = { "Test speed", UiColour::Amber };
 	}
 	else if (in.sectionControlOn && connected && reportedOn > 0)
 	{
@@ -221,27 +234,27 @@ UiStatus compute_ui_status(const UiInputs &in)
 	{
 		out.problem = "This task controller could not\nclaim address 247. Another device\nmay use it.";
 	}
-	else if (lost && reportedOn > 0)
+	else if (lostAlarm && reportedOn > 0)
 	{
 		out.problem = "AgOpenGPS stopped sending.\nImplement reports " + std::to_string(reportedOn) + (1 == reportedOn ? " section on." : " sections on.") + "\nCheck AgIO and the cable.";
 	}
 	else if (mismatched > 0)
 	{
-		out.problem = mismatch_problem(in.sections);
+		out.problem = mismatch_problem(in.sections, in.developerMode);
 	}
 	else if (in.workingWithoutDemand)
 	{
 		out.problem = "The implement is working, but\nAgOpenGPS asks for no sections.\nIs section Auto on in AgOpenGPS?";
 	}
-	else if (ignored)
+	else if (!in.developerMode && ignored)
 	{
 		out.problem = "AgOpenGPS is on another subnet.\nSent from: " + in.aogIgnoredSender + "\nListening on: " + in.aogSubnet + ".x\nSet the subnet in AgIO.";
 	}
-	else if (lost && !in.pcOnAogSubnet)
+	else if (lostAlarm && !in.pcOnAogSubnet)
 	{
 		out.problem = in.pcAddress.empty() ? "AgOpenGPS stopped sending.\nThis PC has no network address.\nCheck the cable and the subnet\nin AgIO." : "AgOpenGPS stopped sending.\nThis PC is " + in.pcAddress + ", not\non " + in.aogSubnet + ".x. Check the\ncable and the subnet in AgIO.";
 	}
-	else if (lost)
+	else if (lostAlarm)
 	{
 		out.problem = "AgOpenGPS stopped sending.\nCheck AgIO and the network cable.";
 	}
@@ -252,7 +265,11 @@ UiStatus compute_ui_status(const UiInputs &in)
 
 	if (out.problem.empty())
 	{
-		if (!connected)
+		if (in.developerMode)
+		{
+			out.homeHint = "Developer mode: AgOpenGPS sections\nand speed are ignored.";
+		}
+		else if (!connected)
 		{
 			if (in.pcOnAogSubnet)
 			{
@@ -449,28 +466,4 @@ const char *device_class_name(std::uint8_t deviceClass)
 {
 	static constexpr std::array<const char *, 28> NAMES = { "Implement", "Tractor", "Primary tillage", "Secondary tillage", "Seeder", "Spreader", "Sprayer", "Harvester", "Root harvester", "Forage harvester", "Irrigation", "Trailer", "Farmyard", "Auxiliary unit", "Special crops", "Municipal", "Skidder", "Sensor system", "Implement", "Timber harvester", "Forwarder", "Timber loader", "Timber processor", "Mulcher", "Utility vehicle", "Slurry applicator", "Feeder mixer", "Weeder" };
 	return deviceClass < NAMES.size() ? NAMES[deviceClass] : NAMES[0];
-}
-
-std::string sections_hint(bool simulate, std::uint64_t forcedOff, std::uint8_t sections)
-{
-	if (!simulate)
-	{
-		return "Filled is on, empty is off, as the implement reports.";
-	}
-	std::string list;
-	std::size_t count = 0;
-	for (std::size_t i = 0; i < std::min<std::size_t>(sections, MAX_UI_SECTIONS); ++i)
-	{
-		if (0 != ((forcedOff >> i) & 1U))
-		{
-			list += (count++ ? ", " : "") + std::to_string(i + 1);
-		}
-	}
-	if (0 == count)
-	{
-		return "Simulation: tap a section to force it off.";
-	}
-	static constexpr char TAIL[] = " forced off. Tap again to release.";
-	const std::string text = "Simulation: " + list + TAIL;
-	return text.size() <= SectionsHint_LEN ? text : "Simulation: " + std::to_string(count) + " sections" + TAIL;
 }

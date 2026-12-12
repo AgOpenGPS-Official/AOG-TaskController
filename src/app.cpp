@@ -220,9 +220,8 @@ static bool check_tc_address_conflict(const std::shared_ptr<isobus::InternalCont
 	return conflictActive;
 }
 
-Application::Application(std::shared_ptr<isobus::CANHardwarePlugin> canDriver, bool simulate) :
-  canDriver(canDriver),
-  simulate(simulate)
+Application::Application(std::shared_ptr<isobus::CANHardwarePlugin> canDriver) :
+  canDriver(canDriver)
 {
 }
 
@@ -230,10 +229,6 @@ bool Application::initialize()
 {
 	bool initialized = false;
 	settings->load();
-	if (simulate)
-	{
-		log() << "Simulation mode" << std::endl;
-	}
 
 	if (setup_can_hardware() && setup_control_functions())
 	{
@@ -535,6 +530,12 @@ void Application::on_aog_field_opened(const std::string &how)
 	{
 		lastFieldOpenAppliedMs = 1; // 0 means "never"
 	}
+	aogSectionControlOn = true;
+	if (developerMode.is_on())
+	{
+		log("TC") << "AOG " << how << ": ignored in developer mode" << std::endl;
+		return;
+	}
 
 	// Saves pressing AOG's SC button after every field change; same effect as PGN 241 "enabled"
 	log("TC") << "AOG " << how << ": switching section control on, as if AOG's SC button was pressed" << std::endl;
@@ -674,8 +675,12 @@ void Application::setup_udp_connections()
 					sectionStates.push_back(data[j] & (1 << i));
 				}
 			}
+			// Received in developer mode too, so a field opened then is still seen
 			const bool resumed = sectionDemand.receive(sectionStates, lastAogPacketMs);
-			tcServer->update_section_states(sectionStates);
+			if (!developerMode.is_on())
+			{
+				tcServer->update_section_states(sectionStates);
+			}
 			if (resumed && !aogSendsFieldName)
 			{
 				add_event({ "", "Field opened", "AgOpenGPS sent no name", UiColour::Grey });
@@ -687,7 +692,11 @@ void Application::setup_udp_connections()
 			lastAogPacketMs = isobus::SystemTiming::get_timestamp_ms();
 			std::uint8_t sectionControlState = data[0];
 			log() << "Received request from AOG to change section control state to " << (sectionControlState == 1 ? "enabled" : "disabled") << std::endl;
-			tcServer->update_section_control_enabled(sectionControlState == 1);
+			aogSectionControlOn = (sectionControlState == 1);
+			if (!developerMode.is_on())
+			{
+				tcServer->update_section_control_enabled(aogSectionControlOn);
+			}
 		}
 		else if (pgn == 0xF3) // 243 - Field name, empty when the field is closed
 		{
@@ -736,7 +745,15 @@ void Application::setup_udp_connections()
 			}
 			else if (identifier == isobus::DataDescriptionIndex::ActualSpeed)
 			{
-				set_tecu_speed(testSpeedMmPerS > 0 ? testSpeedMmPerS : value);
+				aogSpeedMmPerS = value;
+				if (developerMode.should_leave(value))
+				{
+					leave_developer_mode("AgOpenGPS reports " + format_speed(value));
+				}
+				if (!developerMode.is_on())
+				{
+					set_tecu_speed(value);
+				}
 			}
 			else if (identifier == isobus::DataDescriptionIndex::GuidanceLineDeviation)
 			{
@@ -812,6 +829,46 @@ void Application::set_tecu_speed(std::int32_t value)
 	}
 }
 
+void Application::enter_developer_mode()
+{
+	const bool aogConnected = 0 != lastAogPacketMs && !isobus::SystemTiming::time_expired_ms(lastAogPacketMs, AOG_CONNECTED_MS);
+	if (!developerMode.enter(aogConnected, aogSpeedMmPerS))
+	{
+		developerRefusal = "Stop first: AgOpenGPS reports " + format_speed(aogSpeedMmPerS);
+		log("TC") << "Developer mode refused: AgOpenGPS reports " << format_speed(aogSpeedMmPerS) << std::endl;
+		return;
+	}
+	developerRefusal.clear();
+	set_tecu_speed(0);
+	feed_developer_demand();
+	tcServer->update_section_control_enabled(true);
+	barSections = 0xFF;
+	// The check is paused while on, so a warning from before would stay; after leaving it starts again
+	events.resolve("wwd");
+	for (const auto &client : tcServer->get_clients())
+	{
+		sectionDemand.forget(client.first->get_NAME().get_full_name());
+	}
+	log("TC") << "Developer mode on: AgOpenGPS sections and speed are ignored until it is turned off" << std::endl;
+	add_event({ "", "Developer mode on", "AgOpenGPS sections and speed are ignored", UiColour::Amber });
+}
+
+void Application::leave_developer_mode(const std::string &reason)
+{
+	developerMode.leave();
+	set_tecu_speed(0);
+	feed_developer_demand();
+	tcServer->update_section_control_enabled(aogSectionControlOn);
+	log("TC") << "Developer mode off: " << reason << std::endl;
+	add_event({ "", "Developer mode off", reason, UiColour::Grey });
+}
+
+void Application::feed_developer_demand()
+{
+	tcServer->update_section_states(developerMode.demand());
+	lastDeveloperFeedMs = isobus::SystemTiming::get_timestamp_ms();
+}
+
 namespace
 {
 	// Every periodic transmit is paced by how often update() is called, so warn when a gap passes the threshold.
@@ -839,6 +896,11 @@ bool Application::update()
 	warn_if_late("Application::update()", lastUpdateCallMs, 200);
 
 	udpConnections->handle_incoming_packets();
+	// Before tcServer->update(), like AOG's packets, so a late loop never finds the demand expired
+	if (developerMode.is_on() && isobus::SystemTiming::time_expired_ms(lastDeveloperFeedMs, DeveloperMode::FEED_INTERVAL_MS))
+	{
+		feed_developer_demand();
+	}
 
 	if (is_tc_quiet())
 	{
@@ -1327,6 +1389,10 @@ void Application::check_section_demand()
 {
 	const std::uint32_t nowMs = isobus::SystemTiming::get_timestamp_ms();
 	sectionDemand.update_arriving(nowMs);
+	if (developerMode.is_on())
+	{
+		return;
+	}
 	for (const auto &client : tcServer->get_clients())
 	{
 		auto &state = client.second;

@@ -204,10 +204,12 @@ TEST_F(UiStatusTest, Header)
 	check_row(compute_ui_status(in).header, "Ready", UiColour::Green, "ready");
 	in.sections[0] = SectionView::On;
 	check_row(compute_ui_status(in).header, "Working", UiColour::Green, "working");
-	in.testSpeedMmPerS = 2500;
-	check_row(compute_ui_status(in).header, "Test speed", UiColour::Amber, "test speed beats working");
+	in.developerMode = true;
+	check_row(compute_ui_status(in).header, "Developer", UiColour::Amber, "developer beats working");
 	in.aogSilentMs = 8000;
-	check_row(compute_ui_status(in).header, "Problem", UiColour::Red, "problem beats test speed");
+	check_row(compute_ui_status(in).header, "Developer", UiColour::Amber, "AOG lost is no problem in developer mode");
+	in.tecuClaimFailed = true;
+	check_row(compute_ui_status(in).header, "Developer", UiColour::Red, "developer stays named on a problem");
 
 	in = working_inputs();
 	in.sectionControlOn = false;
@@ -287,6 +289,27 @@ TEST_F(UiStatusTest, MismatchText)
 	EXPECT_EQ("Section 1 reports off, but\nAgOpenGPS asks for it on. Check\nthe implement's section switches.", compute_ui_status(in).problem) << "the lowest section picks the kind";
 }
 
+TEST_F(UiStatusTest, DeveloperMode)
+{
+	UiInputs in = working_inputs();
+	in.developerMode = true;
+	in.aogSilentMs = 8000;
+	in.sections[0] = SectionView::On;
+	const UiStatus status = compute_ui_status(in);
+	EXPECT_FALSE(status.alarm);
+	EXPECT_EQ("", status.problem);
+	check_row(status.aog, "No data for 8 s", UiColour::Red, "AOG row is unchanged");
+	check_row(status.sectionControl, "On", UiColour::Green, "section control row");
+	EXPECT_EQ("Developer mode: AgOpenGPS sections\nand speed are ignored.", status.homeHint);
+	expect_texts_fit(in, "developer hint");
+
+	in.sections[2] = SectionView::ShouldBeOn;
+	EXPECT_EQ("Section 3 reports off, but\nthe task controller asks for\nit on. Check the implement's\nsection switches.", compute_ui_status(in).problem);
+	in.sections[4] = SectionView::ShouldBeOn;
+	EXPECT_EQ("Sections 3, 5 report off, but\nthe task controller asks for\nthem on. Check the implement's\nsection switches.", compute_ui_status(in).problem);
+	expect_texts_fit(in, "developer mismatch");
+}
+
 TEST_F(UiStatusTest, Hint)
 {
 	UiInputs in = working_inputs();
@@ -301,21 +324,6 @@ TEST_F(UiStatusTest, Hint)
 	EXPECT_EQ("Waiting for AgOpenGPS on 192.168.5.x.\nCheck that AgIO is running.", compute_ui_status(in).homeHint) << "never seen";
 	in.aogSilentMs = 8000;
 	EXPECT_EQ("", compute_ui_status(in).homeHint) << "no hint while a problem shows";
-}
-
-TEST_F(UiStatusTest, SectionsHintText)
-{
-	EXPECT_EQ("Filled is on, empty is off, as the implement reports.", sections_hint(false, 0, 6)) << "not simulating";
-	EXPECT_EQ("Filled is on, empty is off, as the implement reports.", sections_hint(false, 0xFF, 6)) << "forced bits are not shown when not simulating";
-	EXPECT_EQ("Simulation: tap a section to force it off.", sections_hint(true, 0, 6)) << "nothing forced";
-	EXPECT_EQ("Simulation: 4, 6 forced off. Tap again to release.", sections_hint(true, 0b101000, 6)) << "two forced";
-	EXPECT_EQ("Simulation: 3 forced off. Tap again to release.", sections_hint(true, 0b100, 6)) << "one forced";
-	EXPECT_EQ("Simulation: tap a section to force it off.", sections_hint(true, 0b1000000, 6)) << "bits above the section count are ignored";
-	EXPECT_EQ("Simulation: 4 forced off. Tap again to release.", sections_hint(true, 0b1001000, 6)) << "only the bits below the section count are listed";
-	EXPECT_EQ("Simulation: 64 sections forced off. Tap again to release.", sections_hint(true, ~0ULL, 64)) << "all 64 forced gives the count";
-	EXPECT_EQ("Simulation: 40 sections forced off. Tap again to release.", sections_hint(true, ~0ULL, 40)) << "40 forced gives the count";
-	EXPECT_EQ("Simulation: tap a section to force it off.", sections_hint(true, 0b101, 0)) << "no sections";
-	EXPECT_TRUE(sections_hint(true, ~0ULL, 64).size() <= SectionsHint_LEN) << "the count form fits";
 }
 
 TEST_F(UiStatusTest, Alarm)
@@ -563,9 +571,9 @@ TEST_F(UiStatusTest, Capacity)
 	expect_texts_fit(in, "TC address");
 	in.tcAddressOk = true;
 	in.tecuClaimFailed = false;
-	in.testSpeedMmPerS = 1;
-	expect_texts_fit(in, "test speed");
-	in.testSpeedMmPerS = 0;
+	in.developerMode = true;
+	expect_texts_fit(in, "developer");
+	in.developerMode = false;
 
 	in.sectionDemandArriving = false;
 	expect_texts_fit(in, "waiting for a field");
