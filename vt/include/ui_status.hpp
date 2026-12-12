@@ -31,7 +31,8 @@ enum class SectionView : std::uint8_t
 	On,
 	Off,
 	ShouldBeOn,
-	ShouldBeOff
+	ShouldBeOff,
+	Manual
 };
 
 struct UiRow
@@ -46,6 +47,7 @@ struct UiInputs
 	bool aogSendsFieldName = false;
 	std::string fieldName; ///< UTF-8, empty: none open
 	bool sectionDemandArriving = false;
+	bool anySectionAsked = false; ///< a section setpoint is on
 	std::optional<std::int32_t> xteRaw; ///< DDI 513 as received
 	bool implementPresent = false;
 	std::string implementName; ///< UTF-8
@@ -56,7 +58,7 @@ struct UiInputs
 	bool workingWithoutDemand = false;
 	bool tcAddressOk = true;
 	bool tecuClaimFailed = false;
-	std::int32_t testSpeedMmPerS = 0;
+	bool developerMode = false; ///< AOG is ignored on purpose
 	std::string aogSubnet; ///< first three octets, e.g. "192.168.5"
 	bool pcOnAogSubnet = true;
 	std::string pcAddress; ///< this PC's address, empty: it has none
@@ -68,6 +70,7 @@ struct UiStatus
 	UiRow aog, implement, sectionControl, field, guidance, sectionsOn, header;
 	std::string problem; ///< empty: no problem box
 	std::string homeHint;
+	std::string sectionsHint;
 	std::uint8_t sectionsReportedOn = 0;
 	bool alarm = false; ///< the alarm condition, before the once-per-loss rule
 };
@@ -83,7 +86,8 @@ public:
 
 	/// @brief Compares setpoint and actual per section. The result has one entry per actual state.
 	/// @param checking false resets every timer and returns the plain actual states
-	std::vector<SectionView> update(const std::vector<bool> &setpointOn, const std::vector<bool> &actualOn, bool checking, std::uint32_t nowMs);
+	/// @param sectionControlOn false: a section that reports on is Manual
+	std::vector<SectionView> update(const std::vector<bool> &setpointOn, const std::vector<bool> &actualOn, bool checking, std::uint32_t nowMs, bool sectionControlOn = true);
 
 private:
 	struct Pair
@@ -133,6 +137,8 @@ private:
 /// @brief Converts UTF-8 to ISO 8859-1.
 /// @returns ISO 8859-1 bytes, '?' for a code point above 0xFF or an invalid byte
 std::string to_latin1(std::string_view utf8);
+/// @returns text, or its first capacity - 2 characters and ".." when it is longer than capacity
+std::string shorten(std::string text, std::size_t capacity);
 /// @returns e.g. "Rev 3.0 km/h" for a negative speed
 std::string format_speed(std::int32_t mmPerS);
 std::string format_metres(std::int32_t mm);
@@ -141,6 +147,3 @@ std::string offset_text(std::optional<std::int32_t> boomX, std::optional<std::in
 /// @brief Names a device class.
 /// @returns the isobus.net device class short name, "Implement" for an unknown class
 const char *device_class_name(std::uint8_t deviceClass);
-/// @brief The hint line under the section bar.
-/// @param forcedOff bit i set: section i + 1 is forced off by the simulation
-std::string sections_hint(bool simulate, std::uint64_t forcedOff, std::uint8_t sections);

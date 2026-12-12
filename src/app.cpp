@@ -220,9 +220,8 @@ static bool check_tc_address_conflict(const std::shared_ptr<isobus::InternalCont
 	return conflictActive;
 }
 
-Application::Application(std::shared_ptr<isobus::CANHardwarePlugin> canDriver, bool simulate) :
-  canDriver(canDriver),
-  simulate(simulate)
+Application::Application(std::shared_ptr<isobus::CANHardwarePlugin> canDriver) :
+  canDriver(canDriver)
 {
 }
 
@@ -230,10 +229,6 @@ bool Application::initialize()
 {
 	bool initialized = false;
 	settings->load();
-	if (simulate)
-	{
-		log() << "Simulation mode" << std::endl;
-	}
 
 	if (setup_can_hardware() && setup_control_functions())
 	{
@@ -436,6 +431,8 @@ void Application::setup_task_controller_server()
 	tcServer->set_task_totals_active(true); // stays on for an AOG that never sends PGN 0xF3
 	// the VT's units (Language Command, broadcast), for RateController (0xF5 byte 28)
 	isobus::CANNetworkManager::CANNetwork.add_global_parameter_group_number_callback(static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::LanguageCommand), on_language_command, this);
+	isobus::CANNetworkManager::CANNetwork.add_any_control_function_parameter_group_number_callback(static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::WheelBasedSpeedAndDistance), on_tractor_speed, this);
+	isobus::CANNetworkManager::CANNetwork.add_any_control_function_parameter_group_number_callback(static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::GroundBasedSpeedAndDistance), on_tractor_speed, this);
 	tcFunctionalities = std::make_unique<isobus::ControlFunctionFunctionalities>(tcCF);
 	tcFunctionalities->set_functionality_is_supported(
 	  isobus::ControlFunctionFunctionalities::Functionalities::TaskControllerBasicServer,
@@ -535,6 +532,12 @@ void Application::on_aog_field_opened(const std::string &how)
 	{
 		lastFieldOpenAppliedMs = 1; // 0 means "never"
 	}
+	aogSectionControlOn = true;
+	if (developerMode.is_on())
+	{
+		log("TC") << "AOG " << how << ": ignored in developer mode" << std::endl;
+		return;
+	}
 
 	// Saves pressing AOG's SC button after every field change; same effect as PGN 241 "enabled"
 	log("TC") << "AOG " << how << ": switching section control on, as if AOG's SC button was pressed" << std::endl;
@@ -551,6 +554,19 @@ void Application::on_language_command(const isobus::CANMessage &message, void *p
 	    (source->get_NAME().get_function_code() == static_cast<std::uint8_t>(isobus::NAME::Function::VirtualTerminal)))
 	{
 		app->vtUnits = message.get_uint8_at(4);
+	}
+}
+
+// a Tractor ECU's wheel-based or ground-based speed (PGN 65096, 65097): bytes 0-1 in mm/s
+void Application::on_tractor_speed(const isobus::CANMessage &message, void *parent)
+{
+	auto *app = static_cast<Application *>(parent);
+	const auto source = message.get_source_control_function();
+	// Our own TECU sends the test speed in developer mode, which must not end it. A sender without an address claim is not ours
+	if ((nullptr != app) && (8 == message.get_data_length()) &&
+	    ((nullptr == source) || (source->get_type() != isobus::ControlFunction::Type::Internal)))
+	{
+		app->developerMode.set_tractor_speed(message.get_uint16_at(0));
 	}
 }
 
@@ -678,8 +694,12 @@ void Application::setup_udp_connections()
 					sectionStates.push_back(data[j] & (1 << i));
 				}
 			}
+			// Received in developer mode too, so a field opened then is still seen
 			const bool resumed = sectionDemand.receive(sectionStates, lastAogPacketMs);
-			tcServer->update_section_states(sectionStates);
+			if (!developerMode.is_on())
+			{
+				tcServer->update_section_states(sectionStates);
+			}
 			if (resumed && !aogSendsFieldName)
 			{
 				add_event({ "", "Field opened", "AgOpenGPS sent no name", UiColour::Grey });
@@ -691,7 +711,11 @@ void Application::setup_udp_connections()
 			lastAogPacketMs = isobus::SystemTiming::get_timestamp_ms();
 			std::uint8_t sectionControlState = data[0];
 			log() << "Received request from AOG to change section control state to " << (sectionControlState == 1 ? "enabled" : "disabled") << std::endl;
-			tcServer->update_section_control_enabled(sectionControlState == 1);
+			aogSectionControlOn = (sectionControlState == 1);
+			if (!developerMode.is_on())
+			{
+				tcServer->update_section_control_enabled(aogSectionControlOn);
+			}
 		}
 		else if (pgn == 0xF3) // 243 - Field name, empty when the field is closed
 		{
@@ -740,7 +764,15 @@ void Application::setup_udp_connections()
 			}
 			else if (identifier == isobus::DataDescriptionIndex::ActualSpeed)
 			{
-				set_tecu_speed(testSpeedMmPerS > 0 ? testSpeedMmPerS : value);
+				aogSpeedMmPerS = value;
+				if (developerMode.should_leave(value))
+				{
+					leave_developer_mode("AgOpenGPS reports " + format_speed(value));
+				}
+				if (!developerMode.is_on())
+				{
+					set_tecu_speed(value);
+				}
 			}
 			else if (identifier == isobus::DataDescriptionIndex::GuidanceLineDeviation)
 			{
@@ -816,6 +848,73 @@ void Application::set_tecu_speed(std::int32_t value)
 	}
 }
 
+void Application::enter_developer_mode()
+{
+	const bool aogConnected = 0 != lastAogPacketMs && !isobus::SystemTiming::time_expired_ms(lastAogPacketMs, AOG_CONNECTED_MS);
+	if (!developerMode.enter(aogConnected, aogSpeedMmPerS, isobus::SystemTiming::get_timestamp_ms()))
+	{
+		const std::int32_t tractorSpeed = developerMode.tractor_speed();
+		const std::string reason = (0 != tractorSpeed) ? "the tractor reports " + format_speed(tractorSpeed) : "AgOpenGPS reports " + format_speed(aogSpeedMmPerS);
+		developerRefusal = "Stop first: " + reason;
+		log("TC") << "Developer mode refused: " << reason << std::endl;
+		return;
+	}
+	developerRefusal.clear();
+	set_tecu_speed(0);
+	feed_developer_demand();
+	tcServer->update_section_control_enabled(true);
+	barSections = 0xFF;
+	// The check is paused while on, so a warning from before would stay; after leaving it starts again
+	events.resolve("wwd");
+	for (const auto &client : tcServer->get_clients())
+	{
+		sectionDemand.forget(client.first->get_NAME().get_full_name());
+	}
+	log("TC") << "Developer mode on: AgOpenGPS sections and speed are ignored until it is turned off" << std::endl;
+	add_event({ "", "Developer mode on", "AgOpenGPS sections and speed are ignored", UiColour::Amber });
+}
+
+void Application::leave_developer_mode(const std::string &reason)
+{
+	developerMode.leave();
+	set_tecu_speed(0);
+	feed_developer_demand();
+	tcServer->update_section_control_enabled(aogSectionControlOn);
+	log("TC") << "Developer mode off: " << reason << std::endl;
+	add_event({ "", "Developer mode off", reason, UiColour::Grey });
+}
+
+void Application::feed_developer_demand()
+{
+	tcServer->update_section_states(developerMode.demand());
+	lastDeveloperFeedMs = isobus::SystemTiming::get_timestamp_ms();
+}
+
+void Application::update_developer_mode()
+{
+	const std::uint32_t now = isobus::SystemTiming::get_timestamp_ms();
+	developerMode.update_tractor_speed(now);
+	if (!developerMode.is_on())
+	{
+		return;
+	}
+	const std::int32_t tractorSpeed = developerMode.tractor_speed();
+	if (developerMode.should_leave(tractorSpeed))
+	{
+		leave_developer_mode("The tractor reports " + format_speed(tractorSpeed));
+		return;
+	}
+	if (developerMode.is_idle(now))
+	{
+		leave_developer_mode("No key pressed on the VT for 10 minutes");
+		return;
+	}
+	if (isobus::SystemTiming::time_expired_ms(lastDeveloperFeedMs, DeveloperMode::FEED_INTERVAL_MS))
+	{
+		feed_developer_demand();
+	}
+}
+
 namespace
 {
 	// Every periodic transmit is paced by how often update() is called, so warn when a gap passes the threshold.
@@ -843,6 +942,8 @@ bool Application::update()
 	warn_if_late("Application::update()", lastUpdateCallMs, 200);
 
 	udpConnections->handle_incoming_packets();
+	// Before tcServer->update(), like AOG's packets, so a late loop never finds the demand expired
+	update_developer_mode();
 
 	if (is_tc_quiet())
 	{
@@ -1470,6 +1571,10 @@ void Application::check_section_demand()
 {
 	const std::uint32_t nowMs = isobus::SystemTiming::get_timestamp_ms();
 	sectionDemand.update_arriving(nowMs);
+	if (developerMode.is_on())
+	{
+		return;
+	}
 	for (const auto &client : tcServer->get_clients())
 	{
 		auto &state = client.second;
@@ -1536,6 +1641,8 @@ void Application::stop()
 		vtClient->terminate();
 	}
 	isobus::CANNetworkManager::CANNetwork.remove_global_parameter_group_number_callback(static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::LanguageCommand), on_language_command, this);
+	isobus::CANNetworkManager::CANNetwork.remove_any_control_function_parameter_group_number_callback(static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::WheelBasedSpeedAndDistance), on_tractor_speed, this);
+	isobus::CANNetworkManager::CANNetwork.remove_any_control_function_parameter_group_number_callback(static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::GroundBasedSpeedAndDistance), on_tractor_speed, this);
 	if (tcServer)
 	{
 		tcServer->terminate();

@@ -27,6 +27,7 @@
 #include "isobus/isobus/isobus_virtual_terminal_client.hpp"
 #include "isobus/isobus/nmea2000_message_interface.hpp"
 
+#include "developer_mode.hpp"
 #include "distance_counter.hpp"
 #include "logging_utils.hpp"
 #include "section_demand.hpp"
@@ -46,7 +47,7 @@ static constexpr std::uint8_t PREFERRED_TC_ADDRESS = isobus::preferred_addresses
 class Application
 {
 public:
-	Application(std::shared_ptr<isobus::CANHardwarePlugin> canDriver, bool simulate);
+	explicit Application(std::shared_ptr<isobus::CANHardwarePlugin> canDriver);
 
 	bool initialize();
 	bool update();
@@ -85,6 +86,11 @@ private:
 	void setup_tecu_interfaces();
 	void setup_udp_connections();
 	void set_tecu_speed(std::int32_t value);
+	void enter_developer_mode();
+	void leave_developer_mode(const std::string &reason);
+	/// @brief Gives the TC the developer mode demand, so it counts as current
+	void feed_developer_demand();
+	void update_developer_mode();
 
 	void setup_vt_client();
 	void update_vt_client();
@@ -116,7 +122,7 @@ private:
 	/// @param sections the number of sections to lay out, at most 64
 	void layout_vt_bars(std::uint8_t sections);
 	void update_vt_events();
-	void update_vt_devices(ClientState *implement, const std::shared_ptr<isobus::ControlFunction> &implementCF);
+	void update_vt_devices(const UiStatus &status, ClientState *implement, const std::shared_ptr<isobus::ControlFunction> &implementCF);
 	void update_vt_settings();
 
 	void send_hardware_message(const std::string &text, std::uint8_t duration, std::uint8_t color);
@@ -148,6 +154,12 @@ private:
 	/// Only the latest value of each config object is kept, so a burst of events can't push out a config edit.
 	std::mutex vtEventsMutex;
 	std::vector<std::uint16_t> pendingVtKeys; ///< Every press is kept, so a navigation key can't push out an All off
+	struct SettingsKeyEvent
+	{
+		DeveloperMode::KeyActivation activation;
+		std::uint32_t ms;
+	};
+	std::vector<SettingsKeyEvent> pendingSettingsKey; ///< Timestamped in the listener, so a late main loop can't stretch a hold
 	std::map<std::uint16_t, std::uint32_t> pendingVtValues; ///< Latest value per config object
 	std::uint8_t nmea2000SequenceIdentifier = 0;
 	std::uint32_t lastJ1939SpeedTransmit = 0;
@@ -156,8 +168,11 @@ private:
 	TcQuietPeriod tcQuiet;
 	std::int32_t lastSpeedValue = 0;
 	std::optional<std::int32_t> lastXteValue; ///< nullopt until AOG sent one
-	std::int32_t testSpeedMmPerS = 0; ///< Shown instead of AOG's speed while above 0
-	bool simulate; ///< Shows the test speed and section taps on the VT; set before the VT client starts and never changes
+	DeveloperMode developerMode;
+	std::int32_t aogSpeedMmPerS = 0; ///< AOG's last speed, also while developer mode ignores it
+	bool aogSectionControlOn = false; ///< What AOG last asked for, restored when developer mode ends
+	std::string developerRefusal; ///< Shown as the Settings hint, empty: none
+	std::uint32_t lastDeveloperFeedMs = 0;
 	std::uint8_t gnssFixQuality = 0; ///< AOG fix quality (NMEA 2000 GNSS Method): 0=invalid, 1=GPS, 2=DGPS, 3=PPS, 4=RTK Fix, 5=Float, 6=Estimated, 7=Manual, 8=Simulated
 	std::uint32_t lastGnssQualityMs = 0; ///< Timestamp of last PGN 0xD6 fix-quality update (0 = never received)
 	static constexpr std::uint32_t GNSS_QUALITY_TIMEOUT_MS = 2000; ///< No PGN 0xD6 for this long = fix quality unknown
@@ -172,6 +187,7 @@ private:
 	std::uint8_t vtUnitsLogged = 0xFF;
 	std::uint32_t lastVtUnitsRequestMs = 0;
 	static void on_language_command(const isobus::CANMessage &message, void *parent);
+	static void on_tractor_speed(const isobus::CANMessage &message, void *parent);
 	void update_vt_units();
 	std::uint32_t lastRateControllerMs = 0; ///< When RateController's channel info (PGN 0xF4) last came
 	static constexpr std::uint32_t RATE_CONTROLLER_TIMEOUT_MS = 5000; ///< No 0xF4 for this long (RC sends it every 2 s): RC closed, no more 0xF5
