@@ -603,7 +603,7 @@ private:
 	std::array<std::int32_t, MAX_RATE_CHANNELS> areaLoggedM2{}; ///< Area at the last width / area log line
 	std::array<std::uint32_t, MAX_RATE_CHANNELS> widthAreaLoggedMs{}; ///< When the last width / area log line was written
 	std::uint32_t assignmentGeneration = 0; ///< See RateAssignmentSnapshot::generation. Guarded by clientsMutex
-	std::string assignmentSignature; ///< The content of the last snapshot, to see a change. Guarded by clientsMutex
+	std::map<std::uint8_t, std::string> assignmentSignatures; ///< The last snapshot's content for each vtUnits, to see a change. Guarded by clientsMutex
 
 	/// @brief Notes that RateController is there (call from each of its messages, quiet or not). Caller must hold clientsMutex.
 	void note_rc_heard();

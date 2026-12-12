@@ -3210,10 +3210,10 @@ std::string MyTCServer::format_rate(std::uint16_t ddi, std::int32_t value, std::
 	std::string unit;
 	switch (ddi)
 	{
-		case 1: // mm3/m2 = 0.01 L/ha
+		case 1: // 0.01 mm3/m2 per bit = 0.0001 L/ha
 		{
 			const std::uint8_t volume = (vtUnits == 0xFF) ? 0 : ((vtUnits >> 2) & 3);
-			const double litresPerHa = value * 0.01;
+			const double litresPerHa = value * 0.0001;
 			const double litresPerArea = acres ? litresPerHa * HA_PER_AC : litresPerHa;
 			if (volume == 1)
 			{
@@ -3250,8 +3250,8 @@ std::string MyTCServer::format_rate(std::uint16_t ddi, std::int32_t value, std::
 		}
 		break;
 
-		case 11: // count/m2
-			shown = acres ? value * 10000.0 * HA_PER_AC : value * 10000.0;
+		case 11: // 0.001 /m2 per bit = 10 /ha
+			shown = acres ? value * 10.0 * HA_PER_AC : value * 10.0;
 			break;
 
 		default:
@@ -3455,10 +3455,19 @@ RateAssignmentSnapshot MyTCServer::get_rate_assignments(std::uint8_t vtUnits)
 		snapshot.sources.push_back(source);
 	}
 
-	std::uint8_t clientIndex = 0;
-	const bool several = clients.size() > 1;
+	// by NAME, not the map's pointer order, so the (1) / (2) labels stay the same after a restart
+	std::vector<decltype(clients)::value_type *> ordered;
 	for (auto &client : clients)
 	{
+		ordered.push_back(&client);
+	}
+	std::sort(ordered.begin(), ordered.end(), [](const auto *a, const auto *b) { return a->first->get_NAME().get_full_name() < b->first->get_NAME().get_full_name(); });
+
+	std::uint8_t clientIndex = 0;
+	const bool several = clients.size() > 1;
+	for (auto *entry : ordered)
+	{
+		auto &client = *entry;
 		clientIndex++;
 		const bool applying = client.second.is_applying();
 		for (const auto &element : client.second.get_rate_elements())
@@ -3532,9 +3541,10 @@ RateAssignmentSnapshot MyTCServer::get_rate_assignments(std::uint8_t vtUnits)
 		          << row.notInstalled << row.applying << row.canAskAgain << '|' << int(row.share) << '|' << row.now << '|' << row.hint << ';';
 	}
 	signature << snapshot.warning;
-	if (signature.str() != assignmentSignature)
+	std::string &lastSignature = assignmentSignatures[vtUnits]; // texts differ by units: compare with the same units' last call
+	if (signature.str() != lastSignature)
 	{
-		assignmentSignature = signature.str();
+		lastSignature = signature.str();
 		assignmentGeneration++;
 	}
 	snapshot.generation = assignmentGeneration;

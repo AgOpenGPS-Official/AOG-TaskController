@@ -1856,6 +1856,18 @@ TEST_F(RateImplement, GenerationChangesOnlyWhenWhatIsShownChanges)
 	EXPECT_NE(newRate, tc->get_rate_assignments().generation) << "a new source choice";
 }
 
+// RC's list asks without units (0xFF) and the page asks with the VT's: their texts differ, but nothing changed.
+TEST_F(RateImplement, GenerationStaysWhenAskedInDifferentUnits)
+{
+	start({ .bins = { { .ddi = 6, .own158 = true } } });
+	set_rate(1, 1000);
+	pump(4000);
+	tc->get_rate_assignments(0xFF);
+	const auto first = tc->get_rate_assignments(0x11).generation; // lb, acres
+	EXPECT_EQ(first, tc->get_rate_assignments(0xFF).generation);
+	EXPECT_EQ(first, tc->get_rate_assignments(0x11).generation) << "nothing changed";
+}
+
 TEST_F(RateImplement, AskAgainAllRestartsRefusedAndNoReplyOnly)
 {
 	start({ .bins = { { .ddi = 6, .own158 = true }, { .ddi = 1, .own158 = true }, { .ddi = 11, .own158 = true } } });
@@ -1944,7 +1956,7 @@ TEST_F(RateImplement, NowAndHintForBlockedAndNotReleased)
 	pump(3000);
 	ASSERT_EQ(RxState::Blocked, state_of(bin(2)));
 	auto row = row_of(bin(2));
-	EXPECT_EQ("Last 5.00 L/ha", row.now);
+	EXPECT_EQ("Last 0.05 L/ha", row.now);
 	EXPECT_EQ("Bin 2: shares rate control with Bin 1, so it keeps the last rate. To use the implement's own rate, set Bin 1 to None too.", row.hint);
 
 	set_implement_keeps(BOOM_ELEMENT_NUMBER, DDI_RX_STATE, 1);
@@ -1956,7 +1968,7 @@ TEST_F(RateImplement, NowAndHintForBlockedAndNotReleased)
 	EXPECT_EQ("Default 8.00 kg/ha", row.now);
 	EXPECT_EQ("Bin 1: the implement kept rate control. Turn it off on its screen.", row.hint);
 	row = row_of(bin(2));
-	EXPECT_EQ("Last 5.00 L/ha", row.now);
+	EXPECT_EQ("Last 0.05 L/ha", row.now);
 	EXPECT_EQ("Bin 2: the implement kept rate control and keeps the last rate. Turn it off on its screen.", row.hint);
 }
 
@@ -1982,7 +1994,7 @@ TEST_F(RateImplement, NowAndHintForFallbackWith158)
 TEST_F(RateImplement, NowAndHintForNo158)
 {
 	start({ .bins = { { .ddi = 1 } } });
-	set_rate(1, 500);
+	set_rate(1, 50000); // 5 L/ha
 	pump(3000);
 	ASSERT_EQ(RxState::Active, state_of(bin(1)));
 	settle();
@@ -1994,7 +2006,7 @@ TEST_F(RateImplement, NowAndHintForNo158)
 	EXPECT_EQ("Last 5.00 L/ha", row.now);
 	EXPECT_EQ("Bin 1: no rate from Product 1, so it keeps the last rate. Check the rate source.", row.hint);
 
-	set_rate(1, 500);
+	set_rate(1, 50000);
 	pump(2000);
 	vr_off(1);
 	pump(3000);
@@ -2007,10 +2019,13 @@ TEST_F(RateImplement, FormatRateInTheVtUnits)
 {
 	EXPECT_EQ("100 kg/ha", MyTCServer::format_rate(6, 10000, 0xFF));
 	EXPECT_EQ("89.2 lb/ac", MyTCServer::format_rate(6, 10000, 0x11)) << "mass lb, area acres";
-	EXPECT_EQ("150 L/ha", MyTCServer::format_rate(1, 15000, 0xFF));
-	EXPECT_EQ("16.0 gal/ac", MyTCServer::format_rate(1, 15000, 0x18)) << "volume US gal, area acres";
-	EXPECT_EQ("13.4 imp gal/ac", MyTCServer::format_rate(1, 15000, 0x14)) << "volume imperial gal, area acres";
-	EXPECT_EQ("0.50 L/ha", MyTCServer::format_rate(1, 50, 0x00)) << "metric";
+	EXPECT_EQ("150 L/ha", MyTCServer::format_rate(1, 1500000, 0xFF));
+	EXPECT_EQ("16.0 gal/ac", MyTCServer::format_rate(1, 1500000, 0x18)) << "volume US gal, area acres";
+	EXPECT_EQ("13.4 imp gal/ac", MyTCServer::format_rate(1, 1500000, 0x14)) << "volume imperial gal, area acres";
+	EXPECT_EQ("0.50 L/ha", MyTCServer::format_rate(1, 5000, 0x00)) << "metric";
+	EXPECT_EQ("1.00 L/ha", MyTCServer::format_rate(1, 10000, 0xFF)) << "PROTOCOL.md: 1 L/ha = 10000";
+	EXPECT_EQ("70000/ha", MyTCServer::format_rate(11, 7000, 0xFF)) << "count, 0.001 /m2 per bit";
+	EXPECT_EQ("28328/ac", MyTCServer::format_rate(11, 7000, 0x10)) << "count, acres";
 }
 
 // The warning line names the first problem; once it's fixed, the next one shows.
