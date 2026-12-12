@@ -208,6 +208,10 @@ void Application::process_vt_events()
 		settingsKeys.swap(pendingSettingsKey);
 		values.swap(pendingVtValues);
 	}
+	if (!keys.empty() || !settingsKeys.empty() || !values.empty())
+	{
+		developerMode.pressed_on_vt(isobus::SystemTiming::get_timestamp_ms());
+	}
 	for (const auto &[objectID, value] : values)
 	{
 		handle_vt_numeric_value(objectID, value);
@@ -928,7 +932,16 @@ void Application::update_vt_settings()
 	vtCommands->number(SetTecu, settings->is_tecu_enabled());
 	vtCommands->number(SetNmea, settings->is_nmea_send_enabled());
 	vtCommands->string(SetTecuDetail, speedMessagesInterface && !settings->is_tecu_enabled() ? "Stays on until the task controller restarts" : "Applies after a restart", SetTecuDetail_LEN);
-	vtCommands->string(SetHint, developerRefusal.empty() ? "Changes are saved straight away." : developerRefusal, SetHint_LEN);
+	std::string hint = "Changes are saved straight away.";
+	if (!developerRefusal.empty())
+	{
+		hint = developerRefusal;
+	}
+	else if (developerMode.is_on() && !(tecuCF && tecuCF->get_address_valid()))
+	{
+		hint = "No Tractor ECU: the test speed is not sent.";
+	}
+	vtCommands->string(SetHint, hint, SetHint_LEN);
 	vtCommands->string(SetAbout1, to_latin1("AOG Task Controller " + std::string(git_Describe())), SetAbout1_LEN);
 	vtCommands->string(SetAbout2, to_latin1("AgOpenGPS network " + subnet_text(settings->get_subnet()) + ".x · This PC " + (udpConnections->has_address_on_subnet() ? udpConnections->get_local_ip_address() : "not on it")), SetAbout2_LEN);
 }

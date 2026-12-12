@@ -13,9 +13,10 @@ by guessing, and a wrong guess has already sent work in the wrong direction once
 | **stack receive** | `CANHardwareInterface`, one per CAN channel | Reads frames from the driver into a bounded queue and wakes the update thread |
 | **log writer** | the first `log()` call (`async_log.cpp`) | Writes queued log lines to `std::cout` (and the `--log2file` copy) |
 
-Application code runs on main, with two small exceptions on the stack threads: the VT event
-listeners, which only store the event for main, and the stack log
-sink `CustomLogger::sink_CAN_stack_log`, which only writes to the thread-safe `async_log::stream()`.
+Application code runs on main, with three small exceptions on the stack threads: the VT event
+listeners, which only store the event for main, the raw PGN callbacks, which only store a value in
+an atomic or log, and the stack log sink `CustomLogger::sink_CAN_stack_log`, which only writes to
+the thread-safe `async_log::stream()`.
 
 ## Which thread runs a callback
 
@@ -37,7 +38,8 @@ sink `CustomLogger::sink_CAN_stack_log`, which only writes to the thread-safe `a
 - **Raw PGN callbacks** (`add_global_parameter_group_number_callback`,
   `add_any_control_function_parameter_group_number_callback`): the stack update thread, the only
   thread that calls `CANNetwork.update()`. The start-up wait loops only sleep and poll
-  `get_address_valid()`; do not call `CANNetwork.update()` from main.
+  `get_address_valid()`; do not call `CANNetwork.update()` from main. `on_tractor_speed` (PGN 65096 and
+  65097) only stores the speed in an atomic in `DeveloperMode`; main takes it in `update_developer_mode()`.
 - **AOG UDP packets: main.** `handle_incoming_packets()` runs inside `Application::update()`.
 
 For a new callback, find where it is registered. A PGN callback runs inline on the stack update

@@ -1,5 +1,5 @@
 /**
- * @brief Unit tests for DeveloperMode: the five-second soft key hold, the speed limit, and the 64-section demand.
+ * @brief Unit tests for DeveloperMode: the five-second soft key hold, the speed limits, the idle timeout, and the 64-section demand.
  */
 
 #include "developer_mode.hpp"
@@ -78,7 +78,7 @@ TEST_F(DeveloperModeTest, ResetKeyAndWrap)
 TEST_F(DeveloperModeTest, EnterTapLeave)
 {
 	EXPECT_FALSE(mode.is_on());
-	EXPECT_TRUE(mode.enter(true, 278));
+	EXPECT_TRUE(mode.enter(true, 278, 0));
 	EXPECT_TRUE(mode.is_on());
 	EXPECT_EQ(std::vector<bool>(DeveloperMode::SECTIONS, false), mode.demand());
 
@@ -96,18 +96,97 @@ TEST_F(DeveloperModeTest, EnterTapLeave)
 	EXPECT_EQ(std::vector<bool>(DeveloperMode::SECTIONS, false), mode.demand());
 }
 
+TEST_F(DeveloperModeTest, LeaveCancelsTheHold)
+{
+	EXPECT_TRUE(mode.enter(false, 0, 0));
+	mode.settings_key(KeyActivation::Pressed, 10000);
+	hold(10200, 11000);
+	mode.leave();
+	hold(11200, 16000);
+	EXPECT_FALSE(mode.settings_key(KeyActivation::Released, 16100));
+
+	EXPECT_TRUE(mode.enter(false, 0, 20000));
+	mode.settings_key(KeyActivation::Pressed, 20000);
+	mode.leave();
+	EXPECT_FALSE(mode.settings_key(KeyActivation::Released, 26000));
+}
+
 TEST_F(DeveloperModeTest, SpeedRules)
 {
-	EXPECT_FALSE(mode.enter(true, 279));
+	EXPECT_FALSE(mode.enter(true, 279, 0));
 	EXPECT_FALSE(mode.is_on());
-	EXPECT_FALSE(mode.enter(true, -279));
+	EXPECT_FALSE(mode.enter(true, -279, 0));
 	EXPECT_FALSE(mode.is_on());
 
-	EXPECT_TRUE(mode.enter(false, 5000)) << "a lost AOG's stale speed does not block";
+	EXPECT_TRUE(mode.enter(false, 5000, 0)) << "a lost AOG's stale speed does not block";
 	EXPECT_FALSE(mode.should_leave(278));
 	EXPECT_TRUE(mode.should_leave(279));
 	EXPECT_TRUE(mode.should_leave(-279));
 
 	mode.leave();
 	EXPECT_FALSE(mode.should_leave(1000));
+}
+
+TEST_F(DeveloperModeTest, TractorSpeedRules)
+{
+	mode.set_tractor_speed(278);
+	mode.update_tractor_speed(1000);
+	EXPECT_EQ(0, mode.tractor_speed());
+	EXPECT_TRUE(mode.enter(false, 0, 1000));
+	mode.leave();
+
+	mode.set_tractor_speed(279);
+	EXPECT_EQ(0, mode.tractor_speed()) << "not taken yet";
+	mode.update_tractor_speed(2000);
+	EXPECT_EQ(279, mode.tractor_speed());
+	EXPECT_FALSE(mode.enter(false, 0, 2000)) << "refused with AOG not connected";
+
+	mode.set_tractor_speed(0);
+	mode.update_tractor_speed(2100);
+	EXPECT_EQ(279, mode.tractor_speed()) << "the other message's standstill does not clear it";
+	mode.update_tractor_speed(3000);
+	EXPECT_EQ(279, mode.tractor_speed());
+	mode.update_tractor_speed(3001);
+	EXPECT_EQ(0, mode.tractor_speed());
+	EXPECT_TRUE(mode.enter(false, 0, 3001));
+	EXPECT_TRUE(mode.should_leave(279));
+	mode.leave();
+
+	mode.update_tractor_speed(2500);
+	EXPECT_EQ(0, mode.tractor_speed()) << "an expired speed stays gone";
+
+	mode.set_tractor_speed(0xFAFF);
+	mode.update_tractor_speed(5000);
+	EXPECT_EQ(0xFAFF, mode.tractor_speed());
+	mode.set_tractor_speed(0xFB00);
+	mode.set_tractor_speed(0xFFFF);
+	mode.update_tractor_speed(6001);
+	EXPECT_EQ(0, mode.tractor_speed()) << "error and not-available values are ignored";
+
+	mode.set_tractor_speed(2000);
+	mode.update_tractor_speed(0xFFFFFF00);
+	EXPECT_EQ(2000, mode.tractor_speed());
+	mode.update_tractor_speed(0x100);
+	EXPECT_EQ(2000, mode.tractor_speed());
+	mode.update_tractor_speed(0x2E9);
+	EXPECT_EQ(0, mode.tractor_speed()) << "1001 ms across the wrap";
+}
+
+TEST_F(DeveloperModeTest, IdleTimeout)
+{
+	EXPECT_FALSE(mode.is_idle(DeveloperMode::IDLE_TIMEOUT_MS * 2)) << "not idle when off";
+
+	EXPECT_TRUE(mode.enter(false, 0, 1000));
+	EXPECT_FALSE(mode.is_idle(1000 + DeveloperMode::IDLE_TIMEOUT_MS - 1));
+	EXPECT_TRUE(mode.is_idle(1000 + DeveloperMode::IDLE_TIMEOUT_MS));
+
+	mode.pressed_on_vt(500000);
+	EXPECT_FALSE(mode.is_idle(1000 + DeveloperMode::IDLE_TIMEOUT_MS));
+	EXPECT_TRUE(mode.is_idle(500000 + DeveloperMode::IDLE_TIMEOUT_MS));
+
+	mode.leave();
+	const std::uint32_t nearWrapMs = 0xFFFFF000;
+	EXPECT_TRUE(mode.enter(false, 0, nearWrapMs));
+	EXPECT_FALSE(mode.is_idle(nearWrapMs + DeveloperMode::IDLE_TIMEOUT_MS - 1));
+	EXPECT_TRUE(mode.is_idle(nearWrapMs + DeveloperMode::IDLE_TIMEOUT_MS));
 }
