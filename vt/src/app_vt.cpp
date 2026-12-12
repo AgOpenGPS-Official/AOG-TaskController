@@ -10,6 +10,7 @@
 #include "isobus/utility/system_timing.hpp"
 
 #include "task_controller.hpp"
+#include "vt_keys.hpp"
 
 #include "AOG_TC.iop.h"
 
@@ -35,6 +36,7 @@ namespace
 	constexpr std::uint32_t BAR_REFRESH_MS = 200;
 	constexpr std::uint8_t FONT_ATTRIBUTE = 4;
 	constexpr std::uint8_t LINE_ATTRIBUTE = 1;
+	constexpr const char *VT_VERSIONS[] = { "2", "3", "4", "5", "6" };
 
 	std::string subnet_text(const std::array<std::uint8_t, 3> &subnet)
 	{
@@ -94,6 +96,12 @@ namespace
 		}
 	}
 
+	const char *vt_version_text(const isobus::VirtualTerminalClient &vt)
+	{
+		const auto version = static_cast<std::size_t>(vt.get_connected_vt_version());
+		return version < std::size(VT_VERSIONS) ? VT_VERSIONS[version] : "?";
+	}
+
 	std::string describe_vt(const isobus::VirtualTerminalClient &vt)
 	{
 		return "screen=" + std::to_string(vt.get_number_x_pixels()) + "x" + std::to_string(vt.get_number_y_pixels()) +
@@ -126,28 +134,14 @@ void Application::setup_vt_client()
 	vtClient->set_object_pool_scaling(0, ISO_MASK_SIZE, ISO_DESIGNATOR_HEIGHT);
 
 	vtClient->get_vt_soft_key_event_dispatcher().add_listener([this](const isobus::VirtualTerminalClient::VTKeyEvent &event) {
-		// The VT's acknowledge of an alarm names the alarm mask itself, and may come with any activation code
-		const bool keyDone = event.keyEvent == isobus::VirtualTerminalClient::KeyActivationCode::ButtonUnlatchedOrReleased || MaskAlarm == event.objectID;
-		const bool settingsKey = KeySettings == event.objectID;
-		if (keyDone || settingsKey)
-		{
-			const std::lock_guard<std::mutex> lock(vtEventsMutex);
-			if (keyDone)
-			{
-				pendingVtKeys.push_back(event.objectID);
-			}
-			if (settingsKey)
-			{
-				pendingSettingsKey.push_back({ static_cast<DeveloperMode::KeyActivation>(event.keyEvent), isobus::SystemTiming::get_timestamp_ms() });
-			}
-		}
+		queue_vt_soft_key(event);
 	});
 	vtClient->get_vt_button_event_dispatcher().add_listener([this](const isobus::VirtualTerminalClient::VTKeyEvent &event) {
 		log("VT") << "Button event, key=" << static_cast<int>(event.keyNumber) << std::endl;
-		if (isobus::VirtualTerminalClient::KeyActivationCode::ButtonUnlatchedOrReleased == event.keyEvent)
+		if (const auto action = vt_keys::button_action(event))
 		{
 			const std::lock_guard<std::mutex> lock(vtEventsMutex);
-			pendingVtKeys.push_back(event.objectID);
+			pendingVtKeys.push_back(*action);
 		}
 	});
 	vtClient->get_vt_change_numeric_value_event_dispatcher().add_listener([this](const isobus::VirtualTerminalClient::VTChangeNumericValueEvent &event) {
@@ -159,6 +153,24 @@ void Application::setup_vt_client()
 	});
 
 	log("VT") << "VT client created; waiting for a VT server on the bus." << std::endl;
+}
+
+void Application::queue_vt_soft_key(const isobus::VirtualTerminalClient::VTKeyEvent &event)
+{
+	const auto action = vt_keys::soft_key_action(event);
+	const bool settingsKey = KeySettings == event.objectID;
+	if (action || settingsKey)
+	{
+		const std::lock_guard<std::mutex> lock(vtEventsMutex);
+		if (action)
+		{
+			pendingVtKeys.push_back(*action);
+		}
+		if (settingsKey)
+		{
+			pendingSettingsKey.push_back({ static_cast<DeveloperMode::KeyActivation>(event.keyEvent), isobus::SystemTiming::get_timestamp_ms() });
+		}
+	}
 }
 
 void Application::update_vt_client()
@@ -421,7 +433,7 @@ void Application::log_vt_capabilities()
 {
 	const auto virtualSoftkeys = vtClient->get_number_virtual_softkeys();
 	const auto physicalSoftkeys = vtClient->get_number_physical_softkeys();
-	log("VT") << "Connected to VT version " << static_cast<int>(vtClient->get_connected_vt_version()) << ": " << describe_vt(*vtClient) << std::endl;
+	log("VT") << "Connected to VT version " << vt_version_text(*vtClient) << ": " << describe_vt(*vtClient) << std::endl;
 	if (virtualSoftkeys < 6)
 	{
 		log("VT") << "WARNING: This object pool requires six virtual softkeys, but the VT reports "
@@ -914,10 +926,7 @@ void Application::update_vt_devices(const UiStatus &status, ClientState *impleme
 	}
 	vtCommands->number(DevImplPicture, picture);
 
-	static constexpr const char *VT_VERSIONS[] = { "2", "3", "4", "5", "6" };
-	const auto version = static_cast<std::size_t>(vtClient->get_connected_vt_version());
-	const std::string vtVersion = version < std::size(VT_VERSIONS) ? VT_VERSIONS[version] : "?";
-	vtCommands->string(DevVtLine1, to_latin1("Address " + std::to_string(vtClient->get_partner_control_function()->get_address()) + " · VT version " + vtVersion), DevVtLine1_LEN);
+	vtCommands->string(DevVtLine1, to_latin1("Address " + std::to_string(vtClient->get_partner_control_function()->get_address()) + " · VT version " + vt_version_text(*vtClient)), DevVtLine1_LEN);
 	vtCommands->string(DevVtLine2, to_latin1("Screen " + std::to_string(vtClient->get_number_x_pixels()) + " × " + std::to_string(vtClient->get_number_y_pixels()) + " · " + std::to_string(vtClient->get_number_virtual_softkeys()) + " soft keys"), DevVtLine2_LEN);
 }
 
