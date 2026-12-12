@@ -3260,7 +3260,7 @@ std::string MyTCServer::format_rate(std::uint16_t ddi, std::int32_t value, std::
 
 	std::ostringstream text;
 	const double magnitude = std::fabs(shown);
-	text << std::fixed << std::setprecision(magnitude >= 100.0 ? 0 : (magnitude >= 10.0 ? 1 : 2)) << shown << " " << unit << (acres ? "/ac" : "/ha");
+	text << std::fixed << std::setprecision(magnitude >= 100.0 ? 0 : (magnitude >= 10.0 ? 1 : 2)) << shown << (unit.empty() ? "" : " ") << unit << (acres ? "/ac" : "/ha");
 	return text.str();
 }
 
