@@ -431,6 +431,8 @@ void Application::setup_task_controller_server()
 	tcServer->set_task_totals_active(true); // stays on for an AOG that never sends PGN 0xF3
 	// the VT's units (Language Command, broadcast), for RateController (0xF5 byte 28)
 	isobus::CANNetworkManager::CANNetwork.add_global_parameter_group_number_callback(static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::LanguageCommand), on_language_command, this);
+	isobus::CANNetworkManager::CANNetwork.add_any_control_function_parameter_group_number_callback(static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::WheelBasedSpeedAndDistance), on_tractor_speed, this);
+	isobus::CANNetworkManager::CANNetwork.add_any_control_function_parameter_group_number_callback(static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::GroundBasedSpeedAndDistance), on_tractor_speed, this);
 	tcFunctionalities = std::make_unique<isobus::ControlFunctionFunctionalities>(tcCF);
 	tcFunctionalities->set_functionality_is_supported(
 	  isobus::ControlFunctionFunctionalities::Functionalities::TaskControllerBasicServer,
@@ -552,6 +554,19 @@ void Application::on_language_command(const isobus::CANMessage &message, void *p
 	    (source->get_NAME().get_function_code() == static_cast<std::uint8_t>(isobus::NAME::Function::VirtualTerminal)))
 	{
 		app->vtUnits = message.get_uint8_at(4);
+	}
+}
+
+// a Tractor ECU's wheel-based or ground-based speed (PGN 65096, 65097): bytes 0-1 in mm/s
+void Application::on_tractor_speed(const isobus::CANMessage &message, void *parent)
+{
+	auto *app = static_cast<Application *>(parent);
+	const auto source = message.get_source_control_function();
+	// Our own TECU sends the test speed in developer mode, which must not end it. A sender without an address claim is not ours
+	if ((nullptr != app) && (8 == message.get_data_length()) &&
+	    ((nullptr == source) || (source->get_type() != isobus::ControlFunction::Type::Internal)))
+	{
+		app->developerMode.set_tractor_speed(message.get_uint16_at(0));
 	}
 }
 
@@ -832,10 +847,12 @@ void Application::set_tecu_speed(std::int32_t value)
 void Application::enter_developer_mode()
 {
 	const bool aogConnected = 0 != lastAogPacketMs && !isobus::SystemTiming::time_expired_ms(lastAogPacketMs, AOG_CONNECTED_MS);
-	if (!developerMode.enter(aogConnected, aogSpeedMmPerS))
+	if (!developerMode.enter(aogConnected, aogSpeedMmPerS, isobus::SystemTiming::get_timestamp_ms()))
 	{
-		developerRefusal = "Stop first: AgOpenGPS reports " + format_speed(aogSpeedMmPerS);
-		log("TC") << "Developer mode refused: AgOpenGPS reports " << format_speed(aogSpeedMmPerS) << std::endl;
+		const std::int32_t tractorSpeed = developerMode.tractor_speed();
+		const std::string reason = (0 != tractorSpeed) ? "the tractor reports " + format_speed(tractorSpeed) : "AgOpenGPS reports " + format_speed(aogSpeedMmPerS);
+		developerRefusal = "Stop first: " + reason;
+		log("TC") << "Developer mode refused: " << reason << std::endl;
 		return;
 	}
 	developerRefusal.clear();
@@ -869,6 +886,31 @@ void Application::feed_developer_demand()
 	lastDeveloperFeedMs = isobus::SystemTiming::get_timestamp_ms();
 }
 
+void Application::update_developer_mode()
+{
+	const std::uint32_t now = isobus::SystemTiming::get_timestamp_ms();
+	developerMode.update_tractor_speed(now);
+	if (!developerMode.is_on())
+	{
+		return;
+	}
+	const std::int32_t tractorSpeed = developerMode.tractor_speed();
+	if (developerMode.should_leave(tractorSpeed))
+	{
+		leave_developer_mode("The tractor reports " + format_speed(tractorSpeed));
+		return;
+	}
+	if (developerMode.is_idle(now))
+	{
+		leave_developer_mode("No key pressed on the VT for 10 minutes");
+		return;
+	}
+	if (isobus::SystemTiming::time_expired_ms(lastDeveloperFeedMs, DeveloperMode::FEED_INTERVAL_MS))
+	{
+		feed_developer_demand();
+	}
+}
+
 namespace
 {
 	// Every periodic transmit is paced by how often update() is called, so warn when a gap passes the threshold.
@@ -897,10 +939,7 @@ bool Application::update()
 
 	udpConnections->handle_incoming_packets();
 	// Before tcServer->update(), like AOG's packets, so a late loop never finds the demand expired
-	if (developerMode.is_on() && isobus::SystemTiming::time_expired_ms(lastDeveloperFeedMs, DeveloperMode::FEED_INTERVAL_MS))
-	{
-		feed_developer_demand();
-	}
+	update_developer_mode();
 
 	if (is_tc_quiet())
 	{
@@ -1459,6 +1498,8 @@ void Application::stop()
 		vtClient->terminate();
 	}
 	isobus::CANNetworkManager::CANNetwork.remove_global_parameter_group_number_callback(static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::LanguageCommand), on_language_command, this);
+	isobus::CANNetworkManager::CANNetwork.remove_any_control_function_parameter_group_number_callback(static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::WheelBasedSpeedAndDistance), on_tractor_speed, this);
+	isobus::CANNetworkManager::CANNetwork.remove_any_control_function_parameter_group_number_callback(static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::GroundBasedSpeedAndDistance), on_tractor_speed, this);
 	if (tcServer)
 	{
 		tcServer->terminate();

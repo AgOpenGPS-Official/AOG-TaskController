@@ -89,6 +89,7 @@ private:
 	void leave_developer_mode(const std::string &reason);
 	/// @brief Gives the TC the developer mode demand, so it counts as current
 	void feed_developer_demand();
+	void update_developer_mode();
 
 	void setup_vt_client();
 	void update_vt_client();
@@ -185,6 +186,7 @@ private:
 	std::uint8_t vtUnitsLogged = 0xFF;
 	std::uint32_t lastVtUnitsRequestMs = 0;
 	static void on_language_command(const isobus::CANMessage &message, void *parent);
+	static void on_tractor_speed(const isobus::CANMessage &message, void *parent);
 	void update_vt_units();
 	std::uint32_t lastRateControllerMs = 0; ///< When RateController's channel info (PGN 0xF4) last came
 	static constexpr std::uint32_t RATE_CONTROLLER_TIMEOUT_MS = 5000; ///< No 0xF4 for this long (RC sends it every 2 s): RC closed, no more 0xF5
