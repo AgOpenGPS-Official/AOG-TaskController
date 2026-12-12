@@ -46,6 +46,7 @@ public:
 	bool size(std::uint16_t id, std::uint16_t w, std::uint16_t h);
 	bool shown(std::uint16_t id, bool visible);
 	bool active_mask(std::uint16_t mask);
+	bool soft_key_mask(std::uint16_t dataMask, std::uint16_t softKeyMask);
 
 	/// Records a value the VT already shows without sending it
 	void remember_number(std::uint16_t id, std::uint32_t value);
@@ -63,5 +64,6 @@ private:
 	std::map<std::uint32_t, std::uint32_t> positions; ///< Key: id << 16 | parent, value: x << 16 | y
 	std::map<std::uint16_t, std::uint32_t> sizes; ///< Value: width << 16 | height
 	std::map<std::uint16_t, bool> visibility;
+	std::map<std::uint16_t, std::uint16_t> softKeyMasks; ///< Key: data mask
 	std::uint16_t activeMask = 0; ///< 0 = not sent yet
 };
