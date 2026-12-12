@@ -604,10 +604,11 @@ UiInputs Application::gather_ui_inputs(ClientState *implement, std::uint64_t imp
 		}
 		inputs.workingWithoutDemand = sectionDemand.is_warned(implementName);
 	}
+	inputs.anySectionAsked = std::find(setpoint.begin(), setpoint.end(), true) != setpoint.end();
 
 	const bool aogConnected = inputs.aogSilentMs && (*inputs.aogSilentMs < AOG_CONNECTED_MS);
 	const bool checking = inputs.sectionControlOn && (inputs.developerMode || (aogConnected && inputs.sectionDemandArriving));
-	inputs.sections = mismatchTracker.update(setpoint, actual, checking, isobus::SystemTiming::get_timestamp_ms());
+	inputs.sections = mismatchTracker.update(setpoint, actual, checking, isobus::SystemTiming::get_timestamp_ms(), inputs.sectionControlOn);
 	return inputs;
 }
 
@@ -627,7 +628,7 @@ void Application::update_vt_pages(bool full)
 	update_vt_sections(status, implement);
 	update_vt_bars(inputs.sections, full);
 	update_vt_events();
-	update_vt_devices(implement, implement ? shown->first : nullptr);
+	update_vt_devices(status, implement, implement ? shown->first : nullptr);
 	update_vt_settings();
 	const bool developer = developerMode.is_on();
 	vtCommands->shown(DeveloperGroup, developer);
@@ -728,12 +729,12 @@ void Application::update_vt_sections(const UiStatus &status, ClientState *implem
 			width = widthMm > 0 ? "Working width " + format_metres(widthMm) : "";
 		}
 	}
-	vtCommands->string(SectionsName, status.implement.text, SectionsName_LEN);
+	vtCommands->string(SectionsName, shorten(status.implement.text, SectionsName_LEN), SectionsName_LEN);
 	vtCommands->string(SectionsOffset, offset, SectionsOffset_LEN);
 	vtCommands->string(SectionsWidth, width, SectionsWidth_LEN);
 	vtCommands->attribute(RowSectionsOnDot, FILL_ATTRIBUTE, fill_for(status.sectionsOn.colour));
 	vtCommands->string(RowSectionsOnValue, status.sectionsOn.text, RowSectionsOnValue_LEN);
-	vtCommands->string(SectionsHint, status.problem.empty() ? (developerMode.is_on() ? "Developer mode: tap a section to switch it." : "Filled is on, empty is off, as the implement reports.") : "", SectionsHint_LEN);
+	vtCommands->string(SectionsHint, status.sectionsHint, SectionsHint_LEN);
 }
 
 void Application::update_vt_bars(const std::vector<SectionView> &views, bool full)
@@ -750,7 +751,7 @@ void Application::update_vt_bars(const std::vector<SectionView> &views, bool ful
 		return;
 	}
 	const bool onHome = MaskHome == vtDataMask;
-	const std::array<std::uint16_t, 4> glyphs = onHome ? std::array<std::uint16_t, 4>{ HomeGlyphOn, HomeGlyphOff, HomeGlyphShouldOn, HomeGlyphShouldOff } : std::array<std::uint16_t, 4>{ SectionsGlyphOn, SectionsGlyphOff, SectionsGlyphShouldOn, SectionsGlyphShouldOff };
+	const std::array<std::uint16_t, 5> glyphs = onHome ? std::array<std::uint16_t, 5>{ HomeGlyphOn, HomeGlyphOff, HomeGlyphShouldOn, HomeGlyphShouldOff, HomeGlyphManual } : std::array<std::uint16_t, 5>{ SectionsGlyphOn, SectionsGlyphOff, SectionsGlyphShouldOn, SectionsGlyphShouldOff, SectionsGlyphManual };
 	for (std::uint8_t i = 0; i < sections; ++i)
 	{
 		// The glyph arrays are in SectionView order
@@ -767,15 +768,15 @@ void Application::layout_vt_bars(std::uint8_t sections)
 	bool ok = true;
 	static constexpr struct
 	{
-		std::uint16_t parent, y, height, glyphOn, glyphOff, glyphShouldOn, glyphShouldOff;
-		std::uint16_t blockOn, blockOff, blockShouldOn, markShouldOn, blockShouldOff, markShouldOff, slot0;
+		std::uint16_t parent, y, height, glyphOn, glyphOff, glyphShouldOn, glyphShouldOff, glyphManual;
+		std::uint16_t blockOn, blockOff, blockShouldOn, markShouldOn, blockShouldOff, markShouldOff, blockManual, slot0;
 	} bars[] = {
-		{ MaskHome, 306, 30, HomeGlyphOn, HomeGlyphOff, HomeGlyphShouldOn, HomeGlyphShouldOff, HomeGlyphOnBlock, HomeGlyphOffBlock, HomeGlyphShouldOnBlock, HomeGlyphShouldOnMark, HomeGlyphShouldOffBlock, HomeGlyphShouldOffMark, HomeSlot0 },
-		{ MaskSections, 166, 40, SectionsGlyphOn, SectionsGlyphOff, SectionsGlyphShouldOn, SectionsGlyphShouldOff, SectionsGlyphOnBlock, SectionsGlyphOffBlock, SectionsGlyphShouldOnBlock, SectionsGlyphShouldOnMark, SectionsGlyphShouldOffBlock, SectionsGlyphShouldOffMark, SectionsSlot0 }
+		{ MaskHome, 306, 30, HomeGlyphOn, HomeGlyphOff, HomeGlyphShouldOn, HomeGlyphShouldOff, HomeGlyphManual, HomeGlyphOnBlock, HomeGlyphOffBlock, HomeGlyphShouldOnBlock, HomeGlyphShouldOnMark, HomeGlyphShouldOffBlock, HomeGlyphShouldOffMark, HomeGlyphManualBlock, HomeSlot0 },
+		{ MaskSections, 166, 40, SectionsGlyphOn, SectionsGlyphOff, SectionsGlyphShouldOn, SectionsGlyphShouldOff, SectionsGlyphManual, SectionsGlyphOnBlock, SectionsGlyphOffBlock, SectionsGlyphShouldOnBlock, SectionsGlyphShouldOnMark, SectionsGlyphShouldOffBlock, SectionsGlyphShouldOffMark, SectionsGlyphManualBlock, SectionsSlot0 }
 	};
 	for (const auto &bar : bars)
 	{
-		for (const std::uint16_t glyph : { bar.glyphOn, bar.glyphOff, bar.glyphShouldOn, bar.glyphShouldOff })
+		for (const std::uint16_t glyph : { bar.glyphOn, bar.glyphOff, bar.glyphShouldOn, bar.glyphShouldOff, bar.glyphManual })
 		{
 			ok &= vtCommands->size(glyph, width, bar.height);
 		}
@@ -785,6 +786,7 @@ void Application::layout_vt_bars(std::uint8_t sections)
 		ok &= vtCommands->size(bar.blockShouldOff, width, bar.height - 6);
 		ok &= vtCommands->size(bar.markShouldOn, width, 4);
 		ok &= vtCommands->size(bar.markShouldOff, width, 4);
+		ok &= vtCommands->size(bar.blockManual, width, bar.height);
 		ok &= vtCommands->attribute(bar.blockOff, LINE_ATTRIBUTE, width >= 8 ? LineGrey2 : LineGrey1);
 		ok &= vtCommands->attribute(bar.blockShouldOn, LINE_ATTRIBUTE, width >= 8 ? LineRed2 : LineRed1);
 		for (std::uint8_t i = 0; i < MAX_UI_SECTIONS; ++i)
@@ -843,7 +845,7 @@ void Application::update_vt_events()
 	}
 }
 
-void Application::update_vt_devices(ClientState *implement, const std::shared_ptr<isobus::ControlFunction> &implementCF)
+void Application::update_vt_devices(const UiStatus &status, ClientState *implement, const std::shared_ptr<isobus::ControlFunction> &implementCF)
 {
 	const bool tcOk = tcCF && tcCF->get_address_valid() && tcCF->get_address() == PREFERRED_TC_ADDRESS;
 	vtCommands->attribute(DevTcDot, FILL_ATTRIBUTE, fill_for(tcOk ? UiColour::Green : UiColour::Red));
@@ -879,9 +881,10 @@ void Application::update_vt_devices(ClientState *implement, const std::shared_pt
 		{
 			software = std::static_pointer_cast<isobus::task_controller_object::DeviceObject>(device)->get_software_version();
 		}
-		vtCommands->attribute(DevImplDot, FILL_ATTRIBUTE, FillGreen);
+		const bool atFault = UiColour::Red == status.sectionControl.colour;
+		vtCommands->attribute(DevImplDot, FILL_ATTRIBUTE, fill_for(atFault ? UiColour::Red : UiColour::Green));
 		vtCommands->string(DevImplName, to_latin1(derive_implement_details(*implement).displayName), DevImplName_LEN);
-		vtCommands->string(DevImplLine1, to_latin1("Connected to this task controller · address " + std::to_string(implementCF->get_address())), DevImplLine1_LEN);
+		vtCommands->string(DevImplLine1, to_latin1((atFault ? status.sectionControl.text : std::string("Connected to this task controller")) + " · address " + std::to_string(implementCF->get_address())), DevImplLine1_LEN);
 		vtCommands->string(DevImplLine2, to_latin1(std::string(device_class_name(deviceClass)) + " · " + std::to_string(implement->get_number_of_sections()) + (1 == implement->get_number_of_sections() ? " section" : " sections") + (software.empty() ? "" : " · software " + software)), DevImplLine2_LEN);
 		switch (deviceClass)
 		{

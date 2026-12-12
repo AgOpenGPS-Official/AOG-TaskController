@@ -27,6 +27,7 @@ protected:
 		in.sectionCount = 6;
 		in.sections.assign(6, SectionView::Off);
 		in.sectionControlOn = true;
+		in.anySectionAsked = true;
 		in.aogSubnet = "192.168.5";
 		return in;
 	}
@@ -77,6 +78,8 @@ protected:
 		EXPECT_TRUE(status.problem.size() <= ProblemText_LEN) << label;
 		EXPECT_TRUE(lines_fit(status.homeHint, HomeHint_COLS)) << label;
 		EXPECT_TRUE(status.homeHint.size() <= HomeHint_LEN) << label;
+		EXPECT_TRUE(lines_fit(status.sectionsHint, SectionsHint_COLS)) << label;
+		EXPECT_TRUE(status.sectionsHint.size() <= SectionsHint_LEN) << label;
 	}
 };
 
@@ -198,6 +201,19 @@ TEST_F(UiStatusTest, SectionsOnRow)
 	check_row(compute_ui_status(in).sectionsOn, "None connected", UiColour::Grey, "no implement");
 }
 
+TEST_F(UiStatusTest, ManualSections)
+{
+	UiInputs in = working_inputs();
+	in.sectionControlOn = false;
+	in.aogSilentMs = 8000;
+	in.sections[0] = SectionView::Manual;
+	in.sections[1] = SectionView::Manual;
+	const UiStatus status = compute_ui_status(in);
+	EXPECT_EQ(2, status.sectionsReportedOn) << "manual sections count as on";
+	check_row(status.sectionsOn, "2 of 6", UiColour::Green, "manual sections are counted");
+	EXPECT_FALSE(status.alarm) << "no alarm with section control off";
+}
+
 TEST_F(UiStatusTest, Header)
 {
 	UiInputs in = working_inputs();
@@ -239,19 +255,19 @@ TEST_F(UiStatusTest, ProblemOrder)
 	EXPECT_EQ("", compute_ui_status(in).problem) << "no problem";
 
 	in.tecuClaimFailed = true;
-	EXPECT_EQ("The Tractor ECU could not claim\naddress 240. Implements get no\nspeed from this task controller.", compute_ui_status(in).problem) << "TECU";
+	EXPECT_EQ("The Tractor ECU could not claim\naddress 240. Implements get no\nspeed from this task controller.\nSee the Devices page.", compute_ui_status(in).problem) << "TECU";
 	in.aogSilentMs = 8000;
 	EXPECT_EQ("AgOpenGPS stopped sending.\nCheck AgIO and the network cable.", compute_ui_status(in).problem) << "lost beats TECU";
 	in.workingWithoutDemand = true;
 	EXPECT_EQ("The implement is working, but\nAgOpenGPS asks for no sections.\nIs section Auto on in AgOpenGPS?", compute_ui_status(in).problem) << "working without demand beats lost";
 	in.sections[2] = SectionView::ShouldBeOn;
-	EXPECT_EQ("Section 3 reports off, but\nAgOpenGPS asks for it on. Check\nthe implement's section switches.", compute_ui_status(in).problem) << "mismatch beats working without demand";
+	EXPECT_EQ("Section 3 reports off, but\nAgOpenGPS asks for it on. Check\nthe implement's section switches.\nSee the Devices page.", compute_ui_status(in).problem) << "mismatch beats working without demand";
 	in.sections[0] = SectionView::On;
 	EXPECT_EQ("AgOpenGPS stopped sending.\nImplement reports 1 section on.\nCheck AgIO and the cable.", compute_ui_status(in).problem) << "lost with a section on beats mismatch";
 	in.sections[1] = SectionView::On;
 	EXPECT_EQ("AgOpenGPS stopped sending.\nImplement reports 2 sections on.\nCheck AgIO and the cable.", compute_ui_status(in).problem) << "lost with two sections on";
 	in.tcAddressOk = false;
-	EXPECT_EQ("This task controller could not\nclaim address 247. Another device\nmay use it.", compute_ui_status(in).problem) << "TC address beats everything";
+	EXPECT_EQ("This task controller could not\nclaim address 247. Another device\nmay use it.\nSee the Devices page.", compute_ui_status(in).problem) << "TC address beats everything";
 
 	in = working_inputs();
 	in.aogSilentMs.reset();
@@ -262,31 +278,31 @@ TEST_F(UiStatusTest, MismatchText)
 {
 	UiInputs in = working_inputs();
 	in.sections[2] = SectionView::ShouldBeOn;
-	EXPECT_EQ("Section 3 reports off, but\nAgOpenGPS asks for it on. Check\nthe implement's section switches.", compute_ui_status(in).problem) << "one section, should be on";
+	EXPECT_EQ("Section 3 reports off, but\nAgOpenGPS asks for it on. Check\nthe implement's section switches.\nSee the Devices page.", compute_ui_status(in).problem) << "one section, should be on";
 
 	in.sections[4] = SectionView::ShouldBeOn;
-	EXPECT_EQ("Sections 3, 5 report off, but\nAgOpenGPS asks for them on. Check\nthe implement's section switches.", compute_ui_status(in).problem) << "two sections";
+	EXPECT_EQ("Sections 3, 5 report off, but\nAgOpenGPS asks for them on. Check\nthe implement's section switches.\nSee the Devices page.", compute_ui_status(in).problem) << "two sections";
 
 	in.sections[0] = SectionView::ShouldBeOn;
 	in.sections[5] = SectionView::ShouldBeOn;
-	EXPECT_EQ("4 sections report off, but\nAgOpenGPS asks for them on. Check\nthe implement's section switches.", compute_ui_status(in).problem) << "four sections";
+	EXPECT_EQ("4 sections report off, but\nAgOpenGPS asks for them on. Check\nthe implement's section switches.\nSee the Devices page.", compute_ui_status(in).problem) << "four sections";
 
 	in = working_inputs();
 	in.sections[0] = SectionView::ShouldBeOn;
 	in.sections[2] = SectionView::ShouldBeOn;
 	in.sections[4] = SectionView::ShouldBeOn;
-	EXPECT_EQ("3 sections report off, but\nAgOpenGPS asks for them on. Check\nthe implement's section switches.", compute_ui_status(in).problem) << "exactly three sections";
+	EXPECT_EQ("3 sections report off, but\nAgOpenGPS asks for them on. Check\nthe implement's section switches.\nSee the Devices page.", compute_ui_status(in).problem) << "exactly three sections";
 
 	in = working_inputs();
 	in.sections[2] = SectionView::ShouldBeOff;
 	in.sections[4] = SectionView::ShouldBeOff;
-	EXPECT_EQ("Sections 3, 5 report on, but\nAgOpenGPS asks for them off. Check\nthe implement's section switches.", compute_ui_status(in).problem) << "two sections, should be off";
+	EXPECT_EQ("Sections 3, 5 report on, but\nAgOpenGPS asks for them off. Check\nthe implement's section switches.\nSee the Devices page.", compute_ui_status(in).problem) << "two sections, should be off";
 
 	in = working_inputs();
 	in.sections[1] = SectionView::ShouldBeOff;
-	EXPECT_EQ("Section 2 reports on, but\nAgOpenGPS asks for it off. Check\nthe implement's section switches.", compute_ui_status(in).problem) << "one section, should be off";
+	EXPECT_EQ("Section 2 reports on, but\nAgOpenGPS asks for it off. Check\nthe implement's section switches.\nSee the Devices page.", compute_ui_status(in).problem) << "one section, should be off";
 	in.sections[0] = SectionView::ShouldBeOn;
-	EXPECT_EQ("Section 1 reports off, but\nAgOpenGPS asks for it on. Check\nthe implement's section switches.", compute_ui_status(in).problem) << "the lowest section picks the kind";
+	EXPECT_EQ("Section 1 reports off, but\nAgOpenGPS asks for it on. Check\nthe implement's section switches.\nSee the Devices page.", compute_ui_status(in).problem) << "the lowest section picks the kind";
 }
 
 TEST_F(UiStatusTest, DeveloperMode)
@@ -304,26 +320,94 @@ TEST_F(UiStatusTest, DeveloperMode)
 	expect_texts_fit(in, "developer hint");
 
 	in.sections[2] = SectionView::ShouldBeOn;
-	EXPECT_EQ("Section 3 reports off, but\nthe task controller asks for\nit on. Check the implement's\nsection switches.", compute_ui_status(in).problem);
+	EXPECT_EQ("Section 3 reports off, but\nthe task controller asks for\nit on. Check the implement's\nsection switches.\nSee the Devices page.", compute_ui_status(in).problem);
 	in.sections[4] = SectionView::ShouldBeOn;
-	EXPECT_EQ("Sections 3, 5 report off, but\nthe task controller asks for\nthem on. Check the implement's\nsection switches.", compute_ui_status(in).problem);
+	EXPECT_EQ("Sections 3, 5 report off, but\nthe task controller asks for\nthem on. Check the implement's\nsection switches.\nSee the Devices page.", compute_ui_status(in).problem);
 	expect_texts_fit(in, "developer mismatch");
 }
 
 TEST_F(UiStatusTest, Hint)
 {
+	const std::string none = "Sections are off: AgOpenGPS asks for none\n(slow, reversing or already covered).";
 	UiInputs in = working_inputs();
-	EXPECT_EQ("Sections follow AgOpenGPS.", compute_ui_status(in).homeHint) << "following";
+	UiStatus status = compute_ui_status(in);
+	EXPECT_EQ("Sections follow AgOpenGPS.", status.homeHint) << "following, home";
+	EXPECT_EQ("Filled is on, empty is off, as the implement reports.", status.sectionsHint) << "following, sections";
+
+	in.anySectionAsked = false;
+	status = compute_ui_status(in);
+	EXPECT_EQ(none, status.homeHint) << "none asked, home";
+	EXPECT_EQ(none, status.sectionsHint) << "none asked, sections";
+	in.sections[2] = SectionView::On;
+	status = compute_ui_status(in);
+	EXPECT_EQ("Sections follow AgOpenGPS.", status.homeHint) << "none asked while one still reports on, home";
+	EXPECT_EQ("Filled is on, empty is off, as the implement reports.", status.sectionsHint) << "none asked while one still reports on, sections";
+	in.sections[2] = SectionView::Off;
+	in.anySectionAsked = true;
+
+	const std::string noField = "Open a field in AgOpenGPS to start.";
 	in.sectionDemandArriving = false;
-	EXPECT_EQ("Open a field in AgOpenGPS to start.", compute_ui_status(in).homeHint) << "no PGN 229";
+	status = compute_ui_status(in);
+	EXPECT_EQ(noField, status.homeHint) << "no PGN 229, home";
+	EXPECT_EQ(noField, status.sectionsHint) << "no PGN 229, sections";
+
+	const std::string off = "Section control is off: the implement's own\nswitches decide. Turn it on in AgOpenGPS.";
 	in.sectionControlOn = false;
-	EXPECT_EQ("Turn section control on in AgOpenGPS.", compute_ui_status(in).homeHint) << "section control off";
+	status = compute_ui_status(in);
+	EXPECT_EQ(off, status.homeHint) << "section control off, home";
+	EXPECT_EQ(off, status.sectionsHint) << "section control off, sections";
+
+	const std::string noImplement = "Waiting for an implement to connect.";
 	in.implementPresent = false;
-	EXPECT_EQ("Waiting for an implement to connect.", compute_ui_status(in).homeHint) << "no implement";
+	status = compute_ui_status(in);
+	EXPECT_EQ(noImplement, status.homeHint) << "no implement, home";
+	EXPECT_EQ(noImplement, status.sectionsHint) << "no implement, sections";
+
+	const std::string waiting = "Waiting for AgOpenGPS on 192.168.5.x.\nCheck that AgIO is running.";
 	in.aogSilentMs.reset();
-	EXPECT_EQ("Waiting for AgOpenGPS on 192.168.5.x.\nCheck that AgIO is running.", compute_ui_status(in).homeHint) << "never seen";
+	status = compute_ui_status(in);
+	EXPECT_EQ(waiting, status.homeHint) << "never seen, home";
+	EXPECT_EQ(waiting, status.sectionsHint) << "never seen, sections";
+
 	in.aogSilentMs = 8000;
-	EXPECT_EQ("", compute_ui_status(in).homeHint) << "no hint while a problem shows";
+	status = compute_ui_status(in);
+	EXPECT_EQ("", status.homeHint) << "no home hint while a problem shows";
+	EXPECT_EQ("", status.sectionsHint) << "no sections hint while a problem shows";
+}
+
+TEST_F(UiStatusTest, DeveloperHint)
+{
+	const std::string off = "Developer mode: section control is off,\nthe implement's own switches decide.";
+	const std::string none = "Developer mode: the task controller asks\nfor no sections. Tap one on the Sections page.";
+	UiInputs in = working_inputs();
+	in.developerMode = true;
+	UiStatus status = compute_ui_status(in);
+	EXPECT_EQ("Developer mode: AgOpenGPS sections\nand speed are ignored.", status.homeHint) << "ignored, home";
+	EXPECT_EQ("Developer mode: tap a section to switch it.", status.sectionsHint) << "tap, sections";
+
+	in.anySectionAsked = false;
+	status = compute_ui_status(in);
+	EXPECT_EQ(none, status.homeHint) << "none asked, home";
+	EXPECT_EQ(none, status.sectionsHint) << "none asked, sections";
+
+	in.sectionControlOn = false;
+	status = compute_ui_status(in);
+	EXPECT_EQ(off, status.homeHint) << "section control off beats none asked, home";
+	EXPECT_EQ(off, status.sectionsHint) << "section control off beats none asked, sections";
+
+	in.implementPresent = false;
+	status = compute_ui_status(in);
+	EXPECT_EQ("Developer mode: AgOpenGPS sections\nand speed are ignored.", status.homeHint) << "no implement, home";
+	EXPECT_EQ("Developer mode: tap a section to switch it.", status.sectionsHint) << "no implement, sections";
+}
+
+TEST_F(UiStatusTest, SectionsHint)
+{
+	UiInputs in = working_inputs();
+	in.tecuClaimFailed = true;
+	const UiStatus status = compute_ui_status(in);
+	EXPECT_EQ("", status.homeHint) << "home hint hidden by a problem";
+	EXPECT_EQ("", status.sectionsHint) << "sections hint hidden by a problem";
 }
 
 TEST_F(UiStatusTest, Alarm)
@@ -381,6 +465,8 @@ TEST_F(UiStatusTest, Tracker)
 	EXPECT_EQ(SectionView::Off, unchecked.update(on, off, true, 4002)[0]) << "the timer was reset";
 	EXPECT_EQ(SectionView::Off, unchecked.update(on, off, true, 7001)[0]) << "3 s minus 1 ms after the reset";
 	EXPECT_EQ(SectionView::ShouldBeOn, unchecked.update(on, off, true, 7002)[0]) << "3 s after the reset";
+	EXPECT_EQ(SectionView::Manual, unchecked.update(off, on, false, 8000, false)[0]) << "section control off: on is Manual";
+	EXPECT_EQ(SectionView::Off, unchecked.update(off, off, false, 8001, false)[0]) << "section control off: off stays Off";
 
 	SectionMismatchTracker shortSetpoint;
 	const auto views = shortSetpoint.update({}, { true, false }, true, 0);
@@ -460,6 +546,12 @@ TEST_F(UiStatusTest, TextHelpers)
 	EXPECT_EQ("?x", to_latin1("\xF0\x9F\x98\x80x")) << "four-byte sequence";
 	EXPECT_EQ("?", to_latin1("\x80")) << "stray continuation byte";
 	EXPECT_EQ("??", to_latin1("\xE6\x92")) << "truncated three-byte sequence";
+
+	EXPECT_EQ("Planter", shorten("Planter", 15)) << "short name unchanged";
+	EXPECT_EQ("Fifteen chars!!", shorten("Fifteen chars!!", 15)) << "name of exactly the capacity unchanged";
+	EXPECT_EQ("Twelve row pl..", shorten("Twelve row planter", 15)) << "long name cut with ..";
+	EXPECT_EQ(".", shorten("Planter", 1)) << "capacity 1";
+	EXPECT_EQ("", shorten("Planter", 0)) << "capacity 0";
 
 	EXPECT_EQ("9.0 km/h", format_speed(2500)) << "9.0 km/h";
 	EXPECT_EQ("Rev 3.0 km/h", format_speed(-833)) << "reverse";
@@ -577,8 +669,22 @@ TEST_F(UiStatusTest, Capacity)
 
 	in.sectionDemandArriving = false;
 	expect_texts_fit(in, "waiting for a field");
+	in.sectionDemandArriving = true;
 	in.sectionControlOn = false;
 	expect_texts_fit(in, "section control off");
+	in.sectionControlOn = true;
+	in.anySectionAsked = false;
+	expect_texts_fit(in, "none asked");
+	in.developerMode = true;
+	expect_texts_fit(in, "developer, none asked");
+	in.sectionControlOn = false;
+	expect_texts_fit(in, "developer, section control off");
+	in.sections.assign(64, SectionView::ShouldBeOn);
+	expect_texts_fit(in, "developer, 64 sections should be on");
+	in.sections.assign(64, SectionView::Off);
+	in.developerMode = false;
+	in.anySectionAsked = true;
+	in.sectionDemandArriving = false;
 	in.implementPresent = false;
 	expect_texts_fit(in, "no implement");
 	in.aogSilentMs.reset();
