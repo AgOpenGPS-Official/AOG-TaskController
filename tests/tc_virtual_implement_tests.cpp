@@ -2253,6 +2253,54 @@ TEST_F(RateImplement, WarningLineShowsTheFirstProblem)
 	EXPECT_EQ("", warning());
 }
 
+// An element turned off on the implement (158 = 3, not installed) is "Disabled", not "Refused": Ask again can't undo it.
+TEST_F(RateImplement, NotInstalledShowsDisabled)
+{
+	start({ .bins = { { .ddi = 6, .own158 = true }, { .ddi = 1, .own158 = true } } });
+	set_implement_keeps(bin(2), DDI_RX_STATE, 3);
+	set_rate(1, 1000);
+	set_rate(2, 500);
+	pump(5000);
+	ASSERT_EQ(RxState::Active, state_of(bin(1)));
+
+	const auto row = row_of(bin(2));
+	EXPECT_TRUE(row.notInstalled);
+	EXPECT_EQ("Disabled", row.now);
+	EXPECT_EQ("Bin 2: turned off on the implement. Turn it on there.", row.hint);
+	EXPECT_FALSE(row.canAskAgain);
+	EXPECT_EQ(row.hint, warning());
+	EXPECT_EQ(0u, tc->ask_again_all()) << "nothing to ask again";
+
+	set_implement_keeps(bin(2), DDI_RX_STATE, -1); // turned on again on the implement
+	set_implement_state(bin(2), DDI_RX_STATE, 0);
+	pump(3000);
+	EXPECT_NE("Disabled", row_of(bin(2)).now);
+}
+
+// #168: a page shows a pressed row's hint, so a row that needs a source has its own, while the warning line keeps its
+// order (Bin 1's refusal first).
+TEST_F(RateImplement, RowWithASetupProblemHasItsOwnHint)
+{
+	start({ .bins = { { .ddi = 6, .own158 = true }, { .ddi = 1, .own158 = true } } });
+	tc->update_rate_channel_info(3, 1, "Product 3"); // a second volume source: Bin 2 on Auto finds two
+	rc[3].ddi = 1;
+	set_implement_keeps(bin(1), DDI_RX_STATE, 0);
+	set_rate(1, 1000);
+	pump(5000);
+	ASSERT_EQ(RxState::Refused, state_of(bin(1)));
+
+	EXPECT_EQ("Bin 2: choose a source", row_of(bin(2)).hint);
+	EXPECT_EQ(row_of(bin(1)).hint, warning()) << "the refusal still comes first";
+	EXPECT_NE(row_of(bin(1)).hint, row_of(bin(2)).hint);
+
+	ASSERT_EQ(RateAssignResult::Done, assign(bin(2), 1, RateAssignMode::Source, 4)); // source 4 isn't announced
+	EXPECT_EQ("Bin 2: source 4 not available", row_of(bin(2)).hint);
+	EXPECT_EQ(row_of(bin(1)).hint, warning()) << "the refusal still comes first";
+
+	ASSERT_EQ(RateAssignResult::Done, assign(bin(2), 1, RateAssignMode::Source, 3));
+	EXPECT_EQ("", row_of(bin(2)).hint) << "an available source chosen: no hint";
+}
+
 // All-off and the developer-mode demand on the 18-section condensed pool.
 class SectionOverrides : public VirtualImplement
 {

@@ -3329,6 +3329,10 @@ bool MyTCServer::can_ask_again(ClientState &state, const RateElement &element) c
 	{
 		return false;
 	}
+	if (element.has158 && (state.get_rx_groups()[element.rxElement].reported == 3))
+	{
+		return false; // not installed (turned off on the implement): asking again gets 3 again
+	}
 	const RateChannel &rate = rateChannels[element.channel - 1];
 	return rate.vrOn && !rate.lost && (rate.offMap || ((rate.lastReceivedMs != 0) && (rate.ddi == element.ddi)));
 }
@@ -3416,6 +3420,13 @@ void MyTCServer::rate_row_texts(ClientState &state, const RateElement &element, 
 
 	row.now = "--";
 	row.hint.clear();
+	if (row.notInstalled)
+	{
+		// the implement reports 158 = 3 (e.g. the element turned off on its own screen): not a refusal "Ask again" can undo
+		row.now = "Disabled";
+		row.hint = who + "turned off on the implement. Turn it on there.";
+		return;
+	}
 	if ((element.channel == 0) && (element.rxState == RxState::Off))
 	{
 		return; // no source: None, a chosen source not available, or Auto finding none (the warning line says which)
@@ -3580,6 +3591,21 @@ RateAssignmentSnapshot MyTCServer::get_rate_assignments(std::uint8_t vtUnits)
 	if (snapshot.rows.empty())
 	{
 		snapshot.warning = "No implement rate elements";
+	}
+
+	// the setup problems are each row's own hint too (a chosen source not available, Auto with several sources of its
+	// type), so a page that shows the hint of a pressed row can show them; filled after the warning line, which keeps
+	// its order (a row's problem before a setup problem)
+	for (auto &row : snapshot.rows)
+	{
+		if (row.hint.empty() && (row.mode == RateAssignMode::Source) && (row.resolved == 0))
+		{
+			row.hint = row.label + ": source " + std::to_string(row.source) + " not available";
+		}
+		else if (row.hint.empty() && (row.mode == RateAssignMode::Auto) && (row.autoCandidates > 1))
+		{
+			row.hint = row.label + ": choose a source";
+		}
 	}
 
 	// the generation moves only when something a page shows changed

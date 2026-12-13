@@ -88,7 +88,7 @@ struct RateAssignmentRow
 	bool canAskAgain = false; ///< Refused or no reply, with a rate to ask for: ask_again() acts on it
 	std::uint8_t share = 100; ///< % of its source's rate (only with a chosen source)
 	std::string now; ///< What it is on, e.g. "Map 120 kg/ha", "Default 100 kg/ha", "Own rate", "Refused", "--"
-	std::string hint; ///< What happened and what to do, prefixed with the label; empty in normal states
+	std::string hint; ///< What happened and what to do, prefixed with the label; also the setup problems "<label>: source n not available" and "<label>: choose a source"; empty in normal states
 };
 
 /// @brief Everything a rate source page needs, copied under the clients lock
