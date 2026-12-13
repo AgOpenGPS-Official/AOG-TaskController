@@ -40,7 +40,12 @@ struct RatePage
 /// @brief Works out the rows of one page, the warning line and whether any row, on any page, can be asked again
 /// @param page clamped to the last page
 /// @param refusal why the last source change was refused, shown before any other warning; empty when it wasn't
-RatePage compute_rate_page(const RateAssignmentSnapshot &snapshot, std::size_t page, const std::string &refusal);
+/// @param pressedHint the hint of the row the operator pressed, shown before the TC's warning; empty when there is none
+RatePage compute_rate_page(const RateAssignmentSnapshot &snapshot, std::size_t page, const std::string &refusal, const std::string &pressedHint);
+
+/// @brief Finds the same element and rate type in a newer snapshot
+/// @returns nullptr when it is gone
+const RateAssignmentRow *find_rate_row(const RateAssignmentSnapshot &snapshot, const RateAssignmentRow &row);
 
 /// @brief The choice a press moves to: None, Auto, the available sources by id, back to None
 /// @returns the next choice; a source that is no longer available moves on to the next higher available id, else None

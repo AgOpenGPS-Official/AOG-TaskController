@@ -130,15 +130,16 @@
 #define RateType0 10472
 #define RateSource0 10480
 #define RateNow0 10488
-#define RateSourceButton0 10496
-#define RateRow0 10504
-#define RatePrev 10513
-#define RateNext 10515
-#define RatePageText 10516
-#define RatePaging 10517
-#define RateAskAgain 10519
-#define RateAskAgainGroup 10520
-#define RateWarning 10521
+#define RateElementButton0 10496
+#define RateSourceButton0 10504
+#define RateRow0 10512
+#define RatePrev 10521
+#define RateNext 10523
+#define RatePageText 10524
+#define RatePaging 10525
+#define RateAskAgain 10527
+#define RateAskAgainGroup 10528
+#define RateWarning 10529
 #define MaskRate 1005
 
 #define HeaderStatus_LEN 10
@@ -204,5 +205,6 @@
 #define RateType0_COUNT 8
 #define RateSource0_COUNT 8
 #define RateNow0_COUNT 8
+#define RateElementButton0_COUNT 8
 #define RateSourceButton0_COUNT 8
 #define RateRow0_COUNT 8

@@ -39,9 +39,9 @@ protected:
 		snapshot.sources.push_back(added);
 	}
 
-	RatePage page(std::size_t index = 0, const std::string &refusal = "") const
+	RatePage page(std::size_t index = 0, const std::string &refusal = "", const std::string &pressedHint = "") const
 	{
-		return compute_rate_page(snapshot, index, refusal);
+		return compute_rate_page(snapshot, index, refusal, pressedHint);
 	}
 
 	RateRowText first_row() const
@@ -151,7 +151,32 @@ TEST_F(RatePageTest, WarningOrder)
 
 	snapshot.warning = "Choose a source for D\xC3\xBCnger";
 	EXPECT_EQ("Choose a source for D\xFCnger", page().warning) << "the TC's warning as ISO 8859-1";
-	EXPECT_EQ("Not changed", page(0, "Not changed").warning) << "the refusal comes first";
+	EXPECT_EQ("D\xFCnger 2: refused", page(0, "", "D\xC3\xBCnger 2: refused").warning) << "the pressed row's hint before the TC's warning";
+	EXPECT_EQ("Not changed", page(0, "Not changed", "D\xC3\xBCnger 2: refused").warning) << "the refusal comes first";
+}
+
+TEST_F(RatePageTest, FindsThePressedRow)
+{
+	row(VOLUME, "A");
+	row(MASS, "B");
+	row(MASS, "C");
+	RateAssignmentRow pressed = snapshot.rows[1];
+	snapshot.rows.erase(snapshot.rows.begin());
+	snapshot.rows[0].hint = "now refused";
+
+	const RateAssignmentRow *found = find_rate_row(snapshot, pressed);
+	ASSERT_NE(nullptr, found) << "the row moved up one place";
+	EXPECT_EQ("now refused", found->hint) << "the newer snapshot's row, not the copy";
+
+	RateAssignmentRow otherType = pressed;
+	otherType.ddi = VOLUME;
+	EXPECT_EQ(nullptr, find_rate_row(snapshot, otherType)) << "same element, other rate type";
+
+	RateAssignmentRow otherClient = pressed;
+	otherClient.clientName = 2;
+	EXPECT_EQ(nullptr, find_rate_row(snapshot, otherClient)) << "other implement";
+
+	EXPECT_EQ(nullptr, find_rate_row(snapshot, RateAssignmentRow())) << "nothing pressed";
 }
 
 TEST_F(RatePageTest, AskAgain)

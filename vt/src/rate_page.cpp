@@ -60,11 +60,15 @@ namespace
 		return found != sources.end() && !found->name.empty() ? id + " " + to_latin1(found->name) : id;
 	}
 
-	std::string warning_text(const RateAssignmentSnapshot &snapshot, const std::string &refusal)
+	std::string warning_text(const RateAssignmentSnapshot &snapshot, const std::string &refusal, const std::string &pressedHint)
 	{
 		if (!refusal.empty())
 		{
 			return refusal;
+		}
+		if (!pressedHint.empty())
+		{
+			return to_latin1(pressedHint);
 		}
 		if (!snapshot.warning.empty())
 		{
@@ -74,7 +78,7 @@ namespace
 	}
 } // namespace
 
-RatePage compute_rate_page(const RateAssignmentSnapshot &snapshot, std::size_t page, const std::string &refusal)
+RatePage compute_rate_page(const RateAssignmentSnapshot &snapshot, std::size_t page, const std::string &refusal, const std::string &pressedHint)
 {
 	const std::vector<RateAssignmentRow> &rows = snapshot.rows;
 	RatePage result;
@@ -86,9 +90,17 @@ RatePage compute_rate_page(const RateAssignmentSnapshot &snapshot, std::size_t p
 	{
 		result.rows.push_back({ element_text(rows[i]), type_text(rows[i].ddi), source_text(rows[i], snapshot.sources), to_latin1(rows[i].now) });
 	}
-	result.warning = warning_text(snapshot, refusal);
+	result.warning = warning_text(snapshot, refusal, pressedHint);
 	result.canAskAgain = std::any_of(rows.begin(), rows.end(), [](const RateAssignmentRow &row) { return row.canAskAgain; });
 	return result;
+}
+
+const RateAssignmentRow *find_rate_row(const RateAssignmentSnapshot &snapshot, const RateAssignmentRow &row)
+{
+	const auto found = std::find_if(snapshot.rows.begin(), snapshot.rows.end(), [&](const RateAssignmentRow &candidate) {
+		return candidate.clientName == row.clientName && candidate.elementNumber == row.elementNumber && candidate.ddi == row.ddi;
+	});
+	return found != snapshot.rows.end() ? &*found : nullptr;
 }
 
 RateSourceChoice next_rate_source(const RateAssignmentRow &row, const std::vector<RateSourceInfo> &sources)

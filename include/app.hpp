@@ -268,6 +268,7 @@ private:
 	bool alarmRaisedThisLoss = false;
 	std::size_t ratePage = 0;
 	std::vector<RateAssignmentRow> rateShown; ///< The rows as last sent, so a press acts on the row the operator saw
+	RateAssignmentRow ratePressed; ///< The row whose hint the operator asked for, ddi 0 when none
 	std::string rateRefusal; ///< Why the last source change was refused, empty when it wasn't
 	std::uint32_t rateRefusedMs = 0;
 	SectionMismatchTracker mismatchTracker;

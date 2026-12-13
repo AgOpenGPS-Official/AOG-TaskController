@@ -286,9 +286,11 @@ void Application::handle_vt_soft_key(std::uint16_t objectID)
 			{
 				--ratePage;
 			}
+			ratePressed = RateAssignmentRow();
 			break;
 		case RateNext:
 			++ratePage;
+			ratePressed = RateAssignmentRow();
 			break;
 		case RateAskAgain:
 			tcServer->ask_again_all();
@@ -316,6 +318,14 @@ void Application::handle_vt_soft_key(std::uint16_t objectID)
 					developerMode.toggle_section(section);
 					feed_developer_demand();
 					log("VT") << "Developer mode: section " << section + 1 << (developerMode.demand()[section] ? " on" : " off") << std::endl;
+				}
+			}
+			else if (objectID >= RateElementButton0 && objectID < RateElementButton0 + RATE_ROWS_PER_PAGE)
+			{
+				const std::size_t row = objectID - RateElementButton0;
+				if (row < rateShown.size())
+				{
+					ratePressed = rateShown[row];
 				}
 			}
 			else if (objectID >= RateSourceButton0 && objectID < RateSourceButton0 + RATE_ROWS_PER_PAGE)
@@ -398,10 +408,8 @@ void Application::change_rate_source(std::size_t row)
 	}
 	const RateAssignmentRow &shown = rateShown[row];
 	const RateAssignmentSnapshot snapshot = tcServer->get_rate_assignments(vtUnits);
-	const auto current = std::find_if(snapshot.rows.begin(), snapshot.rows.end(), [&](const RateAssignmentRow &candidate) {
-		return candidate.clientName == shown.clientName && candidate.elementNumber == shown.elementNumber && candidate.ddi == shown.ddi;
-	});
-	const RateSourceChoice next = next_rate_source(current == snapshot.rows.end() ? shown : *current, snapshot.sources);
+	const RateAssignmentRow *current = find_rate_row(snapshot, shown);
+	const RateSourceChoice next = next_rate_source(current ? *current : shown, snapshot.sources);
 	const RateAssignResult result = tcServer->set_rate_assignment(shown.clientName, shown.elementNumber, shown.ddi, next.mode, next.source);
 	rateRefusal = MyTCServer::rate_assign_result_text(result);
 	rateRefusedMs = isobus::SystemTiming::get_timestamp_ms();
@@ -917,7 +925,12 @@ void Application::update_vt_rate()
 		rateRefusal.clear();
 	}
 	const RateAssignmentSnapshot snapshot = tcServer->get_rate_assignments(vtUnits);
-	const RatePage view = compute_rate_page(snapshot, ratePage, rateRefusal);
+	const RateAssignmentRow *pressed = MaskRate == vtDataMask ? find_rate_row(snapshot, ratePressed) : nullptr;
+	if (!pressed || pressed->hint.empty())
+	{
+		ratePressed = RateAssignmentRow();
+	}
+	const RatePage view = compute_rate_page(snapshot, ratePage, rateRefusal, pressed ? pressed->hint : std::string());
 	ratePage = view.page;
 	rateShown.resize(RATE_ROWS_PER_PAGE);
 	for (std::uint16_t i = 0; i < RATE_ROWS_PER_PAGE; ++i)
