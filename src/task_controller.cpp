@@ -420,6 +420,7 @@ void ClientState::clear_rate_elements()
 	rxGroups.clear();
 	sourceGroups.clear();
 	rateSubscriptions.clear();
+	storedAbsentAssignments.clear();
 	rateSubscribed = false;
 	rateReported = false;
 }
@@ -1434,9 +1435,11 @@ std::int32_t MyTCServer::share_of(std::int32_t value, const RateElement &element
 
 void MyTCServer::apply_share(std::shared_ptr<isobus::ControlFunction> client, RateElement &element)
 {
-	if ((element.share < 100) && (element.rxState == RxState::Off))
+	const bool wantsOwnRate = (element.rxState == RxState::Off) || (element.rxState == RxState::Blocked) || (element.rxState == RxState::NotReleased);
+	if ((element.share < 100) && (element.rxWanted == 0) && wantsOwnRate)
 	{
-		// handed back (its own full rate) and now below 100: default x share instead
+		// handed back (its own full rate), or waiting for it (BLOCKED / NOT_RELEASED go OFF when the 158 goes 0), and now
+		// below 100: default x share instead, wanting the TC's rate so a shared 158 stays 1
 		const std::string how = rate_element_to_default(client, element, RxState::Default);
 		log("Rate") << rate_element_text(element) << ": share " << int(element.share) << "%, " << how << std::endl;
 		return;
@@ -1463,6 +1466,12 @@ std::string MyTCServer::rate_element_to_default(std::shared_ptr<isobus::ControlF
 	// Shares: the default x the element's share, so a 0% element gets 287 = 2 and 0. Below 100% never handed back (its
 	// own rate is the product's full rate): without a default it gets 0.
 	const bool shared = element.share < 100;
+	if (shared && !element.hasDefault && element.liveDefault && element.defaultFirstAskMs == 0 && !quiet)
+	{
+		// its default is process data, asked for with RC's subscriptions only once RC is heard: a share below 100 needs it
+		// without RC too, so ask now (and again until it arrives); it is sent (x share) when it arrives
+		ask_default_rate(client, element);
+	}
 	if (element.hasDefault || shared)
 	{
 		how = element.hasDefault ? "default rate " + std::to_string(element.defaultRate) : std::string("no default rate");
@@ -1553,6 +1562,42 @@ void MyTCServer::send_element_rate(std::shared_ptr<isobus::ControlFunction> clie
 
 		default:
 			break;
+	}
+}
+
+void MyTCServer::ask_default_rate(std::shared_ptr<isobus::ControlFunction> client, RateElement &element)
+{
+	const std::uint32_t now = std::max<std::uint32_t>(isobus::SystemTiming::get_timestamp_ms(), 1);
+	send_request_value(client, static_cast<std::uint16_t>(element.ddi + 2), element.defaultElement);
+	if (element.defaultFirstAskMs == 0)
+	{
+		element.defaultFirstAskMs = now;
+	}
+	element.defaultAskMs = now;
+}
+
+void MyTCServer::update_default_requests(std::shared_ptr<isobus::ControlFunction> client, ClientState &state, std::uint32_t now)
+{
+	for (auto &element : state.get_rate_elements_mutable())
+	{
+		// asked once and not arrived; without RC only a share below 100 needs it (no rate traffic for an AOG user without RC)
+		if (!element.liveDefault || element.hasDefault || element.defaultFirstAskMs == 0 || !(rcHeard || element.share < 100))
+		{
+			continue;
+		}
+		const bool fast = !isobus::SystemTiming::time_expired_ms(element.defaultFirstAskMs, DEFAULT_ASK_FAST_MS);
+		if (!isobus::SystemTiming::time_expired_ms(element.defaultAskMs, fast ? 1000 : 10000))
+		{
+			continue;
+		}
+		if (!fast && (element.defaultAskMs - element.defaultFirstAskMs) < DEFAULT_ASK_FAST_MS)
+		{
+			// the first slow ask: once in the log
+			log("Rate") << rate_element_text(element) << ": no answer to the default rate request (DDI " << element.ddi + 2 << " on element "
+			            << element.defaultElement << ") for " << DEFAULT_ASK_FAST_MS / 1000 << " s, still asking every 10 s" << std::endl;
+		}
+		send_request_value(client, static_cast<std::uint16_t>(element.ddi + 2), element.defaultElement);
+		element.defaultAskMs = std::max<std::uint32_t>(now, 1);
 	}
 }
 
@@ -2357,6 +2402,10 @@ void MyTCServer::update_rate_setpoints()
 	for (auto &client : clients)
 	{
 		update_rate_subscriptions(client.first, client.second); // once RC is heard: none without RateController
+		if (!quiet)
+		{
+			update_default_requests(client.first, client.second, now); // a live default not answered yet: ask again
+		}
 	}
 
 	// confirm 158 after each command, whatever RC is doing: per 158 group, also for members off any channel (an element
@@ -2529,6 +2578,15 @@ void MyTCServer::update_rate_subscriptions(std::shared_ptr<isobus::ControlFuncti
 		}
 		log("Rate") << state.get_rate_subscriptions().size() << " rate subscriptions / requests sent" << std::endl;
 		state.get_rate_subscriptions().clear();
+		const std::uint32_t now = std::max<std::uint32_t>(isobus::SystemTiming::get_timestamp_ms(), 1);
+		for (auto &element : state.get_rate_elements_mutable())
+		{
+			if (element.liveDefault && !element.hasDefault && element.defaultFirstAskMs == 0)
+			{
+				element.defaultFirstAskMs = now; // the default request above: asked again until it arrives (update_default_requests)
+				element.defaultAskMs = now;
+			}
+		}
 	}
 
 	if (!state.rateReported && isobus::SystemTiming::time_expired_ms(rcHeardMs, RC_INFO_SETTLE_MS))
@@ -3065,7 +3123,7 @@ std::uint8_t MyTCServer::resolve_rate_source(const RateElement &element, std::ui
 void MyTCServer::load_rate_assignments(std::uint64_t clientName, ClientState &state)
 {
 	const std::string fileName = std::to_string(clientName) + "/rate_assignments.json";
-	bool dropped = false;
+	state.storedAbsentAssignments.clear();
 	try
 	{
 		std::ifstream file(Settings::get_filename_path(fileName));
@@ -3111,9 +3169,10 @@ void MyTCServer::load_rate_assignments(std::uint64_t clientName, ClientState &st
 				}
 				if (!found)
 				{
-					dropped = true;
-					log("Rate") << "Stored rate source for element " << elementNumber << " (DDI " << ddi << ") dropped: "
-					            << (sameElementOtherDdi ? "the element's rate DDI changed, back to Auto" : "the element is gone") << std::endl;
+					// kept in the file: when the element is back (with this DDI) it gets its choice and share again, not Auto
+					state.storedAbsentAssignments.push_back(entry.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
+					log("Rate") << "Stored rate source for element " << elementNumber << " (DDI " << ddi << ") kept for later: "
+					            << (sameElementOtherDdi ? "the element's rate DDI is another now" : "the element is not in the pool") << std::endl;
 				}
 			}
 		}
@@ -3127,11 +3186,7 @@ void MyTCServer::load_rate_assignments(std::uint64_t clientName, ClientState &st
 			element.assignSource = 0;
 			element.share = 100;
 		}
-	}
-
-	if (dropped)
-	{
-		save_rate_assignments(clientName, state);
+		state.storedAbsentAssignments.clear();
 	}
 }
 
@@ -3161,22 +3216,43 @@ void MyTCServer::save_rate_assignments(std::uint64_t clientName, const ClientSta
 		}
 		elements.push_back(entry);
 	}
+	for (const auto &absent : state.storedAbsentAssignments)
+	{
+		elements.push_back(nlohmann::json::parse(absent, nullptr, false)); // read from the file, so it parses
+	}
 
+	// to a temporary file, then renamed over the old one (as settings.json): a failed write never leaves it empty. A
+	// designator that isn't valid UTF-8 (a Latin-1 "Dünger") is written with U+FFFD: only the element number and DDI count
+	const std::filesystem::path path(Settings::get_filename_path(fileName));
+	std::filesystem::path temporaryPath = path;
+	temporaryPath += ".tmp";
+	std::error_code error;
 	try
 	{
-		std::ofstream file(Settings::get_filename_path(fileName));
-		if (file.is_open())
+		const std::string text = nlohmann::json{ { "elements", elements } }.dump(4, ' ', false, nlohmann::json::error_handler_t::replace);
+		std::ofstream file(temporaryPath, std::ios::out | std::ios::trunc);
+		bool written = file.is_open();
+		if (written)
 		{
-			file << nlohmann::json{ { "elements", elements } }.dump(4) << std::endl;
+			file << text << std::endl;
+			file.close();
+			written = !file.fail();
 		}
-		else
+		if (written)
 		{
-			log("Rate") << "Could not write " << fileName << std::endl;
+			std::filesystem::rename(temporaryPath, path, error); // replaces the old file, also on Windows
+			written = !error;
+		}
+		if (!written)
+		{
+			log("Rate") << "Could not write " << fileName << (error ? ": " + error.message() : std::string()) << "; the stored file is unchanged" << std::endl;
+			std::filesystem::remove(temporaryPath, error);
 		}
 	}
 	catch (const std::exception &e)
 	{
-		log("Rate") << "Could not write " << fileName << ": " << e.what() << std::endl;
+		log("Rate") << "Could not write " << fileName << ": " << e.what() << "; the stored file is unchanged" << std::endl;
+		std::filesystem::remove(temporaryPath, error);
 	}
 }
 

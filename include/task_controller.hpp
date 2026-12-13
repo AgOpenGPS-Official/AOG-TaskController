@@ -180,6 +180,8 @@ struct RateElement
 	std::int32_t defaultRate = 0; ///< In the rate DDI's unit
 	std::uint16_t defaultElement = 0; ///< The element of a default rate held as process data (requested), when liveDefault
 	bool liveDefault = false; ///< The default rate is process data the TC asked for (element 0 is a valid element, so not defaultElement != 0)
+	std::uint32_t defaultFirstAskMs = 0; ///< When the TC first asked for the live default, 0 = not yet: asked again until it arrives
+	std::uint32_t defaultAskMs = 0; ///< When the TC last asked for it (every 1 s for 10 s, then every 10 s)
 
 	// how the implement presents its rate (the setpoint's DVP), for RateController's units
 	float dvpScale = 0.0f; ///< Shown value = raw x this; 0 = no DVP
@@ -279,6 +281,9 @@ public:
 	std::map<std::uint16_t, SourceGroup> &get_source_groups();
 	/// @brief Subscriptions found with the rate elements, waiting for RateController: none are sent without it (cleared with the rate elements)
 	std::vector<RateSubscription> &get_rate_subscriptions();
+	/// @brief Stored rate source choices (JSON text) for elements the pool doesn't have now: written back with every save, so
+	/// a tank removed and added later comes back with its choice and share, not Auto (cleared with the rate elements)
+	std::vector<std::string> storedAbsentAssignments;
 	/// @brief The rate elements' subscriptions have been sent (RateController was heard)
 	bool rateSubscribed = false;
 	/// @brief Every rate element's match was reported to AOG once RateController's channels were known
@@ -521,6 +526,13 @@ private:
 	/// @brief Sends the element's own rate value: the channel's setpoint (STARTING / ACTIVE) or its default rate (DEFAULT,
 	/// FALLBACK, BLOCKED / NOT_RELEASED with a default); nothing else
 	void send_element_rate(std::shared_ptr<isobus::ControlFunction> client, const RateElement &element);
+	/// @brief Asks the implement for an element's live default rate (DDI 3 / 8 / 13) and notes when, so update_default_requests
+	/// asks again until it arrives (an implement may not answer just after its pool is activated). Caller must hold clientsMutex.
+	void ask_default_rate(std::shared_ptr<isobus::ControlFunction> client, RateElement &element);
+	/// @brief Asks again, every 1 s for DEFAULT_ASK_FAST_MS and then every 10 s, for each live default asked for and not yet
+	/// arrived, while the element needs it (RC heard, or a share below 100). Caller must hold clientsMutex.
+	void update_default_requests(std::shared_ptr<isobus::ControlFunction> client, ClientState &state, std::uint32_t now);
+	static constexpr std::uint32_t DEFAULT_ASK_FAST_MS = 10000; ///< Live default asked for every 1 s this long, then every 10 s (logged once)
 	/// @brief The 158 group of an element's 158: 158 = 1 while any member wants RC's rate (not REFUSED), 0 once none does,
 	/// sent only on a change (or freshRequest) and then confirmed. Members that want the implement's own rate while it stays
 	/// 1 are BLOCKED (their default rate, else the last rate); when it goes 0 they are OFF. Caller must hold clientsMutex.
