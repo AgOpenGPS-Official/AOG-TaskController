@@ -122,7 +122,7 @@ TEST_F(RatePageTest, RowTexts)
 	tank.now = "Map 120 kg/ha";
 	EXPECT_EQ("Map 120 kg/ha", first_row().now) << "passed through";
 	tank.now = "\xC3\xA4";
-	EXPECT_EQ("\xC3\xA4", first_row().now) << "passed through unchanged";
+	EXPECT_EQ("\xE4", first_row().now) << "UTF-8 goes out as ISO 8859-1";
 }
 
 TEST_F(RatePageTest, SourceCycle)

@@ -84,7 +84,7 @@ RatePage compute_rate_page(const RateAssignmentSnapshot &snapshot, std::size_t p
 	const std::size_t last = std::min(rows.size(), first + RATE_ROWS_PER_PAGE);
 	for (std::size_t i = first; i < last; ++i)
 	{
-		result.rows.push_back({ element_text(rows[i]), type_text(rows[i].ddi), source_text(rows[i], snapshot.sources), rows[i].now });
+		result.rows.push_back({ element_text(rows[i]), type_text(rows[i].ddi), source_text(rows[i], snapshot.sources), to_latin1(rows[i].now) });
 	}
 	result.warning = warning_text(snapshot, refusal);
 	result.canAskAgain = std::any_of(rows.begin(), rows.end(), [](const RateAssignmentRow &row) { return row.canAskAgain; });
