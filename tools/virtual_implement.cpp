@@ -10,10 +10,13 @@
  * identity number so it does not clash with the machine it came from.
  *
  * Presets:
- *   amazone  fertiliser over 4.5 m in one section, then seed and micro fertiliser, 6 rows of 75 cm each
+ *   amazone  fertiliser over 4.5 m in one section, then seed and micro fertiliser, 6 rows of 75 cm each, and a fan
  *   artemis  three dispensers, each one 6 m section over the same strip
  *   fronttank  a front-mounted tank: one 6 m section ahead of the tractor
- *   seeder   6 m with three products and different section counts: fertiliser 2 x 3 m, seed 8 x 75 cm, micro 4 x 1.5 m
+ *   seeder   6 m with three products and different section counts: fertiliser 2 x 3 m, seed 8 x 75 cm, micro 4 x 1.5 m,
+ *            and a fan
+ *
+ * A fan is a Function without sections with DDI 46 (setpoint count per time, 1/s) and 47 (actual), starting at 70/s.
  *
  * The implement does what the TC asks: a setpoint (section states, work state, rate) comes straight back as the
  * actual value.
@@ -51,6 +54,7 @@ namespace
 	using Trigger = isobus::task_controller_object::DeviceProcessDataObject::AvailableTriggerMethods;
 
 	constexpr std::uint16_t MANUFACTURER_AGOPENGPS = 1407;
+	constexpr std::int32_t FAN_REVOLUTIONS_PER_SECOND = 70; ///< 4200 1/min
 	constexpr std::uint32_t FIRST_IDENTITY = 0x1A0000; ///< identity numbers of the virtual implements count up from here
 
 	std::atomic<bool> running{ true };
@@ -91,6 +95,8 @@ namespace
 				return static_cast<std::uint16_t>(DDI::ActualMassPerAreaApplicationRate);
 			case DDI::SetpointCountPerAreaApplicationRate:
 				return static_cast<std::uint16_t>(DDI::ActualCountPerAreaApplicationRate);
+			case DDI::SetpointCountPerTimeApplicationRate:
+				return static_cast<std::uint16_t>(DDI::ActualCountPerTimeApplicationRate);
 			default:
 				return 0;
 		}
@@ -186,6 +192,18 @@ namespace
 			initialValues[{ functionNumber, static_cast<std::uint16_t>(DDI::ActualCondensedWorkState1_16) }] = static_cast<std::int32_t>(condensed);
 		}
 
+		/// @brief A fan: a Function without sections, speed as DDI 46 (setpoint) and 47 (actual), in 1/s
+		void add_fan(std::int32_t revolutionsPerSecond)
+		{
+			const std::uint16_t fanId = nextId++;
+			const std::uint16_t fanNumber = nextElement++;
+			ok = ok && pool->add_device_element("Fan", fanNumber, DEVICE_ID, Element::Type::Function, fanId);
+			add_process_data(fanId, DDI::SetpointCountPerTimeApplicationRate, true);
+			add_process_data(fanId, DDI::ActualCountPerTimeApplicationRate, false);
+			initialValues[{ fanNumber, static_cast<std::uint16_t>(DDI::SetpointCountPerTimeApplicationRate) }] = revolutionsPerSecond;
+			initialValues[{ fanNumber, static_cast<std::uint16_t>(DDI::ActualCountPerTimeApplicationRate) }] = revolutionsPerSecond;
+		}
+
 		std::shared_ptr<isobus::DeviceDescriptorObjectPool> pool;
 		std::map<std::pair<std::uint16_t, std::uint16_t>, std::int32_t> initialValues;
 		bool ok = true;
@@ -244,6 +262,7 @@ namespace
 			builder.add_product("Fertiliser", -1500, static_cast<std::uint16_t>(DDI::SetpointMassPerAreaApplicationRate), { 4500 });
 			builder.add_product("Seed", -2500, static_cast<std::uint16_t>(DDI::SetpointCountPerAreaApplicationRate), rows);
 			builder.add_product("Micro fertiliser", -2400, static_cast<std::uint16_t>(DDI::SetpointMassPerAreaApplicationRate), rows);
+			builder.add_fan(FAN_REVOLUTIONS_PER_SECOND);
 			implement.pool = builder.pool;
 			implement.values = builder.initialValues;
 			return builder.ok;
@@ -274,6 +293,7 @@ namespace
 			builder.add_product("Fertiliser", -1500, static_cast<std::uint16_t>(DDI::SetpointMassPerAreaApplicationRate), { 3000, 3000 });
 			builder.add_product("Seed", -2500, static_cast<std::uint16_t>(DDI::SetpointCountPerAreaApplicationRate), std::vector<std::int32_t>(8, 750));
 			builder.add_product("Micro fertiliser", -2400, static_cast<std::uint16_t>(DDI::SetpointMassPerAreaApplicationRate), std::vector<std::int32_t>(4, 1500));
+			builder.add_fan(FAN_REVOLUTIONS_PER_SECOND);
 			implement.pool = builder.pool;
 			implement.values = builder.initialValues;
 			return builder.ok;
