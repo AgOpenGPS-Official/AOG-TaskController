@@ -12,6 +12,8 @@
  * Presets:
  *   amazone  fertiliser over 4.5 m in one section, then seed and micro fertiliser, 6 rows of 75 cm each
  *   artemis  three dispensers, each one 6 m section over the same strip
+ *   fronttank  a front-mounted tank: one 6 m section ahead of the tractor
+ *   seeder   6 m with three products and different section counts: fertiliser 2 x 3 m, seed 8 x 75 cm, micro 4 x 1.5 m
  *
  * The implement does what the TC asks: a setpoint (section states, work state, rate) comes straight back as the
  * actual value.
@@ -257,7 +259,26 @@ namespace
 			implement.values = builder.initialValues;
 			return builder.ok;
 		}
-		std::cout << "Unknown preset " << preset << " (amazone, artemis)" << std::endl;
+		if ("fronttank" == preset)
+		{
+			implement.name = implement_name(5, identity);
+			PoolBuilder builder("Front tank", "VIFRT01", implement.name);
+			builder.add_product("Front tank", 1500, static_cast<std::uint16_t>(DDI::SetpointMassPerAreaApplicationRate), { 6000 });
+			implement.pool = builder.pool;
+			implement.values = builder.initialValues;
+			return builder.ok;
+		}
+		if ("seeder" == preset)
+		{
+			PoolBuilder builder("Seeder 6 m", "VISDR01", implement.name);
+			builder.add_product("Fertiliser", -1500, static_cast<std::uint16_t>(DDI::SetpointMassPerAreaApplicationRate), { 3000, 3000 });
+			builder.add_product("Seed", -2500, static_cast<std::uint16_t>(DDI::SetpointCountPerAreaApplicationRate), std::vector<std::int32_t>(8, 750));
+			builder.add_product("Micro fertiliser", -2400, static_cast<std::uint16_t>(DDI::SetpointMassPerAreaApplicationRate), std::vector<std::int32_t>(4, 1500));
+			implement.pool = builder.pool;
+			implement.values = builder.initialValues;
+			return builder.ok;
+		}
+		std::cout << "Unknown preset " << preset << " (amazone, artemis, fronttank, seeder)" << std::endl;
 		return false;
 	}
 
@@ -358,7 +379,7 @@ int main(int argc, char **argv)
 		}
 		else
 		{
-			std::cout << "Usage: aog_virtual_implement --can_adapter=<driver> --can_channel=<channel> (--ddop=<file> | --preset=amazone|artemis)..." << std::endl;
+			std::cout << "Usage: aog_virtual_implement --can_adapter=<driver> --can_channel=<channel> (--ddop=<file> | --preset=amazone|artemis|fronttank|seeder)..." << std::endl;
 			return 3;
 		}
 	}
