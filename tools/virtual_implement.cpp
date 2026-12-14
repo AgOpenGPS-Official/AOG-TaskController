@@ -303,7 +303,7 @@ namespace
 #if defined(ISOBUS_WINDOWSCANDLELIGHT_AVAILABLE)
 		if ("candlelight" == adapter || "gs_usb" == adapter)
 		{
-			return std::make_shared<isobus::CandleLightWindowsPlugin>(static_cast<std::uint8_t>(std::max(std::stoi(channel.empty() ? "1" : channel), 1) - 1));
+			return std::make_shared<isobus::CandleLightWindowsPlugin>(static_cast<std::uint8_t>((std::max)(std::stoi(channel.empty() ? "1" : channel), 1) - 1));
 		}
 #endif
 #if defined(ISOBUS_PROEMION_AVAILABLE)
