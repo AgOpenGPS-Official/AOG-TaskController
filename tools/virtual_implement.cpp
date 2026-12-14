@@ -1,0 +1,428 @@
+/**
+ * @brief A virtual implement for bench tests: joins a real CAN bus as one or more task controller clients, uploads a
+ * DDOP and answers the TC like a machine would, so the TC can be tried against a pool without the machine.
+ *
+ * Usage:
+ *   aog_virtual_implement --can_adapter=<driver> --can_channel=<channel> (--ddop=<file> | --preset=<name>)...
+ *
+ * Every --ddop or --preset adds one implement with its own control function, so a seeder and a front tank can be on
+ * the bus together. A --ddop file is a binary DDOP, e.g. one the TC saved under received/. Its NAME gets a new
+ * identity number so it does not clash with the machine it came from.
+ *
+ * Presets:
+ *   amazone  fertiliser over 4.5 m in one section, then seed and micro fertiliser, 6 rows of 75 cm each
+ *   artemis  three dispensers, each one 6 m section over the same strip
+ *
+ * The implement does what the TC asks: a setpoint (section states, work state, rate) comes straight back as the
+ * actual value.
+ */
+
+#include "isobus/hardware_integration/available_can_drivers.hpp"
+#include "isobus/hardware_integration/can_hardware_interface.hpp"
+#include "isobus/isobus/can_network_manager.hpp"
+#include "isobus/isobus/isobus_device_descriptor_object_pool.hpp"
+#include "isobus/isobus/isobus_standard_data_description_indices.hpp"
+#include "isobus/isobus/isobus_task_controller_client.hpp"
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <csignal>
+#include <cstdint>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+namespace
+{
+	using DDI = isobus::DataDescriptionIndex;
+	using Element = isobus::task_controller_object::DeviceElementObject;
+	using Properties = isobus::task_controller_object::DeviceProcessDataObject::PropertiesBit;
+	using Trigger = isobus::task_controller_object::DeviceProcessDataObject::AvailableTriggerMethods;
+
+	constexpr std::uint16_t MANUFACTURER_AGOPENGPS = 1407;
+	constexpr std::uint32_t FIRST_IDENTITY = 0x1A0000; ///< identity numbers of the virtual implements count up from here
+
+	std::atomic<bool> running{ true };
+
+	void stop(int)
+	{
+		running = false;
+	}
+
+	// One task controller client and the values it reports
+	struct Implement
+	{
+		std::string label;
+		isobus::NAME name{ 0 };
+		std::shared_ptr<isobus::DeviceDescriptorObjectPool> pool;
+		std::shared_ptr<isobus::InternalControlFunction> cf;
+		std::shared_ptr<isobus::PartneredControlFunction> tc;
+		std::unique_ptr<isobus::TaskControllerClient> client;
+		std::mutex mutex;
+		std::map<std::pair<std::uint16_t, std::uint16_t>, std::int32_t> values; ///< (element number, DDI) -> value
+	};
+
+	// A setpoint DDI and the actual DDI the implement reports for it
+	std::uint16_t actual_for(std::uint16_t ddi)
+	{
+		const auto setpointCondensed = static_cast<std::uint16_t>(DDI::SetpointCondensedWorkState1_16);
+		if (ddi >= setpointCondensed && ddi < setpointCondensed + 16)
+		{
+			return static_cast<std::uint16_t>(static_cast<std::uint16_t>(DDI::ActualCondensedWorkState1_16) + (ddi - setpointCondensed));
+		}
+		switch (static_cast<DDI>(ddi))
+		{
+			case DDI::SetpointWorkState:
+				return static_cast<std::uint16_t>(DDI::ActualWorkState);
+			case DDI::SetpointVolumePerAreaApplicationRate:
+				return static_cast<std::uint16_t>(DDI::ActualVolumePerAreaApplicationRate);
+			case DDI::SetpointMassPerAreaApplicationRate:
+				return static_cast<std::uint16_t>(DDI::ActualMassPerAreaApplicationRate);
+			case DDI::SetpointCountPerAreaApplicationRate:
+				return static_cast<std::uint16_t>(DDI::ActualCountPerAreaApplicationRate);
+			default:
+				return 0;
+		}
+	}
+
+	bool on_request_value(std::uint16_t element, std::uint16_t ddi, std::int32_t &value, void *parent)
+	{
+		auto *implement = static_cast<Implement *>(parent);
+		std::lock_guard<std::mutex> lock(implement->mutex);
+		const auto found = implement->values.find({ element, ddi });
+		value = (found == implement->values.end()) ? 0 : found->second;
+		return true;
+	}
+
+	bool on_value_command(std::uint16_t element, std::uint16_t ddi, std::int32_t value, void *parent)
+	{
+		auto *implement = static_cast<Implement *>(parent);
+		const std::uint16_t actual = actual_for(ddi);
+		bool changed = false;
+		{
+			std::lock_guard<std::mutex> lock(implement->mutex);
+			changed = implement->values[{ element, ddi }] != value;
+			implement->values[{ element, ddi }] = value;
+			if (0 != actual)
+			{
+				implement->values[{ element, actual }] = value;
+			}
+		}
+		if (changed)
+		{
+			std::cout << "[" << implement->label << "] element " << element << " DDI " << ddi << " = " << value << std::endl;
+		}
+		if (0 != actual)
+		{
+			implement->client->on_value_changed_trigger(element, actual);
+		}
+		return true;
+	}
+
+	// Builds the pools of the presets: a function element per product, with its sections under it
+	class PoolBuilder
+	{
+	public:
+		PoolBuilder(const std::string &designator, const std::string &structureLabel, const isobus::NAME &name) :
+		  pool(std::make_shared<isobus::DeviceDescriptorObjectPool>(4))
+		{
+			const std::array<std::uint8_t, 7> localization = { 'e', 'n', 0x50, 0x00, 0x55, 0x55, 0xFF };
+			ok = pool->add_device(designator, "1.0", "VIRTUAL", structureLabel, localization, {}, name.get_full_name());
+			ok = ok && pool->add_device_element(designator, 0, 0, Element::Type::Device, DEVICE_ID);
+		}
+
+		/// @param rateDdi the settable rate setpoint (DDI 1, 6 or 11); its actual is the next DDI
+		/// @param sectionWidthsMm one entry per section, left to right; they sit side by side, centred on the boom
+		void add_product(const std::string &designator, std::int32_t xOffsetMm, std::uint16_t rateDdi, const std::vector<std::int32_t> &sectionWidthsMm)
+		{
+			const std::uint16_t functionId = nextId++;
+			const std::uint16_t functionNumber = nextElement++;
+			std::int32_t total = 0;
+			for (const auto width : sectionWidthsMm)
+			{
+				total += width;
+			}
+			ok = ok && pool->add_device_element(designator, functionNumber, DEVICE_ID, Element::Type::Function, functionId);
+			add_process_data(functionId, DDI::SectionControlState, true);
+			add_process_data(functionId, DDI::SetpointWorkState, true);
+			add_process_data(functionId, DDI::ActualWorkState, false);
+			add_process_data(functionId, DDI::SetpointCondensedWorkState1_16, true);
+			add_process_data(functionId, DDI::ActualCondensedWorkState1_16, false);
+			add_process_data(functionId, static_cast<DDI>(rateDdi), true);
+			add_process_data(functionId, static_cast<DDI>(rateDdi + 1), false);
+			add_property(functionId, DDI::DeviceElementOffsetX, xOffsetMm);
+			add_property(functionId, DDI::DeviceElementOffsetY, 0);
+			add_property(functionId, DDI::DeviceElementOffsetZ, 0);
+			add_property(functionId, DDI::ActualWorkingWidth, total);
+
+			std::int32_t left = -total / 2;
+			for (std::size_t i = 0; i < sectionWidthsMm.size(); i++)
+			{
+				const std::uint16_t sectionId = nextId++;
+				ok = ok && pool->add_device_element("Section " + std::to_string(i + 1), nextElement++, functionId, Element::Type::Section, sectionId);
+				add_property(sectionId, DDI::DeviceElementOffsetX, xOffsetMm);
+				add_property(sectionId, DDI::DeviceElementOffsetY, left + sectionWidthsMm[i] / 2);
+				add_property(sectionId, DDI::DeviceElementOffsetZ, 0);
+				add_property(sectionId, DDI::ActualWorkingWidth, sectionWidthsMm[i]);
+				left += sectionWidthsMm[i];
+			}
+			// Every section starts off, the rest of the 16 are not installed
+			std::uint32_t condensed = 0;
+			for (std::size_t i = sectionWidthsMm.size(); i < 16; i++)
+			{
+				condensed |= 3u << (2 * i);
+			}
+			initialValues[{ functionNumber, static_cast<std::uint16_t>(DDI::ActualCondensedWorkState1_16) }] = static_cast<std::int32_t>(condensed);
+		}
+
+		std::shared_ptr<isobus::DeviceDescriptorObjectPool> pool;
+		std::map<std::pair<std::uint16_t, std::uint16_t>, std::int32_t> initialValues;
+		bool ok = true;
+
+	private:
+		static constexpr std::uint16_t DEVICE_ID = 1;
+
+		void add_process_data(std::uint16_t elementId, DDI ddi, bool settable)
+		{
+			const std::uint16_t id = nextId++;
+			const std::uint8_t properties = settable ? static_cast<std::uint8_t>(Properties::Settable) : 0;
+			const std::uint8_t triggers = static_cast<std::uint8_t>(Trigger::OnChange) | static_cast<std::uint8_t>(Trigger::TimeInterval);
+			ok = ok && pool->add_device_process_data("PD " + std::to_string(static_cast<std::uint16_t>(ddi)), static_cast<std::uint16_t>(ddi), isobus::NULL_OBJECT_ID, properties, triggers, id);
+			link(elementId, id);
+		}
+
+		void add_property(std::uint16_t elementId, DDI ddi, std::int32_t value)
+		{
+			const std::uint16_t id = nextId++;
+			ok = ok && pool->add_device_property("P " + std::to_string(static_cast<std::uint16_t>(ddi)), value, static_cast<std::uint16_t>(ddi), isobus::NULL_OBJECT_ID, id);
+			link(elementId, id);
+		}
+
+		void link(std::uint16_t elementId, std::uint16_t childId)
+		{
+			const auto element = pool->get_object_by_id(elementId);
+			if (element && isobus::task_controller_object::ObjectTypes::DeviceElement == element->get_object_type())
+			{
+				std::static_pointer_cast<Element>(element)->add_reference_to_child_object(childId);
+			}
+		}
+
+		std::uint16_t nextId = 10;
+		std::uint16_t nextElement = 1;
+	};
+
+	isobus::NAME implement_name(std::uint8_t deviceClass, std::uint32_t identity)
+	{
+		isobus::NAME name(0);
+		name.set_arbitrary_address_capable(true);
+		name.set_industry_group(2);
+		name.set_device_class(deviceClass);
+		name.set_function_code(128);
+		name.set_manufacturer_code(MANUFACTURER_AGOPENGPS);
+		name.set_identity_number(identity);
+		return name;
+	}
+
+	bool build_preset(const std::string &preset, Implement &implement, std::uint32_t identity)
+	{
+		implement.name = implement_name(4, identity);
+		if ("amazone" == preset)
+		{
+			PoolBuilder builder("Seeder + fertiliser", "VIAMZ01", implement.name);
+			const std::vector<std::int32_t> rows(6, 750);
+			builder.add_product("Fertiliser", -1500, static_cast<std::uint16_t>(DDI::SetpointMassPerAreaApplicationRate), { 4500 });
+			builder.add_product("Seed", -2500, static_cast<std::uint16_t>(DDI::SetpointCountPerAreaApplicationRate), rows);
+			builder.add_product("Micro fertiliser", -2400, static_cast<std::uint16_t>(DDI::SetpointMassPerAreaApplicationRate), rows);
+			implement.pool = builder.pool;
+			implement.values = builder.initialValues;
+			return builder.ok;
+		}
+		if ("artemis" == preset)
+		{
+			PoolBuilder builder("Seeder, 3 dispensers", "VIART01", implement.name);
+			for (int i = 1; i <= 3; i++)
+			{
+				builder.add_product("Seeder " + std::to_string(i), -2000, static_cast<std::uint16_t>(DDI::SetpointMassPerAreaApplicationRate), { 6000 });
+			}
+			implement.pool = builder.pool;
+			implement.values = builder.initialValues;
+			return builder.ok;
+		}
+		std::cout << "Unknown preset " << preset << " (amazone, artemis)" << std::endl;
+		return false;
+	}
+
+	bool load_ddop(const std::string &path, Implement &implement, std::uint32_t identity)
+	{
+		std::ifstream file(path, std::ios::binary);
+		std::vector<std::uint8_t> data((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+		implement.pool = std::make_shared<isobus::DeviceDescriptorObjectPool>(4);
+		if (data.empty() || !implement.pool->deserialize_binary_object_pool(data, isobus::NAME(0)))
+		{
+			std::cout << path << ": cannot read the DDOP" << std::endl;
+			return false;
+		}
+		for (std::uint16_t i = 0; i < implement.pool->size(); i++)
+		{
+			const auto object = implement.pool->get_object_by_index(i);
+			if (object && isobus::task_controller_object::ObjectTypes::Device == object->get_object_type())
+			{
+				auto device = std::static_pointer_cast<isobus::task_controller_object::DeviceObject>(object);
+				implement.name = isobus::NAME(device->get_iso_name());
+				implement.name.set_identity_number(identity);
+				implement.name.set_arbitrary_address_capable(true);
+				device->set_iso_name(implement.name.get_full_name());
+				return true;
+			}
+		}
+		std::cout << path << ": the DDOP has no device object" << std::endl;
+		return false;
+	}
+
+	std::shared_ptr<isobus::CANHardwarePlugin> create_can_driver(const std::string &adapter, const std::string &channel)
+	{
+#if defined(_WIN32)
+		if ("peak-pcan" == adapter)
+		{
+			return std::make_shared<isobus::PCANBasicWindowsPlugin>(PCAN_USBBUS1 - 1 + std::stoi(channel.empty() ? "1" : channel));
+		}
+		if ("innomaker-usb2can" == adapter)
+		{
+			return std::make_shared<isobus::InnoMakerUSB2CANWindowsPlugin>(std::stoi(channel.empty() ? "1" : channel) - 1);
+		}
+#endif
+#if defined(ISOBUS_WINDOWSCANDLELIGHT_AVAILABLE)
+		if ("candlelight" == adapter || "gs_usb" == adapter)
+		{
+			return std::make_shared<isobus::CandleLightWindowsPlugin>(static_cast<std::uint8_t>(std::max(std::stoi(channel.empty() ? "1" : channel), 1) - 1));
+		}
+#endif
+#if defined(ISOBUS_PROEMION_AVAILABLE)
+		if ("proemion" == adapter)
+		{
+			return std::make_shared<isobus::ProemionCANLinkInterface>(channel);
+		}
+#endif
+#if defined(ISOBUS_SOCKETCAN_AVAILABLE)
+		if ("socketcan" == adapter)
+		{
+			return std::make_shared<isobus::SocketCANInterface>(channel.empty() ? "can0" : channel);
+		}
+#endif
+		std::cout << "CAN adapter '" << adapter << "' is unknown or not in this build" << std::endl;
+		return nullptr;
+	}
+} // namespace
+
+int main(int argc, char **argv)
+{
+	std::string adapter;
+	std::string channel;
+	std::vector<std::pair<std::string, std::string>> sources; // ("ddop" | "preset", value)
+	for (int i = 1; i < argc; i++)
+	{
+		const std::string arg = argv[i];
+		const auto equals = arg.find('=');
+		const std::string key = arg.substr(0, equals);
+		const std::string value = (std::string::npos == equals) ? "" : arg.substr(equals + 1);
+		if ("--can_adapter" == key)
+		{
+			adapter = value;
+		}
+		else if ("--can_channel" == key)
+		{
+			channel = value;
+		}
+		else if ("--ddop" == key || "--preset" == key)
+		{
+			sources.emplace_back(key.substr(2), value);
+		}
+		else
+		{
+			std::cout << "Usage: aog_virtual_implement --can_adapter=<driver> --can_channel=<channel> (--ddop=<file> | --preset=amazone|artemis)..." << std::endl;
+			return 3;
+		}
+	}
+	if (sources.empty())
+	{
+		std::cout << "Give at least one --ddop=<file> or --preset=<name>" << std::endl;
+		return 3;
+	}
+
+	std::vector<std::unique_ptr<Implement>> implements;
+	for (std::size_t i = 0; i < sources.size(); i++)
+	{
+		auto implement = std::make_unique<Implement>();
+		const auto identity = static_cast<std::uint32_t>(FIRST_IDENTITY + i);
+		implement->label = sources[i].second;
+		const bool ok = ("preset" == sources[i].first) ? build_preset(sources[i].second, *implement, identity) : load_ddop(sources[i].second, *implement, identity);
+		if (!ok)
+		{
+			return 2;
+		}
+		implements.push_back(std::move(implement));
+	}
+
+	auto driver = create_can_driver(adapter, channel);
+	if (!driver)
+	{
+		return 3;
+	}
+	isobus::CANHardwareInterface::set_number_of_can_channels(1);
+	isobus::CANHardwareInterface::assign_can_channel_frame_handler(0, driver);
+	if (!isobus::CANHardwareInterface::start())
+	{
+		std::cout << "Could not open the CAN adapter" << std::endl;
+		return 1;
+	}
+	std::signal(SIGINT, stop);
+	std::signal(SIGTERM, stop);
+
+	const std::vector<isobus::NAMEFilter> tcFilters = {
+		{ isobus::NAME::NAMEParameters::FunctionCode, static_cast<std::uint8_t>(isobus::NAME::Function::TaskController) },
+		{ isobus::NAME::NAMEParameters::FunctionInstance, 0 }
+	};
+	std::uint8_t preferredAddress = 0x90;
+	for (auto &implement : implements)
+	{
+		implement->cf = isobus::CANNetworkManager::CANNetwork.create_internal_control_function(implement->name, 0, preferredAddress++);
+		implement->tc = isobus::CANNetworkManager::CANNetwork.create_partnered_control_function(0, tcFilters);
+		implement->client = std::make_unique<isobus::TaskControllerClient>(implement->tc, implement->cf, nullptr);
+		implement->client->configure(implement->pool, 3, 64, 0, false, false, false, false, true);
+		implement->client->add_request_value_callback(on_request_value, implement.get());
+		implement->client->add_value_command_callback(on_value_command, implement.get());
+		implement->client->initialize(true);
+		std::cout << "[" << implement->label << "] NAME " << std::hex << implement->name.get_full_name() << std::dec << ", waiting for a task controller" << std::endl;
+	}
+
+	std::vector<isobus::TaskControllerClient::StateMachineState> shown(implements.size(), isobus::TaskControllerClient::StateMachineState::Disconnected);
+	while (running)
+	{
+		for (std::size_t i = 0; i < implements.size(); i++)
+		{
+			const auto state = implements[i]->client->get_state();
+			if (state != shown[i])
+			{
+				shown[i] = state;
+				std::cout << "[" << implements[i]->label << "] address " << static_cast<int>(implements[i]->cf->get_address()) << ", state " << static_cast<int>(state) << (implements[i]->client->get_is_connected() ? " (connected)" : "") << std::endl;
+			}
+		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(100));
+	}
+
+	for (auto &implement : implements)
+	{
+		implement->client->terminate();
+	}
+	isobus::CANHardwareInterface::stop();
+	return 0;
+}

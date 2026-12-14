@@ -161,6 +161,13 @@ endif()
 
 install(TARGETS ${PROJECT_NAME} RUNTIME DESTINATION bin COMPONENT applications)
 
+# A virtual implement for bench tests; not built by default:
+# cmake --build build --target aog_virtual_implement
+add_executable(aog_virtual_implement EXCLUDE_FROM_ALL tools/virtual_implement.cpp)
+target_compile_features(aog_virtual_implement PRIVATE cxx_std_20)
+target_link_libraries(aog_virtual_implement PRIVATE isobus::Isobus isobus::Utility Threads::Threads
+                                                    isobus::HardwareIntegration)
+
 if(AOG_TC_VALIDATE_IOP)
   # BUILD_TESTING stays off so FetchContent dependencies do not add their suites
   enable_testing()
