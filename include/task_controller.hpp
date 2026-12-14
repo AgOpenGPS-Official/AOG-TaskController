@@ -246,8 +246,9 @@ public:
 	// that completes the negotiation.
 	int get_supported_track_control_levels() const;
 	void set_supported_track_control_levels(int levels);
-	bool is_track_control_level_sent() const;
-	void set_track_control_level_sent(bool sent);
+	/// @brief The level last written to DDI 506, none before the first write.
+	std::optional<std::int32_t> get_written_track_control_level() const;
+	void set_written_track_control_level(std::int32_t level);
 	bool are_track_control_ddis_mapped() const;
 	void mark_track_control_ddis_mapped();
 	bool is_track_negotiation_complete() const;
@@ -275,7 +276,7 @@ private:
 	std::uint32_t lastSentReferenceLineId = 0; ///< Last reference line ID announced, for DDI 507 change detection
 	std::uint32_t guidanceTrackSequenceNumber = 0; ///< Per-client DDI 507 sequence number
 	int supportedTrackControlLevels = 0; ///< Raw DDI 505 bitmask from the implement (bit 0 = Level 1, bit 1 = Level 2, bit 2 = Level 3)
-	bool trackControlLevelSent = false; ///< Whether DDI 506 has been written
+	std::optional<std::int32_t> writtenTrackControlLevel; ///< The level last written to DDI 506; written again when the answer to DDI 505 changes
 	bool trackNegotiationComplete = false; ///< Whether the implement confirmed the level written to DDI 506
 	bool trackControlDdisMapped = false; ///< Whether DDI 505/506/515 were mapped and subscribed to; independent of sections
 	std::vector<RateElement> rateElements; ///< Elements with a settable rate DDI (an element may appear more than once)
@@ -341,10 +342,6 @@ public:
 	/// @param lineDeviationMm Deviation from the guidance line in mm; DDI 513 is not sent without one
 	void send_guidance_track_data(const GuidanceTrackContext &ctx, std::optional<std::int32_t> lineDeviationMm);
 
-	/// @brief Writes the track control state (DDI 515) to every client that has finished negotiating
-	/// a track control level and declares that DDI.
-	/// @param enabled true = automatic, false = manual/off
-	void update_track_control_enabled(bool enabled);
 	static constexpr std::uint8_t MAX_RATE_CHANNELS = 5; ///< RateController's rate products
 
 	/// @brief True for the rate setpoint DDIs a rate channel can carry: 1 (volume), 6 (mass), 11 (count) per area
@@ -493,8 +490,12 @@ private:
 	void map_track_control_ddis(std::shared_ptr<isobus::ControlFunction> client, ClientState &state);
 	void send_section_setpoint_states(std::shared_ptr<isobus::ControlFunction> client, std::uint8_t ddiOffset, bool forceWorkState = false);
 	void send_section_control_state(std::shared_ptr<isobus::ControlFunction> client, bool enabled);
-	/// @brief Sets the local auto/manual flag and commands DDI 160 if the client supports it. Caller must hold clientsMutex.
+	/// @brief Sets the local auto/manual flag and commands DDI 160 if the client supports it, and DDI 515 through
+	/// apply_track_control_state(). Caller must hold clientsMutex.
 	void apply_section_control_state(std::shared_ptr<isobus::ControlFunction> client, ClientState &state, bool enabled);
+	/// @brief Writes the track control state (DDI 515) when the client agreed on a track control level and declares
+	/// that DDI. It follows section control: AOG's Auto drives both. Caller must hold clientsMutex.
+	void apply_track_control_state(std::shared_ptr<isobus::ControlFunction> client, ClientState &state, bool enabled);
 	/// @brief Whether AOG's last section demand is newer than SECTION_DEMAND_TIMEOUT_MS. Caller must hold clientsMutex.
 	bool is_section_demand_current() const;
 	/// @brief Sends the sections that differ from demand (missing entries count as off). Caller must hold clientsMutex.
@@ -507,7 +508,7 @@ private:
 	bool rcHeard = false; ///< RateController has sent something (0xF2 / 0xF4): rate subscriptions and messages start
 	std::uint32_t rcHeardMs = 0; ///< When it was first heard
 	static constexpr std::uint32_t RC_INFO_SETTLE_MS = 2500; ///< RC sends every channel's info within 2 s: then each element's match is reported
-	bool desiredSectionControlEnabled = false; ///< Applied to implements when they connect; follows AOG's ISOBUS SC button. Guarded by clientsMutex
+	bool desiredSectionControlEnabled = false; ///< Applied to implements when they connect; follows AOG's ISOBUS SC button. Also drives track control (DDI 515). Guarded by clientsMutex
 	bool sectionControlOnConnect = false; ///< Whether desiredSectionControlEnabled is applied on connect at all. Guarded by clientsMutex
 
 	static constexpr std::uint32_t SECTION_DEMAND_TIMEOUT_MS = 2000; ///< AOG sends PGN 229 every frame while a field is open

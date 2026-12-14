@@ -451,10 +451,9 @@ void Application::setup_task_controller_server()
 	  true);
 	tcFunctionalities->set_task_controller_section_control_server_option_state(1, 64);
 
-	// Announce the Task Controller TRACK Server (functionality 27), telling implements this TC
-	// negotiates a track control level. AgIsoStack has no enumerator for it yet, so cast the value.
-	constexpr auto TASK_CONTROLLER_TRACK_SERVER = static_cast<isobus::ControlFunctionFunctionalities::Functionalities>(27);
-	tcFunctionalities->set_functionality_is_supported(TASK_CONTROLLER_TRACK_SERVER, 1, true);
+	// Announce the Task Controller TRACK Server (functionality 27; the stack still calls it Tramline),
+	// telling implements this TC negotiates a track control level.
+	tcFunctionalities->set_functionality_is_supported(isobus::ControlFunctionFunctionalities::Functionalities::TaskControllerTramlineServer, 1, true);
 
 	log("Init") << "TC announced TC-BAS" << (announceTcGeo ? ", TC-GEO (no polygon maps)" : "") << ", TC-SC (1 boom / 64 sections) and TC-TRACK via PGN 64654" << std::endl;
 }

@@ -456,14 +456,14 @@ void ClientState::set_supported_track_control_levels(int levels)
 	supportedTrackControlLevels = levels;
 }
 
-bool ClientState::is_track_control_level_sent() const
+std::optional<std::int32_t> ClientState::get_written_track_control_level() const
 {
-	return trackControlLevelSent;
+	return writtenTrackControlLevel;
 }
 
-void ClientState::set_track_control_level_sent(bool sent)
+void ClientState::set_written_track_control_level(std::int32_t level)
 {
-	trackControlLevelSent = sent;
+	writtenTrackControlLevel = level;
 }
 
 bool ClientState::are_track_control_ddis_mapped() const
@@ -1081,16 +1081,18 @@ bool MyTCServer::on_value_command(std::shared_ptr<isobus::ControlFunction> partn
 			state.set_supported_track_control_levels(processDataValue);
 
 			// Only Level 1 is implemented, so ask for it whenever the implement supports it, even if it
-			// also advertises Level 2 or 3.
-			if (!state.is_track_control_level_sent() &&
+			// also advertises Level 2 or 3. DDI 505 can change while connected, so write DDI 506 again
+			// whenever the answer changes; the negotiation is open until the implement echoes the new level.
+			const std::int32_t requestedLevel = (processDataValue & static_cast<int>(TrackControlLevel::Level1)) ? 1 : 0;
+			if ((state.get_written_track_control_level() != requestedLevel) &&
 			    state.has_element_number_for_ddi(isobus::DataDescriptionIndex::SetpointTrackControlLevel))
 			{
-				const std::int32_t requestedLevel = (processDataValue & static_cast<int>(TrackControlLevel::Level1)) ? 1 : 0;
 				send_set_value(partner,
 				               static_cast<std::uint16_t>(isobus::DataDescriptionIndex::SetpointTrackControlLevel),
 				               state.get_element_number_for_ddi(isobus::DataDescriptionIndex::SetpointTrackControlLevel),
 				               requestedLevel);
-				state.set_track_control_level_sent(true);
+				state.set_written_track_control_level(requestedLevel);
+				state.set_track_negotiation_complete(false);
 				log("TC") << "Wrote track control level " << requestedLevel << std::endl;
 			}
 		}
@@ -1098,11 +1100,21 @@ bool MyTCServer::on_value_command(std::shared_ptr<isobus::ControlFunction> partn
 
 		case static_cast<std::uint16_t>(isobus::DataDescriptionIndex::SetpointTrackControlLevel):
 		{
-			// The implement's echo of the level we wrote completes the negotiation.
-			const bool agreed = (processDataValue == 1);
+			// The implement's echo of the level we wrote completes the negotiation. An echo of an
+			// earlier write, crossing a newer one, does not.
+			auto &state = clients[partner];
+			const bool agreed = (processDataValue == 1) && (state.get_written_track_control_level() == 1);
 			log("TC") << "Implement confirmed track control level " << processDataValue
 			          << (agreed ? " — negotiation complete" : " — no common level") << std::endl;
-			clients[partner].set_track_negotiation_complete(agreed);
+			const bool newlyAgreed = agreed && !state.is_track_negotiation_complete();
+			state.set_track_negotiation_complete(agreed);
+
+			// DDI 160 may have gone out before the negotiation completed, so send the current state now.
+			// While AOG's Auto is off nothing is sent, as with section control on connect.
+			if (newlyAgreed && desiredSectionControlEnabled)
+			{
+				apply_track_control_state(partner, state, true);
+			}
 		}
 		break;
 
@@ -1475,6 +1487,9 @@ void MyTCServer::apply_section_control_state(std::shared_ptr<isobus::ControlFunc
 {
 	// Always update the local flag
 	state.set_section_control_enabled(enabled);
+
+	// Before the sections check: a track-only implement has none
+	apply_track_control_state(client, state, enabled);
 
 	if (state.get_number_of_sections() == 0)
 	{
@@ -3165,24 +3180,17 @@ void MyTCServer::send_guidance_track_data(const GuidanceTrackContext &ctx, std::
 	}
 }
 
-void MyTCServer::update_track_control_enabled(bool enabled)
+void MyTCServer::apply_track_control_state(std::shared_ptr<isobus::ControlFunction> client, ClientState &state, bool enabled)
 {
-	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
 	constexpr auto DDI = isobus::DataDescriptionIndex::TrackControlState;
-	if (quiet)
+	// Only clients that agreed on a track control level get commanded.
+	if (quiet || !state.is_track_negotiation_complete() || !state.has_element_number_for_ddi(DDI))
 	{
 		return;
 	}
-	for (auto &client : clients)
-	{
-		// Only clients that agreed on a track control level get commanded.
-		if (client.second.is_track_negotiation_complete() && client.second.has_element_number_for_ddi(DDI))
-		{
-			// DDI 515 values: 0 = manual/off, 1 = automatic/on
-			send_set_value(client.first, static_cast<std::uint16_t>(DDI), client.second.get_element_number_for_ddi(DDI), enabled ? 1 : 0);
-			log("TC") << "Track control state=" << (enabled ? "On" : "Off") << std::endl;
-		}
-	}
+	// DDI 515 values: 0 = manual/off, 1 = automatic/on
+	send_set_value(client, static_cast<std::uint16_t>(DDI), state.get_element_number_for_ddi(DDI), enabled ? 1 : 0);
+	log("TC") << "Track control state=" << (enabled ? "On" : "Off") << std::endl;
 }
 
 void MyTCServer::send_section_setpoint_states(std::shared_ptr<isobus::ControlFunction> client, std::uint8_t ddiOffset, bool forceWorkState)

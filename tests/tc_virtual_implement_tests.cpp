@@ -594,6 +594,21 @@ TEST_P(TrackControl, ConnectNegotiatesTheTrackControlLevel)
 	EXPECT_EQ(c.negotiated, tc->get_clients().begin()->second.is_track_negotiation_complete());
 }
 
+// The commands to one DDI
+static std::set<Command> only_ddi(const std::set<Command> &commands, std::uint16_t ddi)
+{
+	std::set<Command> result;
+	for (const auto &command : commands)
+	{
+		if (ddi == command.ddi)
+		{
+			result.insert(command);
+		}
+	}
+	return result;
+}
+
+// DDI 515 follows DDI 160: AOG's Auto drives both, but only clients that negotiated a level get DDI 515.
 TEST_P(TrackControl, TrackControlStateFollowsAutoOnlyAfterNegotiation)
 {
 	const auto &c = GetParam();
@@ -601,29 +616,48 @@ TEST_P(TrackControl, TrackControlStateFollowsAutoOnlyAfterNegotiation)
 	const auto off = c.negotiated ? std::set<Command>{ { 1, 515, 0 } } : std::set<Command>{};
 	take_commands();
 
-	tc->update_track_control_enabled(true);
-	pump(1000);
-	EXPECT_EQ(on, take_commands()) << "enable";
-
-	tc->update_track_control_enabled(false);
-	pump(1000);
-	EXPECT_EQ(off, take_commands()) << "disable";
-}
-
-TEST_P(TrackControl, SectionControlDoesNotWriteTrackControlState)
-{
-	take_commands();
 	tc->update_section_control_enabled(true);
 	pump(1000);
+	EXPECT_EQ(on, only_ddi(take_commands(), 515)) << "enable";
 
-	for (const auto &command : take_commands())
-	{
-		EXPECT_NE(515, command.ddi) << "section control wrote DDI 515";
-	}
+	tc->update_section_control_enabled(false);
+	pump(1000);
+	EXPECT_EQ(off, only_ddi(take_commands(), 515)) << "disable";
 }
 
-// The TC only renegotiates when the client reconnects, so a level written once is not written again.
-TEST_P(TrackControl, LevelIsWrittenOnce)
+// Auto can be on before the implement agrees on a level (section control on connect, a field opened): the TC
+// writes DDI 515 when the echo completes the negotiation, so one press of AOG's SC button is never needed.
+// It also covers DDI 505 changing while connected: the TC answers each change with a new DDI 506.
+TEST_P(TrackControl, NegotiationCompletingWhileAutoIsOnWritesTheState)
+{
+	const auto &c = GetParam();
+	if ((0 == c.boomValues.count(505)) || (0 == std::count(c.boomSettable.begin(), c.boomSettable.end(), 506)))
+	{
+		GTEST_SKIP() << "no level is negotiated with this implement";
+	}
+	take_commands();
+
+	// Level 2 only: no common level
+	set_implement_state(BOOM_ELEMENT_NUMBER, 505, 2);
+	pump(1000);
+	const auto dropped = c.negotiated ? std::set<Command>{ { 1, 506, 0 } } : std::set<Command>{};
+	EXPECT_EQ(dropped, take_commands()) << "Level 1 withdrawn";
+	EXPECT_FALSE(tc->get_clients().begin()->second.is_track_negotiation_complete());
+
+	tc->update_section_control_enabled(true);
+	pump(1000);
+	EXPECT_EQ(std::set<Command>{}, only_ddi(take_commands(), 515)) << "Auto on without a common level";
+
+	set_implement_state(BOOM_ELEMENT_NUMBER, 505, 1);
+	pump(1000);
+	const auto commands = take_commands();
+	EXPECT_EQ((std::set<Command>{ { 1, 506, 1 } }), only_ddi(commands, 506)) << "Level 1 reported later";
+	EXPECT_EQ((std::set<Command>{ { 1, 515, 1 } }), only_ddi(commands, 515)) << "the echo completes the negotiation while Auto is on";
+	EXPECT_TRUE(tc->get_clients().begin()->second.is_track_negotiation_complete());
+}
+
+// A DDI 505 change that gives the same answer is not answered again.
+TEST_P(TrackControl, LevelIsNotWrittenAgainForTheSameAnswer)
 {
 	const auto &c = GetParam();
 	if (0 == c.boomValues.count(505))
@@ -631,7 +665,8 @@ TEST_P(TrackControl, LevelIsWrittenOnce)
 		GTEST_SKIP() << "the implement reports no levels";
 	}
 	take_commands();
-	set_implement_state(BOOM_ELEMENT_NUMBER, 505, c.boomValues.at(505) == 1 ? 3 : 1);
+	const bool level1 = (0 != (c.boomValues.at(505) & 1));
+	set_implement_state(BOOM_ELEMENT_NUMBER, 505, level1 ? (c.boomValues.at(505) == 1 ? 3 : 1) : 6);
 	pump(1000);
 	EXPECT_EQ(std::set<Command>{}, take_commands());
 }
@@ -641,7 +676,7 @@ TEST_P(TrackControl, NothingIsSentWhileQuiet)
 {
 	take_commands();
 	tc->set_quiet(true);
-	tc->update_track_control_enabled(true);
+	tc->update_section_control_enabled(true);
 	pump(1000);
 
 	EXPECT_EQ(std::set<Command>{}, take_commands());

@@ -402,7 +402,7 @@ Common NAME fields: Industry Group `2` (Agricultural), Device Class `0`, Manufac
 | NMEA2000 COG/SOG | Periodic | TECU | Optional course/speed over ground. |
 | GNSS Quality (DDI 514, via `0xCB00` Process Data) | 250 ms | TC | GPS fix quality from AgIO (PGN `0xD6`, see §2.5), sent to each client whose DDOP declares DDI 514 as settable. Falls back to `1` if `0xD6` has never arrived, and to `0` once it stops arriving (see §2.5). |
 | Guidance track data (DDI 507-513, via `0xCB00` Process Data) | 250 ms, while AOG has a valid track | TC | Track number, adjacent tracks, reference line, swath width and line deviation from AOG's PGN `0xF4`/`0xF2`, sent to each client whose DDOP declares them as settable. See §5.4.1. |
-| Track control level and state (DDI 506, 515, via `0xCB00` Process Data) | Level once, state on each AOG section-control mode packet | TC | The track control level the TC picked, then the on/off state — only to clients that completed the negotiation. See §5.4.2. |
+| Track control level and state (DDI 506, 515, via `0xCB00` Process Data) | Level whenever the implement's DDI 505 changes the answer; state together with DDI 160 | TC | The track control level the TC picked, then the on/off state — only to clients that completed the negotiation. See §5.4.2. |
 
 The TC also receives all ISOBUS Process Data (PGN 0xCB00) and Section Control commands from connected implements.
 
@@ -451,7 +451,9 @@ For each client whose DDOP declares DDI 505 and 506 the TC negotiates a level:
 2. The TC writes DDI 506 (`SetpointTrackControlLevel`) back as an **enum** (`0` = no common level, `1` = Level 1, `2` = Level 2, `3` = Level 3). Only Level 1 is implemented, so this is `1` whenever the implement supports Level 1, even if it also advertises Level 2 or 3.
 3. The implement's DDI 506 echo completes the negotiation, if it echoes `1`.
 
-Only DDI 515 (`TrackControlState`: `0` = manual/off, `1` = automatic/on) depends on the negotiation: it is written to clients that completed it, each time AOG's section control mode (PGN `0xF1`, see §2.5) arrives. The guidance data in §5.4.1 is sent whether or not a client negotiated a level.
+DDI 505 can change while the implement is connected. Whenever the answer it gives changes (for example the implement reports Level 1 only after a first report without it), the TC writes DDI 506 again and the negotiation stays open until the implement echoes the new level.
+
+Only DDI 515 (`TrackControlState`: `0` = manual/off, `1` = automatic/on) depends on the negotiation: it is written to clients that completed it, together with DDI 160 (`SectionControlState`) wherever the TC sends that: AOG's section control mode (PGN `0xF1`, see §2.5), opening a field, the initial state on connect and developer mode. When the negotiation completes while AOG's Auto is on, the TC writes `1` straight away, since DDI 160 may have gone out before the echo arrived. The guidance data in §5.4.1 is sent whether or not a client negotiated a level.
 
 ### 5.5 Virtual Terminal UI
 
