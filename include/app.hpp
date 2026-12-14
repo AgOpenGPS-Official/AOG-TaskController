@@ -94,6 +94,7 @@ private:
 	void update_developer_mode();
 
 	void setup_vt_client();
+	void queue_vt_soft_key(const isobus::VirtualTerminalClient::VTKeyEvent &event);
 	void update_vt_client();
 	void process_vt_events();
 	void handle_vt_soft_key(std::uint16_t objectID);
