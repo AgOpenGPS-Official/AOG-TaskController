@@ -707,3 +707,116 @@ TEST_F(UiStatusTest, Capacity)
 	in.aogSilentMs.reset();
 	expect_texts_fit(in, "PC off the subnet, never seen");
 }
+
+namespace
+{
+	DevicesInputs one_implement_bus()
+	{
+		DevicesInputs in;
+		in.tcAddress = 247;
+		in.speedText = "12.3 km/h";
+		in.vtAddress = 38;
+		in.vtVersion = "4";
+		in.vtScreen = "Screen 480 × 480 · 64 soft keys";
+		in.implements.push_back({ 129, "Seeder", 4, 1, "E_COM_UD_DEMO,1.1", "" });
+		in.others.push_back({ 38, 29, 0, 0, 1407 });
+		in.others.push_back({ 129, 128, 0, 4, 89 });
+		return in;
+	}
+
+	std::vector<std::string> names(const std::vector<DeviceRow> &rows)
+	{
+		std::vector<std::string> result;
+		for (const auto &row : rows)
+		{
+			result.push_back(row.name);
+		}
+		return result;
+	}
+} // namespace
+
+TEST(DeviceRows, OneImplementFitsOnOnePage)
+{
+	const auto rows = device_rows(one_implement_bus());
+	EXPECT_EQ((std::vector<std::string>{ "Task controller", "Tractor ECU", "Seeder", "Virtual terminal" }), names(rows));
+	EXPECT_EQ("Primary task controller", rows[0].lineB);
+	EXPECT_EQ(UiColour::Green, rows[0].colour);
+	EXPECT_EQ("This program · address 240", rows[1].lineA);
+	EXPECT_EQ("Primary Tractor ECU · sends 12.3 km/h", rows[1].lineB);
+	EXPECT_EQ("Connected to this task controller · address 129", rows[2].lineA);
+	EXPECT_EQ(DevicePicture::Seeder, rows[2].picture);
+	EXPECT_EQ(1u, device_page_count(rows.size()));
+	EXPECT_EQ("Devices", devices_title(0, 1));
+}
+
+TEST(DeviceRows, AnotherTaskControllerIsPrimary)
+{
+	DevicesInputs in = one_implement_bus();
+	in.tcAddress = 128;
+	in.others.push_back({ 247, 130, 0, 0, 33 });
+	const auto rows = device_rows(in);
+	EXPECT_EQ(UiColour::Red, rows[0].colour);
+	EXPECT_EQ("This program · address 128 · TC version 4", rows[0].lineA);
+	EXPECT_EQ("Not primary: the one at 247 is maker 33", rows[0].lineB);
+	ASSERT_EQ(5u, rows.size());
+	EXPECT_EQ("Other task controller", rows[4].name);
+	EXPECT_EQ("Address 247 · maker 33 · TC number 1", rows[4].lineA);
+	EXPECT_EQ("Primary task controller", rows[4].lineB);
+	EXPECT_EQ(UiColour::Amber, rows[4].colour);
+}
+
+TEST(DeviceRows, TractorEcuOfTheTractorIsPrimary)
+{
+	DevicesInputs in = one_implement_bus();
+	in.tecu = OwnTecu::TurnedOff;
+	in.others.push_back({ 240, 134, 0, 1, 33 });
+	const auto rows = device_rows(in);
+	EXPECT_EQ(UiColour::Grey, rows[1].colour);
+	EXPECT_EQ("This program: turned off in Settings", rows[1].lineA);
+	EXPECT_EQ("Primary: maker 33 at address 240", rows[1].lineB);
+	EXPECT_EQ("Other Tractor ECU", rows.back().name);
+	EXPECT_EQ("Primary Tractor ECU", rows.back().lineB);
+
+	in.others.pop_back();
+	EXPECT_EQ("No Tractor ECU at address 240", device_rows(in)[1].lineB);
+	in.tecu = OwnTecu::ClaimFailed;
+	EXPECT_EQ(UiColour::Red, device_rows(in)[1].colour);
+}
+
+TEST(DeviceRows, OtherDevicesGoAfterOursAndTurnThePage)
+{
+	DevicesInputs in = one_implement_bus();
+	in.implements.push_back({ 130, "Front tank", 5, 0, "", "" });
+	in.others.push_back({ 130, 128, 0, 5, 89 });
+	in.others.push_back({ 39, 29, 1, 0, 89 });
+	in.others.push_back({ 135, 128, 0, 4, 89 });
+	in.others.push_back({ 248, 130, 1, 0, 89 });
+	const auto rows = device_rows(in);
+	EXPECT_EQ((std::vector<std::string>{ "Task controller", "Tractor ECU", "Seeder", "Front tank", "Virtual terminal", "Other task controller", "Other virtual terminal", "Seeder" }), names(rows));
+	EXPECT_EQ("Spreader · 0 sections", rows[3].lineB);
+	EXPECT_EQ("Not primary", rows[5].lineB);
+	EXPECT_EQ(UiColour::Grey, rows[5].colour);
+	EXPECT_EQ("Not used by this task controller", rows[6].lineB);
+	EXPECT_EQ("Address 135 · maker 89 · function 128", rows[7].lineA);
+	EXPECT_EQ("Not connected to this task controller", rows[7].lineB);
+	EXPECT_EQ(2u, device_page_count(rows.size()));
+	EXPECT_EQ("Devices 2/2", devices_title(1, 2));
+}
+
+TEST(DeviceRows, TextsFit)
+{
+	DevicesInputs in = one_implement_bus();
+	in.tcAddress.reset();
+	in.speedText = "Rev 12.3 km/h";
+	in.others.push_back({ 247, 130, 31, 0, 2047 });
+	in.others.push_back({ 240, 134, 7, 1, 2047 });
+	in.others.push_back({ 252, 29, 31, 0, 2047 });
+	in.others.push_back({ 253, 255, 0, 27, 2047 });
+	for (const auto &row : device_rows(in))
+	{
+		EXPECT_LE(to_latin1(row.name).size(), static_cast<std::size_t>(DevName0_LEN)) << row.name;
+		EXPECT_LE(to_latin1(row.lineA).size(), static_cast<std::size_t>(DevLineA0_LEN)) << row.lineA;
+		EXPECT_LE(to_latin1(row.lineB).size(), static_cast<std::size_t>(DevLineB0_LEN)) << row.lineB;
+	}
+	EXPECT_LE(devices_title(9, 10).size(), static_cast<std::size_t>(DevicesTitle_LEN));
+}

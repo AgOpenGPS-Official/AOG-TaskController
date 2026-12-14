@@ -124,7 +124,7 @@ private:
 	/// @param sections the number of sections to lay out, at most 64
 	void layout_vt_bars(std::uint8_t sections);
 	void update_vt_events();
-	void update_vt_devices(const UiStatus &status, ClientState *implement, const std::shared_ptr<isobus::ControlFunction> &implementCF);
+	void update_vt_devices(const UiStatus &status, ClientState *implement);
 	void update_vt_settings();
 
 	void send_hardware_message(const std::string &text, std::uint8_t duration, std::uint8_t color);
@@ -240,6 +240,7 @@ private:
 	bool tecuClaimFailed = false; ///< Stays set for the VT; tecuAddressClaimFailed is cleared once the banner went out
 	std::map<std::uint64_t, ImplementSnapshot> implementSnapshots;
 	std::uint16_t vtDataMask = 0; ///< The data mask to show when no alarm is up
+	std::size_t devicesPage = 0; ///< The Devices page shown, wraps around
 	std::uint8_t barSections = 0xFF; ///< The section count the bars are laid out for, 0xFF = not laid out
 	std::uint16_t barMask = 0; ///< The data mask whose bar was last brought up to date
 	std::uint32_t lastBarUpdateMs = 0;
