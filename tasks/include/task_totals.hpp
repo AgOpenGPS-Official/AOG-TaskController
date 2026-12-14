@@ -1,0 +1,107 @@
+/**
+ * @file task_totals.hpp
+ * @brief Collects the totals of the connected implements per AgOpenGPS field and keeps them in a TaskStore.
+ */
+#pragma once
+
+#include "isobus/isobus/isobus_device_descriptor_object_pool.hpp"
+#include "task_store.hpp"
+
+#include <cstdint>
+#include <deque>
+#include <filesystem>
+#include <functional>
+#include <map>
+#include <optional>
+#include <string>
+#include <vector>
+
+class TaskTotals
+{
+public:
+	struct Message
+	{
+		std::uint64_t client;
+		std::uint16_t element;
+		std::uint16_t ddi;
+		std::optional<std::int32_t> setValue; ///< No value: a request
+	};
+
+	static constexpr std::uint32_t STATUS_SENT_MS = 250; ///< The stack keeps 200 ms between TC Status messages, so a changed one is normally out by then
+	static constexpr std::uint32_t RESPONSE_TIMEOUT_MS = 1250; ///< The standard asks to wait at least this long for an answer
+	static constexpr std::uint8_t MAX_UNANSWERED = 2; ///< Requests in a row, before an implement is left alone until the next round
+	static constexpr std::uint32_t POLL_INTERVAL_MS = 60000; ///< So an unexpected shutdown loses about a minute at most
+
+	/// @param localTime Gives the time for the files; empty: the system clock
+	explicit TaskTotals(std::function<std::string()> localTime = {});
+
+	/// @brief Loads the stored tasks and saves there from now on; without it nothing is saved. Call it before any client connects
+	void load(const std::filesystem::path &directory);
+	/// @param name Empty: the field was closed
+	void set_open_field(const std::string &name);
+	void client_connected(std::uint64_t name, isobus::DeviceDescriptorObjectPool &pool);
+	void client_left(std::uint64_t name);
+	void on_value(std::uint64_t name, std::uint16_t element, std::uint16_t ddi, std::int32_t value);
+	/// @returns what to send now; also moves the task on, so call it every update
+	std::vector<Message> update(std::uint32_t nowMs);
+	bool is_active() const; ///< What the TC Status task totals active bit should be
+	const TaskStore &get_store() const;
+
+private:
+	enum class Phase
+	{
+		Idle,
+		Clearing, ///< Waiting for the status without the bit to go out
+		Starting, ///< Waiting for the status with the bit to go out
+		Running,
+		Pausing ///< Waits a response timeout first, so an answer to a request sent before is not taken for the final total
+	};
+
+	struct Total
+	{
+		std::uint16_t element;
+		std::uint16_t ddi;
+		bool unanswered = false; ///< Its last request wasn't answered: it is requested after the others
+
+		bool operator==(const Total &other) const
+		{
+			return element == other.element && ddi == other.ddi;
+		}
+	};
+
+	struct Client
+	{
+		std::size_t device; ///< Index in TaskStore::devices
+		std::vector<Total> totals;
+		std::deque<std::size_t> queue; ///< Indices in totals
+		std::optional<std::size_t> open;
+		std::uint32_t openSinceMs = 0;
+		std::uint8_t unansweredInARow = 0;
+	};
+
+	bool step(std::uint32_t nowMs, std::vector<Message> &messages);
+	void begin(std::uint32_t nowMs);
+	void poll(std::uint32_t nowMs);
+	void finish_pause();
+	void queue_all();
+	void send_requests(std::uint32_t nowMs, std::vector<Message> &messages);
+	bool all_idle() const;
+	std::size_t total_count() const;
+	void save();
+
+	std::function<std::string()> localTime;
+	TaskStore store;
+	std::filesystem::path directory;
+	bool canSave = false;
+	std::map<std::uint64_t, Client> clients;
+
+	std::optional<std::string> wanted; ///< Not set until AgOpenGPS names a field or closes it
+	bool active = true;
+	Phase phase = Phase::Idle;
+	std::uint32_t phaseSinceMs = 0;
+	std::size_t task = 0; ///< Index in TaskStore::tasks, while Starting, Running or Pausing
+	bool pauseQueued = false;
+	bool pollDue = false;
+	bool polling = false;
+	std::uint32_t pollSinceMs = 0;
+};

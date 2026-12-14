@@ -20,7 +20,7 @@ namespace isoxml
 
 	std::string task_data_xml(const TaskStore &store);
 
-	/// @brief The structure label as the DVC's F attribute has it: hex, last byte first
+	/// @brief The structure label with its version 4 extension, which together identify a configuration: hex, last byte first
 	/// @returns Empty when the pool has no device object
 	std::string structure_label_hex(isobus::DeviceDescriptorObjectPool &pool);
 }

@@ -97,6 +97,24 @@ aog_tc_add_test(
   INCLUDES
   ${AOG_TC_ROOT}/tasks/include)
 
+aog_tc_add_test(
+  task_totals_tests
+  SOURCES
+  task_totals_tests.cpp
+  ${AOG_TC_ROOT}/tasks/src/task_totals.cpp
+  ${AOG_TC_ROOT}/tasks/src/task_store.cpp
+  ${AOG_TC_ROOT}/tasks/src/isoxml_export.cpp
+  ${AOG_TC_ROOT}/src/config_file.cpp
+  ${AOG_TC_ROOT}/src/async_log.cpp
+  LIBRARIES
+  ${STACK_LIBS}
+  Threads::Threads
+  nlohmann_json::nlohmann_json
+  INCLUDES
+  ${AOG_TC_ROOT}/tasks/include
+  DEFINITIONS
+  PROJECT_VERSION="${PROJECT_VERSION}")
+
 aog_tc_add_test(element_hierarchy_tests SOURCES element_hierarchy_tests.cpp
                 LIBRARIES ${STACK_LIBS})
 

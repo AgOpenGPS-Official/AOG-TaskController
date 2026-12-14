@@ -230,9 +230,10 @@ namespace isoxml
 		auto localization = device->get_localization_label();
 		// Implements send FF for units they don't have, but the schema only takes FF in the last byte
 		std::replace(localization.begin(), std::prev(localization.end()), NOT_AVAILABLE, LARGEST_LABEL_BYTE);
+		const std::string label = structure_label_hex(pool);
 		std::string out = "<DVC" + attribute("A", "DVC-" + std::to_string(deviceNumber)) + attribute("B", limited(device->get_designator())) +
 		  attribute("C", limited(device->get_software_version())) + attribute("D", hex(clientName, 16)) +
-		  attribute("E", limited(device->get_serial_number())) + attribute("F", structure_label_hex(pool)) +
+		  attribute("E", limited(device->get_serial_number())) + attribute("F", label.substr(label.size() - 2 * LABEL_BYTES)) +
 		  attribute("G", reversed_hex(std::string(localization.begin(), localization.end()))) + ">\n";
 
 		for_each_object<DeviceElementObject>(pool, [&](const DeviceElementObject &element) { out += element_xml(pool, element, deviceNumber); });
@@ -287,6 +288,8 @@ namespace isoxml
 		}
 		std::string label = device->get_structure_label().substr(0, LABEL_BYTES);
 		label.resize(LABEL_BYTES, '\0');
+		const auto extension = device->get_extended_structure_label();
+		label.append(extension.begin(), extension.end());
 		return reversed_hex(label);
 	}
 }

@@ -1,0 +1,450 @@
+/**
+ * @brief Unit tests for TaskTotals: when totals are asked for, and what is kept per field.
+ */
+
+#include "isobus/isobus/can_constants.hpp"
+#include "task_totals.hpp"
+
+#include <gtest/gtest.h>
+#include <algorithm>
+#include <cstdio>
+#include <limits>
+#include <set>
+
+constexpr std::uint32_t STEP_MS = 10;
+constexpr std::uint32_t POLL_MS = TaskTotals::POLL_INTERVAL_MS;
+constexpr std::uint32_t TIMEOUT_MS = TaskTotals::RESPONSE_TIMEOUT_MS;
+constexpr std::uint64_t SPRAYER = 0xA00C8400073FFFC7;
+constexpr std::uint64_t SPREADER = 0xA00C8400073FFFC8;
+
+class TaskTotalsTest : public testing::Test
+{
+protected:
+	using Element = isobus::task_controller_object::DeviceElementObject;
+	using ProcessData = isobus::task_controller_object::DeviceProcessDataObject;
+
+	struct Total
+	{
+		std::uint16_t ddi;
+		bool settable;
+	};
+
+	struct Implement
+	{
+		std::map<std::uint16_t, std::int32_t> totals; ///< By DDI, on element 1
+		std::set<std::uint16_t> settable;
+		bool silent = false;
+		std::set<std::uint16_t> unsupported; ///< Not answered
+	};
+
+	struct Sent
+	{
+		std::uint32_t timeMs;
+		TaskTotals::Message message;
+	};
+
+	void SetUp() override
+	{
+		directory = std::filesystem::path(testing::TempDir()) / "task_totals_tests" / testing::UnitTest::GetInstance()->current_test_info()->name();
+		std::filesystem::remove_all(directory);
+		std::filesystem::create_directories(directory);
+	}
+
+	void connect(std::uint64_t name, const std::vector<Total> &totals, const std::string &label = "TEST001")
+	{
+		isobus::DeviceDescriptorObjectPool pool(3);
+		bool ok = pool.add_device("Implement", "1.0", "SN1", label, { 'e', 'n', 0x50, 0x00, 0x55, 0x55, 0xFF }, {}, name);
+		ok = ok && pool.add_device_element("Device", 0, 0, Element::Type::Device, 1);
+		ok = ok && pool.add_device_element("Boom", 1, 1, Element::Type::Function, 2);
+		ok = ok && pool.add_device_process_data("Speed", 134, isobus::NULL_OBJECT_ID, 0, static_cast<std::uint8_t>(ProcessData::AvailableTriggerMethods::OnChange), 900);
+		EXPECT_TRUE(ok) << "pool builds";
+		std::dynamic_pointer_cast<Element>(pool.get_object_by_id(1))->add_reference_to_child_object(900);
+
+		Implement &implement = implements[name];
+		implement = Implement();
+		std::uint16_t objectId = 1000;
+		for (const Total &total : totals)
+		{
+			const auto properties = total.settable ? static_cast<std::uint8_t>(ProcessData::PropertiesBit::Settable) : std::uint8_t(0);
+			EXPECT_TRUE(pool.add_device_process_data("Total", total.ddi, isobus::NULL_OBJECT_ID, properties, static_cast<std::uint8_t>(ProcessData::AvailableTriggerMethods::Total), objectId)) << "DDI " << total.ddi;
+			std::dynamic_pointer_cast<Element>(pool.get_object_by_id(2))->add_reference_to_child_object(objectId++);
+			implement.totals[total.ddi] = 0;
+			if (total.settable)
+			{
+				implement.settable.insert(total.ddi);
+			}
+		}
+		taskTotals.client_connected(name, pool);
+	}
+
+	void run(std::uint32_t ms)
+	{
+		for (std::uint32_t done = 0; done < ms; done += STEP_MS)
+		{
+			const auto messages = taskTotals.update(nowMs);
+			const bool active = taskTotals.is_active();
+			if (active != wasActive)
+			{
+				edges.push_back({ nowMs, active });
+			}
+			if (active && !wasActive)
+			{
+				for (auto &[name, implement] : implements)
+				{
+					for (const std::uint16_t ddi : implement.settable)
+					{
+						implement.totals[ddi] = 0;
+					}
+				}
+			}
+			wasActive = active;
+
+			for (const TaskTotals::Message &message : messages)
+			{
+				sent.push_back({ nowMs, message });
+				const Implement &implement = implements[message.client];
+				if (!implement.silent && implement.unsupported.count(message.ddi) == 0)
+				{
+					taskTotals.on_value(message.client, message.element, message.ddi, implement.totals.at(message.ddi));
+				}
+			}
+			nowMs += STEP_MS;
+		}
+	}
+
+	std::optional<std::int32_t> total(std::uint64_t name, std::uint16_t ddi) const
+	{
+		const TaskStore &store = taskTotals.get_store();
+		const auto device = std::find_if(store.devices.begin(), store.devices.end(), [&](const TaskDevice &d) { return d.name == name; });
+		if (device == store.devices.end() || store.tasks.empty() || store.tasks.back().periods.empty())
+		{
+			return std::nullopt;
+		}
+		for (const TotalValue &value : store.tasks.back().periods.back().values)
+		{
+			if (value.device == static_cast<std::size_t>(device - store.devices.begin()) && value.ddi == ddi)
+			{
+				return value.value;
+			}
+		}
+		return std::nullopt;
+	}
+
+	std::vector<std::uint32_t> times_sent(std::uint16_t ddi) const
+	{
+		std::vector<std::uint32_t> times;
+		for (const Sent &s : sent)
+		{
+			if (s.message.ddi == ddi)
+			{
+				times.push_back(s.timeMs);
+			}
+		}
+		return times;
+	}
+
+	const Task &last_task() const
+	{
+		return taskTotals.get_store().tasks.back();
+	}
+
+	std::string next_time()
+	{
+		char text[16];
+		std::snprintf(text, sizeof(text), "T%05u", ++clockCalls);
+		return text;
+	}
+
+	std::filesystem::path directory;
+	std::uint32_t nowMs = 0;
+	std::uint32_t clockCalls = 0;
+	bool wasActive = true;
+	std::vector<std::pair<std::uint32_t, bool>> edges;
+	std::vector<Sent> sent;
+	std::map<std::uint64_t, Implement> implements;
+	TaskTotals taskTotals{ [this] { return next_time(); } };
+};
+
+TEST_F(TaskTotalsTest, TheFirstFieldGivesAStartEdge)
+{
+	connect(SPRAYER, { { 116, true } });
+	EXPECT_TRUE(taskTotals.is_active());
+
+	taskTotals.set_open_field("North");
+	run(1000);
+	ASSERT_EQ(2u, edges.size());
+	EXPECT_EQ(std::make_pair(0u, false), edges[0]);
+	EXPECT_EQ(std::make_pair(TaskTotals::STATUS_SENT_MS, true), edges[1]);
+	ASSERT_FALSE(sent.empty());
+	EXPECT_GE(sent.front().timeMs, 2 * TaskTotals::STATUS_SENT_MS);
+}
+
+TEST_F(TaskTotalsTest, AFieldOpenedRightAfterAClosedOneWaitsForTheStatus)
+{
+	connect(SPRAYER, { { 116, true } });
+	taskTotals.set_open_field("");
+	run(STEP_MS);
+	taskTotals.set_open_field("North");
+	run(1000);
+	ASSERT_EQ(2u, edges.size());
+	EXPECT_EQ(std::make_pair(0u, false), edges[0]);
+	EXPECT_EQ(std::make_pair(TaskTotals::STATUS_SENT_MS, true), edges[1]);
+}
+
+TEST_F(TaskTotalsTest, TotalsArePolledOneAtATime)
+{
+	connect(SPRAYER, { { 116, true }, { 119, true }, { 271, false } });
+	implements[SPRAYER].totals[271] = 7000;
+	taskTotals.set_open_field("North");
+	run(1500);
+	for (const std::uint16_t ddi : { 116, 119, 271 })
+	{
+		EXPECT_EQ(1u, times_sent(ddi).size()) << "DDI " << ddi;
+	}
+	EXPECT_EQ(7000, total(SPRAYER, 271));
+
+	run(POLL_MS);
+	for (const std::uint16_t ddi : { 116, 119, 271 })
+	{
+		const auto times = times_sent(ddi);
+		ASSERT_EQ(2u, times.size()) << "DDI " << ddi;
+		EXPECT_EQ(POLL_MS, times[1] - times[0]) << "DDI " << ddi;
+	}
+	for (const Sent &s : sent)
+	{
+		EXPECT_FALSE(s.message.setValue.has_value()) << "DDI " << s.message.ddi;
+	}
+}
+
+TEST_F(TaskTotalsTest, ARequestWaitsForTheOpenOne)
+{
+	connect(SPRAYER, { { 116, true }, { 119, true }, { 271, false } });
+	implements[SPRAYER].silent = true;
+	taskTotals.set_open_field("North");
+	run(5000);
+	ASSERT_EQ(2u, sent.size());
+	EXPECT_GE(sent[1].timeMs - sent[0].timeMs, TIMEOUT_MS);
+
+	run(POLL_MS - 5000);
+	EXPECT_EQ(2u, sent.size());
+}
+
+TEST_F(TaskTotalsTest, ASilentImplementDoesntHoldUpTheOthers)
+{
+	std::vector<Total> sprayer;
+	for (std::uint16_t ddi = 1000; ddi < 1100; ddi++)
+	{
+		sprayer.push_back({ ddi, false });
+	}
+	taskTotals.load(directory);
+	connect(SPRAYER, sprayer);
+	connect(SPREADER, { { 116, false } });
+	implements[SPRAYER].silent = true;
+	implements[SPREADER].totals[116] = 300;
+	taskTotals.set_open_field("North");
+	run(POLL_MS + 5000);
+	EXPECT_EQ(2u, times_sent(116).size());
+	EXPECT_TRUE(std::filesystem::exists(directory / "tasks.json"));
+
+	taskTotals.set_open_field("South");
+	run(3 * TIMEOUT_MS + 500);
+	ASSERT_EQ(2u, taskTotals.get_store().tasks.size());
+	EXPECT_FALSE(taskTotals.get_store().tasks[0].periods.back().stop.empty());
+}
+
+TEST_F(TaskTotalsTest, TotalsThatAnswerAreRequestedFirst)
+{
+	connect(SPRAYER, { { 1000, false }, { 1001, false }, { 116, false } });
+	implements[SPRAYER].unsupported = { 1000, 1001 };
+	implements[SPRAYER].totals[116] = 300;
+	taskTotals.set_open_field("North");
+	run(5000);
+	EXPECT_TRUE(times_sent(116).empty());
+
+	run(POLL_MS);
+	EXPECT_EQ(1u, times_sent(116).size());
+	EXPECT_EQ(300, total(SPRAYER, 116));
+
+	taskTotals.set_open_field("");
+	run(5000);
+	EXPECT_EQ(2u, times_sent(116).size());
+	EXPECT_FALSE(last_task().periods.back().stop.empty());
+}
+
+TEST_F(TaskTotalsTest, ALateAnswerIsStillAnAnswer)
+{
+	connect(SPRAYER, { { 1000, false }, { 1001, false }, { 1002, false }, { 1003, false } });
+	implements[SPRAYER].silent = true;
+	taskTotals.set_open_field("North");
+	while (sent.size() < 2)
+	{
+		run(STEP_MS);
+	}
+	taskTotals.on_value(SPRAYER, 1, 1000, 5);
+
+	run(2 * TIMEOUT_MS);
+	EXPECT_EQ(1u, times_sent(1002).size());
+}
+
+TEST_F(TaskTotalsTest, ClosingCollectsTheFinalTotals)
+{
+	taskTotals.load(directory);
+	connect(SPRAYER, { { 116, true } });
+	taskTotals.set_open_field("North");
+	run(2000);
+	implements[SPRAYER].totals[116] = 500;
+	const std::uint32_t closedMs = nowMs;
+	taskTotals.set_open_field("");
+	run(STEP_MS);
+	EXPECT_FALSE(taskTotals.is_active());
+	EXPECT_EQ(0, total(SPRAYER, 116));
+
+	run(2000);
+	EXPECT_EQ(500, total(SPRAYER, 116));
+	EXPECT_GE(sent.back().timeMs, closedMs + TIMEOUT_MS);
+	EXPECT_FALSE(last_task().periods.back().stop.empty());
+	EXPECT_TRUE(std::filesystem::exists(directory / "tasks.json"));
+	EXPECT_TRUE(std::filesystem::exists(directory / "TASKDATA" / "TASKDATA.XML"));
+}
+
+TEST_F(TaskTotalsTest, ASilentImplementDoesntHoldUpClosing)
+{
+	connect(SPRAYER, { { 116, true }, { 119, true } });
+	connect(SPREADER, { { 116, true } });
+	implements[SPRAYER].silent = true;
+	taskTotals.set_open_field("North");
+	run(1000);
+	implements[SPREADER].totals[116] = 300;
+	taskTotals.set_open_field("");
+	run(3 * TIMEOUT_MS + 100);
+	EXPECT_FALSE(last_task().periods.back().stop.empty());
+	EXPECT_EQ(300, total(SPREADER, 116));
+}
+
+TEST_F(TaskTotalsTest, AnotherFieldWaitsForTheFinalTotals)
+{
+	connect(SPRAYER, { { 116, true } });
+	taskTotals.set_open_field("North");
+	run(2000);
+	implements[SPRAYER].totals[116] = 500;
+	taskTotals.set_open_field("South");
+	run(2000);
+
+	const TaskStore &store = taskTotals.get_store();
+	ASSERT_EQ(2u, store.tasks.size());
+	EXPECT_EQ("North", store.tasks[0].field);
+	EXPECT_EQ(500, store.tasks[0].periods.back().values.front().value);
+	EXPECT_FALSE(store.tasks[0].periods.back().stop.empty());
+	EXPECT_LE(store.tasks[0].periods.back().stop, store.tasks[1].periods.front().start);
+	EXPECT_EQ("South", store.tasks[1].field);
+	EXPECT_EQ(0, total(SPRAYER, 116));
+	EXPECT_TRUE(taskTotals.is_active());
+}
+
+TEST_F(TaskTotalsTest, AnImplementBackWhilePausingIsAskedAgain)
+{
+	connect(SPRAYER, { { 116, false }, { 271, false } });
+	taskTotals.set_open_field("North");
+	run(5000);
+	taskTotals.set_open_field("");
+	run(TIMEOUT_MS + STEP_MS);
+	ASSERT_EQ(2u, times_sent(116).size());
+	ASSERT_EQ(1u, times_sent(271).size());
+
+	connect(SPRAYER, { { 116, false }, { 271, false } });
+	implements[SPRAYER].totals[271] = 7000;
+	run(2000);
+	EXPECT_EQ(7000, total(SPRAYER, 271));
+	EXPECT_FALSE(last_task().periods.back().stop.empty());
+}
+
+TEST_F(TaskTotalsTest, AFieldClosedRightAwayIsPaused)
+{
+	connect(SPRAYER, { { 116, true } });
+	taskTotals.set_open_field("North");
+	run(300);
+	taskTotals.set_open_field("");
+	run(2000);
+	EXPECT_FALSE(taskTotals.is_active());
+	ASSERT_EQ(1u, taskTotals.get_store().tasks.size());
+	EXPECT_FALSE(last_task().periods.back().stop.empty());
+}
+
+TEST_F(TaskTotalsTest, ClosedBeforeTheStartNoTask)
+{
+	connect(SPRAYER, { { 116, true } });
+	taskTotals.set_open_field("North");
+	run(100);
+	taskTotals.set_open_field("");
+	run(1000);
+	EXPECT_FALSE(taskTotals.is_active());
+	EXPECT_TRUE(taskTotals.get_store().tasks.empty());
+}
+
+TEST_F(TaskTotalsTest, AFinishedTaskIsNotResumed)
+{
+	TaskStore stored;
+	stored.tasks.push_back({ "North", true, { { "T1", "T2", {} } } });
+	ASSERT_TRUE(stored.save(directory / "tasks.json", "T2"));
+	taskTotals.load(directory);
+	connect(SPRAYER, { { 116, true } });
+
+	taskTotals.set_open_field("North");
+	run(1000);
+	ASSERT_EQ(2u, taskTotals.get_store().tasks.size());
+	EXPECT_EQ(1u, taskTotals.get_store().tasks[0].periods.size());
+	EXPECT_EQ("North", last_task().field);
+}
+
+TEST_F(TaskTotalsTest, AnOpenTaskIsResumedWithItsLastValues)
+{
+	TaskStore stored;
+	stored.devices.push_back({ SPRAYER, "31303054534554", "<DVC/>" });
+	stored.tasks.push_back({ "North", false, { { "T1", "T2", { { 0, 1, 116, 800 } } } } });
+	ASSERT_TRUE(stored.save(directory / "tasks.json", "T2"));
+	taskTotals.load(directory);
+	connect(SPRAYER, { { 116, true } });
+	ASSERT_EQ(1u, taskTotals.get_store().devices.size());
+
+	taskTotals.set_open_field("North");
+	run(400);
+	ASSERT_EQ(1u, taskTotals.get_store().tasks.size());
+	ASSERT_EQ(2u, last_task().periods.size());
+	EXPECT_TRUE(last_task().periods.back().stop.empty());
+	EXPECT_EQ(800, total(SPRAYER, 116));
+}
+
+TEST_F(TaskTotalsTest, OutsideATaskNothingIsStored)
+{
+	connect(SPRAYER, { { 116, true } });
+	taskTotals.on_value(SPRAYER, 1, 116, 5);
+	EXPECT_TRUE(taskTotals.get_store().tasks.empty());
+
+	taskTotals.set_open_field("North");
+	run(2000);
+	taskTotals.set_open_field("");
+	run(2000);
+	taskTotals.on_value(SPRAYER, 1, 116, 999);
+	EXPECT_EQ(0, total(SPRAYER, 116));
+}
+
+TEST_F(TaskTotalsTest, ADeviceKeepsItsPlaceUntilItsStructureChanges)
+{
+	connect(SPRAYER, { { 116, true } });
+	connect(SPREADER, { { 116, true } });
+	connect(SPRAYER, { { 116, true } });
+	EXPECT_EQ(2u, taskTotals.get_store().devices.size());
+	EXPECT_EQ(SPRAYER, taskTotals.get_store().devices[0].name);
+
+	connect(SPRAYER, { { 116, true } }, "TEST002");
+	EXPECT_EQ(3u, taskTotals.get_store().devices.size());
+}
+
+TEST_F(TaskTotalsTest, TimersSurviveTheClockWrapping)
+{
+	nowMs = std::numeric_limits<std::uint32_t>::max() - 1000;
+	connect(SPRAYER, { { 116, true } });
+	taskTotals.set_open_field("North");
+	run(1000 + POLL_MS + 2000);
+	EXPECT_EQ(2u, times_sent(116).size()) << "a request in each poll";
+}

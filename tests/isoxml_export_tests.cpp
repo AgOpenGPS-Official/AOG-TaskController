@@ -75,6 +75,14 @@ TEST_F(IsoxmlExportTest, UnavailableUnitsFitTheSchema)
 	EXPECT_NE(std::string::npos, isoxml::device_xml(pool, SPRAYER_NAME, 1).find(" G=\"FFFE00004F6564\""));
 }
 
+TEST_F(IsoxmlExportTest, ExtendedLabelIsOnlyInTheFullLabel)
+{
+	auto pool = make_pool();
+	std::dynamic_pointer_cast<isobus::task_controller_object::DeviceObject>(pool.get_object_by_id(0))->set_extended_structure_label({ 'A', 'B' });
+	EXPECT_EQ("424131303054534554", isoxml::structure_label_hex(pool));
+	EXPECT_NE(std::string::npos, isoxml::device_xml(pool, SPRAYER_NAME, 1).find(" F=\"31303054534554\""));
+}
+
 TEST_F(IsoxmlExportTest, PoolWithoutDeviceGivesNothing)
 {
 	isobus::DeviceDescriptorObjectPool empty(3);
