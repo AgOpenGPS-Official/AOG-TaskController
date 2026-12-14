@@ -265,8 +265,18 @@ namespace
 	{
 		std::ifstream file(path, std::ios::binary);
 		std::vector<std::uint8_t> data((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-		implement.pool = std::make_shared<isobus::DeviceDescriptorObjectPool>(4);
-		if (data.empty() || !implement.pool->deserialize_binary_object_pool(data, isobus::NAME(0)))
+		// A version 3 pool has no extended structure label, and a version 4 reader rejects it
+		bool read = false;
+		for (const std::uint8_t version : { 4, 3 })
+		{
+			implement.pool = std::make_shared<isobus::DeviceDescriptorObjectPool>(version);
+			read = !data.empty() && implement.pool->deserialize_binary_object_pool(data, isobus::NAME(0));
+			if (read)
+			{
+				break;
+			}
+		}
+		if (!read)
 		{
 			std::cout << path << ": cannot read the DDOP" << std::endl;
 			return false;
