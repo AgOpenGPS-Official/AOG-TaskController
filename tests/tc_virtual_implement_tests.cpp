@@ -585,15 +585,6 @@ class TrackControl : public VirtualImplement
 {
 };
 
-// Only Level 1 is implemented, so the TC asks for it whenever the implement supports it, and writes 0
-// ("no common level") when it does not.
-TEST_P(TrackControl, ConnectNegotiatesTheTrackControlLevel)
-{
-	const auto &c = GetParam();
-	EXPECT_EQ(c.negotiation, take_commands());
-	EXPECT_EQ(c.negotiated, tc->get_clients().begin()->second.is_track_negotiation_complete());
-}
-
 // The commands to one DDI
 static std::set<Command> only_ddi(const std::set<Command> &commands, std::uint16_t ddi)
 {
@@ -606,6 +597,27 @@ static std::set<Command> only_ddi(const std::set<Command> &commands, std::uint16
 		}
 	}
 	return result;
+}
+
+// Only Level 1 is implemented, so the TC asks for it whenever the implement supports it, and writes 0
+// ("no common level") when it does not.
+// The state goes out when the negotiation completes: off here, as section control on connect is off.
+TEST_P(TrackControl, ConnectNegotiatesTheTrackControlLevel)
+{
+	const auto &c = GetParam();
+	const auto commands = take_commands();
+	std::set<Command> withoutState;
+	for (const auto &command : commands)
+	{
+		if (515 != command.ddi)
+		{
+			withoutState.insert(command);
+		}
+	}
+	EXPECT_EQ(c.negotiation, withoutState);
+	const std::set<Command> stateOff = c.negotiated ? std::set<Command>{ { 1, 515, 0 } } : std::set<Command>{};
+	EXPECT_EQ(stateOff, only_ddi(commands, 515));
+	EXPECT_EQ(c.negotiated, tc->get_clients().begin()->second.is_track_negotiation_complete());
 }
 
 // DDI 515 follows DDI 160: AOG's Auto drives both, but only clients that negotiated a level get DDI 515.
@@ -654,6 +666,64 @@ TEST_P(TrackControl, NegotiationCompletingWhileAutoIsOnWritesTheState)
 	EXPECT_EQ((std::set<Command>{ { 1, 506, 1 } }), only_ddi(commands, 506)) << "Level 1 reported later";
 	EXPECT_EQ((std::set<Command>{ { 1, 515, 1 } }), only_ddi(commands, 515)) << "the echo completes the negotiation while Auto is on";
 	EXPECT_TRUE(tc->get_clients().begin()->second.is_track_negotiation_complete());
+}
+
+// Level 1 goes away, Auto is turned off meanwhile, and Level 1 comes back: the implement may still hold
+// 515 = 1 from before, so the completed negotiation writes the off state.
+TEST_P(TrackControl, LevelReturningAfterAutoWentOffWritesOff)
+{
+	const auto &c = GetParam();
+	if (!c.negotiated)
+	{
+		GTEST_SKIP() << "no level is negotiated with this implement";
+	}
+	tc->update_section_control_enabled(true);
+	pump(1000);
+	take_commands();
+
+	set_implement_state(BOOM_ELEMENT_NUMBER, 505, 2);
+	pump(1000);
+	tc->update_section_control_enabled(false);
+	pump(1000);
+	EXPECT_EQ(std::set<Command>{}, only_ddi(take_commands(), 515)) << "no common level while Auto goes off";
+
+	set_implement_state(BOOM_ELEMENT_NUMBER, 505, 1);
+	pump(1000);
+	EXPECT_EQ((std::set<Command>{ { 1, 515, 0 } }), only_ddi(take_commands(), 515));
+}
+
+// AOG's Auto is on already, but section control on connect is off: an implement that connects now gets no
+// DDI 160, so it must not get 515 = 1 either.
+class TrackControlAutoOnBeforeConnect : public ImplementOnBus
+  , public testing::WithParamInterface<PoolCase>
+{
+protected:
+	void SetUp() override
+	{
+		ImplementOnBus::SetUp();
+		if (HasFatalFailure())
+		{
+			return;
+		}
+		tc->update_section_control_enabled(true);
+		{
+			std::lock_guard<std::mutex> lock(commandsMutex);
+			for (const auto &[ddi, value] : GetParam().boomValues)
+			{
+				implementState[{ BOOM_ELEMENT_NUMBER, ddi }] = value;
+			}
+		}
+		connect(build_pool(GetParam(), clientNAME), GetParam().sections);
+	}
+};
+
+TEST_P(TrackControlAutoOnBeforeConnect, SettingOffKeepsTrackControlOff)
+{
+	const auto &c = GetParam();
+	const auto commands = take_commands();
+	const std::set<Command> stateOff = c.negotiated ? std::set<Command>{ { 1, 515, 0 } } : std::set<Command>{};
+	EXPECT_EQ(stateOff, only_ddi(commands, 515));
+	EXPECT_EQ(std::set<Command>{}, only_ddi(commands, 160));
 }
 
 // A DDI 505 change that gives the same answer is not answered again.
@@ -1698,5 +1768,9 @@ TEST_P(SectionOverrides, ShortDemandTurnsTheMissingSectionsOff)
 }
 
 INSTANTIATE_TEST_SUITE_P(Condensed18, SectionOverrides, testing::Values(CASES[0]), [](const testing::TestParamInfo<PoolCase> &info) {
+	return std::string(info.param.name);
+});
+
+INSTANTIATE_TEST_SUITE_P(TrackShapes, TrackControlAutoOnBeforeConnect, testing::ValuesIn(TRACK_CASES), [](const testing::TestParamInfo<PoolCase> &info) {
 	return std::string(info.param.name);
 });

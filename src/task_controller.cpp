@@ -1109,11 +1109,12 @@ bool MyTCServer::on_value_command(std::shared_ptr<isobus::ControlFunction> partn
 			const bool newlyAgreed = agreed && !state.is_track_negotiation_complete();
 			state.set_track_negotiation_complete(agreed);
 
-			// DDI 160 may have gone out before the negotiation completed, so send the current state now.
-			// While AOG's Auto is off nothing is sent, as with section control on connect.
-			if (newlyAgreed && desiredSectionControlEnabled)
+			// DDI 160 may have gone out before the negotiation completed, so send this implement's state now,
+			// off as well: the one DDI 160 gave it, which follows sectionControlOnConnect, and not AOG's Auto.
+			// After Level 1 went away and came back the implement may still hold an earlier 515 = 1.
+			if (newlyAgreed)
 			{
-				apply_track_control_state(partner, state, true);
+				apply_track_control_state(partner, state, state.is_section_control_enabled());
 			}
 		}
 		break;
