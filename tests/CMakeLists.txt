@@ -178,3 +178,13 @@ aog_tc_add_test(
   DEFINITIONS
   AOG_TC_IOP_PATH="${AOG_TC_IOP_SOURCE}"
   MALFORMED_IOP_PATH="${CMAKE_CURRENT_LIST_DIR}/testdata/malformed_pool.iop")
+
+aog_tc_add_test(
+  isoxml_export_tests
+  SOURCES
+  isoxml_export_tests.cpp
+  ${AOG_TC_ROOT}/src/isoxml_export.cpp
+  LIBRARIES
+  ${STACK_LIBS}
+  DEFINITIONS
+  PROJECT_VERSION="1.2.3")
