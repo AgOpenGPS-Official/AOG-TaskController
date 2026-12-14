@@ -401,11 +401,13 @@ int main(int argc, char **argv)
 		{ isobus::NAME::NAMEParameters::FunctionCode, static_cast<std::uint8_t>(isobus::NAME::Function::TaskController) },
 		{ isobus::NAME::NAMEParameters::FunctionInstance, 0 }
 	};
+	const auto tc = isobus::CANNetworkManager::CANNetwork.create_partnered_control_function(0, tcFilters);
 	std::uint8_t preferredAddress = 0x90;
 	for (auto &implement : implements)
 	{
 		implement->cf = isobus::CANNetworkManager::CANNetwork.create_internal_control_function(implement->name, 0, preferredAddress++);
-		implement->tc = isobus::CANNetworkManager::CANNetwork.create_partnered_control_function(0, tcFilters);
+		// One partner for all: the stack binds the TC to only the first of several partners with the same filters
+		implement->tc = tc;
 		implement->client = std::make_unique<isobus::TaskControllerClient>(implement->tc, implement->cf, nullptr);
 		implement->client->configure(implement->pool, 3, 64, 0, false, false, false, false, true);
 		implement->client->add_request_value_callback(on_request_value, implement.get());
