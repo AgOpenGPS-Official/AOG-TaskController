@@ -2401,10 +2401,12 @@ void MyTCServer::update_rate_setpoints()
 			rate.lost = true;
 			rate.offMap = false; // RC's next OffMap acts again
 			bool alerted = false;
+			bool hasElements = false;
 			for (auto &client : clients)
 			{
 				for (auto &element : client.second.get_rate_elements_mutable())
 				{
+					hasElements |= (element.channel == channel);
 					if (element.channel != channel || (element.rxState != RxState::Starting && element.rxState != RxState::Active))
 					{
 						continue;
@@ -2416,9 +2418,10 @@ void MyTCServer::update_rate_setpoints()
 					alerted = true;
 				}
 			}
-			if (!alerted)
+			if (!alerted && hasElements)
 			{
-				// no element on RC's rate (VR off, or OFF / REFUSED): nothing changes on the implement, but RC is gone
+				// no element on RC's rate (VR off, or OFF / REFUSED): nothing changes on the implement, but RC is gone. Not for a
+				// channel with no elements: RC announces products with nothing on them too
 				pendingRateAlerts.push_back("Channel " + std::to_string(int(channel)) + ": RC lost (implements on their own rate)");
 			}
 		}

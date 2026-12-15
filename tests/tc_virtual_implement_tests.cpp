@@ -1272,6 +1272,24 @@ TEST_F(RateImplement, RcLostWith158AndADefaultUsesTheDefault)
 	EXPECT_LE(1u, count(commands, bin(1), 6, 1000)) << "RC's rate again";
 }
 
+// RC announces products with nothing on them too (VR off): RC lost is told only for a channel with elements.
+TEST_F(RateImplement, RcLostIsNotToldForAChannelWithoutElements)
+{
+	start({ .bins = { { .ddi = 6, .own158 = true, .defaultRate = 800 } } });
+	tc->update_rate_channel_info(2, 1, "Product 2");
+	vr_off(1);
+	vr_off(2);
+	pump(4000);
+	tc->take_rate_alerts();
+
+	rc[1].silent = true;
+	rc[2].silent = true;
+	pump(5000);
+	const auto alerts = tc->take_rate_alerts();
+	EXPECT_EQ(1u, count_containing(alerts, "RC lost"));
+	EXPECT_EQ(1u, count_containing(alerts, "Channel 1: RC lost"));
+}
+
 TEST_F(RateImplement, Shared287WithSeparate158)
 {
 	start({ .bins = { { .ddi = 6, .own158 = true, .defaultRate = 800 }, { .ddi = 1, .own158 = true, .defaultRate = 300 } }, .boom287 = true });
