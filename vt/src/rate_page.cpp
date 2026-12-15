@@ -44,7 +44,8 @@ namespace
 		}
 	}
 
-	std::string source_text(const RateAssignmentRow &row, const std::vector<RateSourceInfo> &sources)
+	// the product's number only: RC can name a product after the elements on it, which the Element column already shows
+	std::string source_text(const RateAssignmentRow &row)
 	{
 		switch (row.mode)
 		{
@@ -55,9 +56,7 @@ namespace
 			default:
 				break;
 		}
-		const auto found = std::find_if(sources.begin(), sources.end(), [&](const RateSourceInfo &source) { return source.id == row.source; });
-		const std::string id = std::to_string(row.source);
-		return found != sources.end() && !found->name.empty() ? id + " " + to_latin1(found->name) : id;
+		return "Product " + std::to_string(row.source);
 	}
 
 	std::string warning_text(const RateAssignmentSnapshot &snapshot, const std::string &refusal, const std::string &pressedHint)
@@ -88,7 +87,7 @@ RatePage compute_rate_page(const RateAssignmentSnapshot &snapshot, std::size_t p
 	const std::size_t last = std::min(rows.size(), first + RATE_ROWS_PER_PAGE);
 	for (std::size_t i = first; i < last; ++i)
 	{
-		result.rows.push_back({ element_text(rows[i]), type_text(rows[i].ddi), source_text(rows[i], snapshot.sources), to_latin1(rows[i].now) });
+		result.rows.push_back({ element_text(rows[i]), type_text(rows[i].ddi), source_text(rows[i]), to_latin1(rows[i].now) });
 	}
 	result.warning = warning_text(snapshot, refusal, pressedHint);
 	result.canAskAgain = std::any_of(rows.begin(), rows.end(), [](const RateAssignmentRow &row) { return row.canAskAgain; });

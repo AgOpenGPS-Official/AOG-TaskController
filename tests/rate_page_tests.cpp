@@ -98,7 +98,6 @@ TEST_F(RatePageTest, RowTexts)
 
 	snapshot.rows.clear();
 	source(2, VOLUME, "Liquid N");
-	source(3, VOLUME, "D\xC3\xBCnger");
 	source(5, VOLUME, "");
 	RateAssignmentRow &tank = row(VOLUME, "Tank");
 	tank.mode = RateAssignMode::None;
@@ -107,13 +106,11 @@ TEST_F(RatePageTest, RowTexts)
 	EXPECT_EQ("Auto", first_row().source);
 	tank.mode = RateAssignMode::Source;
 	tank.source = 2;
-	EXPECT_EQ("2 Liquid N", first_row().source);
-	tank.source = 3;
-	EXPECT_EQ("3 D\xFCnger", first_row().source) << "UTF-8 name goes out as ISO 8859-1";
+	EXPECT_EQ("Product 2", first_row().source) << "the number only, not RC's name";
 	tank.source = 5;
-	EXPECT_EQ("5", first_row().source) << "empty name";
+	EXPECT_EQ("Product 5", first_row().source) << "empty name";
 	tank.source = 4;
-	EXPECT_EQ("4", first_row().source) << "id not in the list";
+	EXPECT_EQ("Product 4", first_row().source) << "id not in the list";
 
 	tank.now = "Map 120 kg/ha";
 	EXPECT_EQ("Map 120 kg/ha", first_row().now) << "passed through";
