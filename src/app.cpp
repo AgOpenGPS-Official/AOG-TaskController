@@ -1402,13 +1402,41 @@ Application::ImplementDetails Application::derive_implement_details(ClientState 
 	ImplementDetails details;
 	details.sections = state.get_number_of_sections();
 	auto &pool = state.get_pool();
-	if (auto deviceObject = pool.get_object_by_index(0))
+	// Some implements leave the designators empty (the Kverneland E-COM sim does): fall back to the root
+	// element's designator, then to the device class from the NAME the implement put in its DDOP.
+	std::string name;
+	std::uint8_t deviceClass = 0;
+	for (std::uint16_t i = 0; i < pool.size(); i++)
 	{
-		const std::string designator = deviceObject->get_designator();
-		if (!designator.empty())
+		const auto object = pool.get_object_by_index(i);
+		if (!object)
 		{
-			details.displayName = designator;
+			continue;
 		}
+		if (isobus::task_controller_object::ObjectTypes::Device == object->get_object_type())
+		{
+			const auto device = std::static_pointer_cast<isobus::task_controller_object::DeviceObject>(object);
+			deviceClass = isobus::NAME(device->get_iso_name()).get_device_class();
+			if (!device->get_designator().empty())
+			{
+				name = device->get_designator();
+				break;
+			}
+		}
+		else if (name.empty() &&
+		         isobus::task_controller_object::ObjectTypes::DeviceElement == object->get_object_type() &&
+		         isobus::task_controller_object::DeviceElementObject::Type::Device == std::static_pointer_cast<isobus::task_controller_object::DeviceElementObject>(object)->get_type())
+		{
+			name = object->get_designator();
+		}
+	}
+	if (name.empty() && pool.size() > 0)
+	{
+		name = device_class_name(deviceClass);
+	}
+	if (!name.empty())
+	{
+		details.displayName = name;
 	}
 
 	// Sections add up per boom, so an implement with two booms is as wide as its widest one
