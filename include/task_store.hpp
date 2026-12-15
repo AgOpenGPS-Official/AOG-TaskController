@@ -1,0 +1,51 @@
+/**
+ * @file task_store.hpp
+ * @brief The tasks and implement totals collected per field, kept in tasks.json.
+ */
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+struct TotalValue
+{
+	std::size_t device; ///< Index in TaskStore::devices
+	std::uint16_t element;
+	std::uint16_t ddi;
+	std::int32_t value;
+};
+
+struct TaskPeriod
+{
+	std::string start;
+	std::string stop; ///< Empty while the period is running
+	std::vector<TotalValue> values;
+};
+
+struct Task
+{
+	std::string field;
+	bool finished = false;
+	std::vector<TaskPeriod> periods;
+};
+
+struct TaskDevice
+{
+	std::uint64_t name;
+	std::string structureLabel; ///< As hex
+	std::string xml; ///< Its DVC element
+};
+
+/// Nothing is ever deleted from the store, so a position is an ID: the first task is 1
+struct TaskStore
+{
+	std::vector<TaskDevice> devices;
+	std::vector<Task> tasks;
+
+	/// @returns false when a file is there but can't be used or moved aside: then don't save over it
+	bool load(const std::filesystem::path &path);
+	bool save(const std::filesystem::path &path, const std::string &localTime) const;
+};

@@ -7,6 +7,7 @@
  * @copyright 2025 Daan Steenbergen
  */
 #include "settings.hpp"
+#include "config_file.hpp"
 #include "logging_utils.hpp"
 
 #include <cstdlib>
@@ -153,49 +154,7 @@ bool Settings::save() const
 	data["languageCode"] = languageCode;
 	data["countryCode"] = countryCode;
 
-	const std::filesystem::path settingsPath(get_filename_path("settings.json"));
-	std::filesystem::path temporaryPath = settingsPath;
-	temporaryPath += ".tmp";
-
-	std::ofstream file(temporaryPath, std::ios::out | std::ios::trunc);
-	if (!file.is_open())
-	{
-		return false;
-	}
-
-	file << data.dump(4); // Pretty print
-	file.flush();
-	const bool writeSucceeded = file.good();
-	file.close();
-	if (!writeSucceeded || file.fail())
-	{
-		std::error_code cleanupError;
-		std::filesystem::remove(temporaryPath, cleanupError);
-		return false;
-	}
-
-#if defined(_WIN32)
-	if (!MoveFileExW(
-	      temporaryPath.c_str(),
-	      settingsPath.c_str(),
-	      MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
-	{
-		std::error_code cleanupError;
-		std::filesystem::remove(temporaryPath, cleanupError);
-		return false;
-	}
-#else
-	std::error_code renameError;
-	std::filesystem::rename(temporaryPath, settingsPath, renameError);
-	if (renameError)
-	{
-		std::error_code cleanupError;
-		std::filesystem::remove(temporaryPath, cleanupError);
-		return false;
-	}
-#endif
-
-	return true;
+	return config_file::write(get_filename_path("settings.json"), data.dump(4));
 }
 
 std::array<std::uint8_t, 3> Settings::get_subnet() const
