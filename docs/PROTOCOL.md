@@ -180,13 +180,13 @@ Sent by RateController (source `0x70`) for each rate channel while any of its pr
 | 3.. | Name | RateController's product name, UTF-8, 0–24 bytes, not NUL-terminated |
 
 **Matching.** Each rate element has a rate source, chosen by the operator (`0xF7`, or a rate source page through the same TC call) and stored per implement:
-- **Auto** (the default): the channel of the same type (DDI). An element with no channel of its type, or with two or more (e.g. seed and fertiliser both by mass), is on no channel and gets no setpoint: two channels of one type need a choice.
+- **Auto** (the default): the channel of the same type (DDI). An element with no channel of its type, or with two or more (e.g. seed and fertiliser both by mass), is on no channel and gets no setpoint: two channels of one type need a choice ("choose a source"). Auto never puts two elements of one type on one channel, on any connected implement: while another element of the same type is on Auto too, both are on no channel ("choose a source"); while another element has that channel chosen as its source, this one is on no channel ("source n already feeds <label>"). The operator (or RateController, `0xF7`) chooses; a choice is always taken.
 - **Source n:** channel `n` while it is announced with the element's type; else no channel ("source n not available").
 - **None:** no channel: the implement uses its own rate.
 
-Several elements may share a channel (e.g. a split bin). Without channel info (an older sender), a channel's type is taken from its setpoints.
+Several elements may share a channel when chosen (a group: side by side, each the channel's full rate). Without channel info (an older sender), a channel's type is taken from its setpoints.
 
-Matching runs when a DDOP is activated, whenever a channel's type changes, and when an element's rate source changes. An element that leaves a channel goes OFF (its 158 = 0 once no element under it wants the TC's rate, else BLOCKED; it stays under its 158, so the hand-back is confirmed; without 158, its default rate once, else no setpoint); one that joins a channel with a current setpoint (VR on) goes STARTING at once, and one that joins a channel that is off the map goes DEFAULT. Every result is logged (`[Rate] Element 7 "Bin 1" (DDI 6) -> channel 1 "Fert"`) and shown on AgOpenGPS's map as a hardware message (`0xDD`, info).
+Matching runs for every implement when a DDOP is activated, when an implement goes away, whenever a channel's type changes, and when an element's rate source changes. An element that leaves a channel goes OFF (its 158 = 0 once no element under it wants the TC's rate, else BLOCKED; it stays under its 158, so the hand-back is confirmed; without 158, its default rate once, else no setpoint); one that joins a channel with a current setpoint (VR on) goes STARTING at once, and one that joins a channel that is off the map goes DEFAULT. Every result is logged (`[Rate] Element 7 "Bin 1" (DDI 6) -> channel 1 "Fert"`) and shown on AgOpenGPS's map as a hardware message (`0xDD`, info).
 
 #### `0xF7` — Rate source choice
 

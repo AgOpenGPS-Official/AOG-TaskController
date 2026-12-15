@@ -868,7 +868,10 @@ bool MyTCServer::change_designator(std::shared_ptr<isobus::ControlFunction>, std
 bool MyTCServer::deactivate_object_pool(std::shared_ptr<isobus::ControlFunction> partnerCF)
 {
 	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
-	clients.erase(partnerCF);
+	if (clients.erase(partnerCF) > 0)
+	{
+		match_rate_elements_after_client_change(); // an Auto element held back by this implement's may resolve now
+	}
 	uploadedPools.erase(partnerCF);
 	return true;
 }
@@ -876,7 +879,10 @@ bool MyTCServer::deactivate_object_pool(std::shared_ptr<isobus::ControlFunction>
 bool MyTCServer::delete_device_descriptor_object_pool(std::shared_ptr<isobus::ControlFunction> partnerCF, ObjectPoolDeletionErrors &)
 {
 	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
-	clients.erase(partnerCF);
+	if (clients.erase(partnerCF) > 0)
+	{
+		match_rate_elements_after_client_change();
+	}
 	uploadedPools.erase(partnerCF);
 	return true;
 }
@@ -913,7 +919,10 @@ void MyTCServer::on_client_timeout(std::shared_ptr<isobus::ControlFunction> part
 {
 	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
 	log("TC Server") << "Client " << partner->get_NAME().get_full_name() << " has timed out!" << std::endl;
-	clients.erase(partner);
+	if (clients.erase(partner) > 0)
+	{
+		match_rate_elements_after_client_change();
+	}
 	uploadedPools.erase(partner);
 }
 
@@ -1227,6 +1236,7 @@ void MyTCServer::request_measurement_commands()
 			}
 			load_rate_assignments(client.first->get_NAME().get_full_name(), client.second);
 			match_rate_elements(client.first, client.second, true); // logged; shown on AOG only once RateController is heard
+			match_rate_elements_after_client_change();               // the others: the Auto rule looks at every implement
 			client.second.rateReported = rcHeard && isobus::SystemTiming::time_expired_ms(rcHeardMs, RC_INFO_SETTLE_MS);
 
 			log() << "Measurement commands sent." << std::endl;
@@ -2924,7 +2934,9 @@ void MyTCServer::match_rate_elements(std::shared_ptr<isobus::ControlFunction> cl
 		// exactly one is a match, two or more need a choice
 		std::uint8_t count = 0;
 		std::string sameType;
-		const std::uint8_t channel = resolve_rate_source(element, count, sameType);
+		AutoBlock block = AutoBlock::None;
+		std::string blocker;
+		const std::uint8_t channel = resolve_rate_source(state, element, count, sameType, block, blocker);
 		const bool changed = (channel != element.channel);
 
 		if (changed)
@@ -2976,9 +2988,19 @@ void MyTCServer::match_rate_elements(std::shared_ptr<isobus::ControlFunction> cl
 				logText = elementText + ": chosen source " + std::to_string(element.assignSource) + " is not in use or not this type";
 				messageText = element.designator + ": source " + std::to_string(element.assignSource) + " not available";
 			}
-			else if (count > 1)
+			else if (block == AutoBlock::SeveralSources)
 			{
 				logText = elementText + ": channels " + sameType + " are the same type, assignment needed";
+				messageText = element.designator + ": assignment needed";
+			}
+			else if (block == AutoBlock::SameTypeAuto)
+			{
+				logText = elementText + ": same type as \"" + blocker + "\", also on Auto, assignment needed";
+				messageText = element.designator + ": assignment needed";
+			}
+			else if (block == AutoBlock::SourceTaken)
+			{
+				logText = elementText + ": channel " + sameType + " already feeds \"" + blocker + "\", assignment needed";
 				messageText = element.designator + ": assignment needed";
 			}
 			else
@@ -2996,11 +3018,13 @@ void MyTCServer::match_rate_elements(std::shared_ptr<isobus::ControlFunction> cl
 	}
 }
 
-std::uint8_t MyTCServer::resolve_rate_source(const RateElement &element, std::uint8_t &autoCandidates, std::string &sameType) const
+std::uint8_t MyTCServer::resolve_rate_source(const ClientState &owner, const RateElement &element, std::uint8_t &autoCandidates, std::string &sameType, AutoBlock &block, std::string &blocker) const
 {
 	std::uint8_t match = 0;
 	autoCandidates = 0;
 	sameType.clear();
+	block = AutoBlock::None;
+	blocker.clear();
 	for (std::uint8_t channel = 1; channel <= MAX_RATE_CHANNELS; channel++)
 	{
 		if (rate_channel_ddi(channel) == element.ddi)
@@ -3025,10 +3049,75 @@ std::uint8_t MyTCServer::resolve_rate_source(const RateElement &element, std::ui
 			break;
 
 		default:
-			result = (autoCandidates == 1) ? match : 0;
+			if (autoCandidates > 1)
+			{
+				block = AutoBlock::SeveralSources;
+			}
+			else if (autoCandidates == 1)
+			{
+				// Auto never puts two elements of one type on one source, on any connected implement: another element of
+				// this type on Auto too, or with this source chosen, leaves this one for the operator (or RateController)
+				// to choose. Judged by modes and chosen sources only, never by the channels set so far, so the result
+				// doesn't depend on the order the implements are matched in.
+				for (const auto &client : clients)
+				{
+					for (const auto &other : client.second.get_rate_elements())
+					{
+						const bool self = (&client.second == &owner) && (other.elementNumber == element.elementNumber) && (other.ddi == element.ddi);
+						if (self || (other.ddi != element.ddi))
+						{
+							continue;
+						}
+						if ((other.assignMode == RateAssignMode::Source) && (other.assignSource == match))
+						{
+							block = AutoBlock::SourceTaken; // wins over SameTypeAuto: the source has an owner
+							blocker = rate_element_label(client.second, other);
+						}
+						else if ((other.assignMode == RateAssignMode::Auto) && (block == AutoBlock::None))
+						{
+							block = AutoBlock::SameTypeAuto;
+							blocker = rate_element_label(client.second, other);
+						}
+					}
+				}
+				result = (block == AutoBlock::None) ? match : 0;
+			}
 			break;
 	}
 	return result;
+}
+
+std::string MyTCServer::rate_element_label(const ClientState &owner, const RateElement &element) const
+{
+	std::string result = element.designator;
+	if (clients.size() > 1)
+	{
+		// by NAME, as get_rate_assignments numbers them
+		std::uint64_t ownName = 0;
+		for (const auto &client : clients)
+		{
+			if (&client.second == &owner)
+			{
+				ownName = client.first->get_NAME().get_full_name();
+			}
+		}
+		std::uint8_t index = 1;
+		for (const auto &client : clients)
+		{
+			if (client.first->get_NAME().get_full_name() < ownName)
+			{
+				index++;
+			}
+		}
+		result += " (" + std::to_string(index) + ")";
+	}
+	return result;
+}
+
+void MyTCServer::match_rate_elements_after_client_change()
+{
+	log("Rate") << "Implements changed: rate sources matched again" << std::endl;
+	match_rate_elements();
 }
 
 void MyTCServer::load_rate_assignments(std::uint64_t clientName, ClientState &state)
@@ -3449,7 +3538,7 @@ RateAssignmentSnapshot MyTCServer::get_rate_assignments(std::uint8_t vtUnits)
 			row.source = element.assignSource;
 			row.resolved = element.channel;
 			std::string sameType;
-			resolve_rate_source(element, row.autoCandidates, sameType);
+			resolve_rate_source(client.second, element, row.autoCandidates, sameType, row.autoBlock, row.takenBy);
 			row.rxState = element.rxState;
 			if (element.has158)
 			{
@@ -3481,11 +3570,34 @@ RateAssignmentSnapshot MyTCServer::get_rate_assignments(std::uint8_t vtUnits)
 			snapshot.warning = row.label + ": source " + std::to_string(row.source) + " not available";
 		}
 	}
+	// an Auto row with no source although sources of its type are in use: several sources, another element of its type
+	// on Auto too (any implement), or the only source chosen by another element
+	auto autoProblem = [&snapshot](const RateAssignmentRow &row) {
+		std::string text;
+		if ((row.mode == RateAssignMode::Auto) && ((row.autoBlock == AutoBlock::SeveralSources) || (row.autoBlock == AutoBlock::SameTypeAuto)))
+		{
+			text = row.label + ": choose a source";
+		}
+		else if ((row.mode == RateAssignMode::Auto) && (row.autoBlock == AutoBlock::SourceTaken))
+		{
+			std::uint8_t taken = 0;
+			for (const auto &source : snapshot.sources)
+			{
+				if ((taken == 0) && (source.ddi == row.ddi))
+				{
+					taken = source.id;
+				}
+			}
+			text = row.label + ": source " + std::to_string(taken) + " already feeds " + row.takenBy;
+		}
+		return text;
+	};
+
 	for (const auto &row : snapshot.rows)
 	{
-		if (snapshot.warning.empty() && (row.mode == RateAssignMode::Auto) && (row.autoCandidates > 1))
+		if (snapshot.warning.empty())
 		{
-			snapshot.warning = row.label + ": choose a source";
+			snapshot.warning = autoProblem(row);
 		}
 	}
 	if (snapshot.rows.empty())
@@ -3493,18 +3605,18 @@ RateAssignmentSnapshot MyTCServer::get_rate_assignments(std::uint8_t vtUnits)
 		snapshot.warning = "No implement rate elements";
 	}
 
-	// the setup problems are each row's own hint too (a chosen source not available, Auto with several sources of its
-	// type), so a page that shows the hint of a pressed row can show them; filled after the warning line, which keeps
-	// its order (a row's problem before a setup problem)
+	// the setup problems are each row's own hint too (a chosen source not available, an Auto row with no source), so a
+	// page that shows the hint of a pressed row can show them; filled after the warning line, which keeps its order (a
+	// row's problem before a setup problem)
 	for (auto &row : snapshot.rows)
 	{
 		if (row.hint.empty() && (row.mode == RateAssignMode::Source) && (row.resolved == 0))
 		{
 			row.hint = row.label + ": source " + std::to_string(row.source) + " not available";
 		}
-		else if (row.hint.empty() && (row.mode == RateAssignMode::Auto) && (row.autoCandidates > 1))
+		else if (row.hint.empty())
 		{
-			row.hint = row.label + ": choose a source";
+			row.hint = autoProblem(row);
 		}
 	}
 
@@ -3517,7 +3629,7 @@ RateAssignmentSnapshot MyTCServer::get_rate_assignments(std::uint8_t vtUnits)
 	for (const auto &row : snapshot.rows)
 	{
 		signature << row.clientName << '|' << row.label << '|' << row.elementNumber << '|' << row.ddi << '|' << int(row.mode) << '|' << int(row.source) << '|'
-		          << int(row.resolved) << '|' << int(row.autoCandidates) << '|' << int(row.rxState) << '|' << row.noReply << row.rxError << row.heldRate
+		          << int(row.resolved) << '|' << int(row.autoCandidates) << '|' << int(row.autoBlock) << '|' << row.takenBy << '|' << int(row.rxState) << '|' << row.noReply << row.rxError << row.heldRate
 		          << row.notInstalled << row.applying << row.canAskAgain << '|' << row.now << '|' << row.hint << ';';
 	}
 	signature << snapshot.warning;
@@ -3587,7 +3699,7 @@ RateAssignResult MyTCServer::set_rate_assignment(std::uint64_t clientName, std::
 			element.assignSource = newSource;
 			log("Rate") << elementText << ": rate source set to " << choiceText << std::endl;
 			save_rate_assignments(clientName, client.second);
-			match_rate_elements(client.first, client.second, false);
+			match_rate_elements(); // every implement: the Auto rule looks at all of them
 			return RateAssignResult::Done;
 		}
 	}

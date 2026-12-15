@@ -55,6 +55,16 @@ enum class RateAssignMode : std::uint8_t
 	None = 2 ///< No source: the implement uses its own rate
 };
 
+/// @brief Why an element on Auto has no source although sources are in use (Auto never puts two elements of one type
+/// on one source, on any connected implement)
+enum class AutoBlock : std::uint8_t
+{
+	None = 0, ///< Not blocked: resolved, or no in-use source of its type
+	SeveralSources = 1, ///< Two or more in-use sources of its type: the operator chooses
+	SameTypeAuto = 2, ///< Another element of its type, on any implement, is on Auto too: the operator chooses
+	SourceTaken = 3 ///< The only source of its type is the chosen source of another element
+};
+
 /// @brief A rate source a page can offer (today RateController's products)
 struct RateSourceInfo
 {
@@ -79,6 +89,8 @@ struct RateAssignmentRow
 	std::uint8_t source = 0; ///< The chosen source when mode is Source
 	std::uint8_t resolved = 0; ///< The source driving it now, 0 = none
 	std::uint8_t autoCandidates = 0; ///< In-use sources of its type (Auto picks one only when this is 1)
+	AutoBlock autoBlock = AutoBlock::None; ///< On Auto with no source: why
+	std::string takenBy; ///< SourceTaken: the label of the element that has the source
 	RxState rxState = RxState::Off;
 	bool noReply = false; ///< Refused because its 158 got no reply
 	bool rxError = false; ///< Refused with 158 = 2 (error) from the implement
@@ -87,7 +99,7 @@ struct RateAssignmentRow
 	bool applying = false; ///< Its implement has a section or its work state on: a change of source is refused
 	bool canAskAgain = false; ///< Refused or no reply, with a rate to ask for: ask_again() acts on it
 	std::string now; ///< What it is on, e.g. "Map 120 kg/ha", "Default 100 kg/ha", "Own rate", "Refused", "--"
-	std::string hint; ///< What happened and what to do, prefixed with the label; also the setup problems "<label>: source n not available" and "<label>: choose a source"; empty in normal states
+	std::string hint; ///< What happened and what to do, prefixed with the label; also the setup problems "<label>: source n not available", "<label>: choose a source" and "<label>: source n already feeds <label>"; empty in normal states
 };
 
 /// @brief Everything a rate source page needs, copied under the clients lock
@@ -546,9 +558,16 @@ private:
 	void find_rx_ddis(std::shared_ptr<isobus::ControlFunction> client, ClientState &state, RateElement &element);
 	static std::string rate_element_text(const RateElement &element);
 
-	/// @brief The source an element follows under its assignment: Auto = the only in-use source of its type,
-	/// Source = the chosen one while in use and of its type, None = 0. Caller must hold clientsMutex.
-	std::uint8_t resolve_rate_source(const RateElement &element, std::uint8_t &autoCandidates, std::string &sameType) const;
+	/// @brief The source an element follows under its assignment: Auto = the only in-use source of its type, while no
+	/// other element of its type on any connected implement is on Auto or has chosen that source; Source = the chosen
+	/// one while in use and of its type; None = 0. owner = the element's implement (to skip the element itself);
+	/// block and blocker (the other element's label) say why an Auto element has none. Caller must hold clientsMutex.
+	std::uint8_t resolve_rate_source(const ClientState &owner, const RateElement &element, std::uint8_t &autoCandidates, std::string &sameType, AutoBlock &block, std::string &blocker) const;
+	/// @brief An element's label as the rate page shows it: the designator, with "(n)" for its implement when more than
+	/// one is connected (n by NAME order). Caller must hold clientsMutex.
+	std::string rate_element_label(const ClientState &owner, const RateElement &element) const;
+	/// @brief Every implement's elements matched again, after an implement came or went (the Auto rule looks at all of them)
+	void match_rate_elements_after_client_change();
 	/// @brief Reads <NAME>/rate_assignments.json into the client's rate elements. A stored choice whose element is gone
 	/// or whose rate DDI changed is dropped (back to Auto), logged, and the file rewritten. Caller must hold clientsMutex.
 	void load_rate_assignments(std::uint64_t clientName, ClientState &state);

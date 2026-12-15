@@ -2097,6 +2097,127 @@ TEST_F(RateImplement, RowWithASetupProblemHasItsOwnHint)
 	EXPECT_EQ("", row_of(bin(2)).hint) << "an available source chosen: no hint";
 }
 
+// ---- The Auto rule: Auto never puts two elements of one type on one source ----
+
+class RateAutoRule : public RateImplement
+{
+protected:
+	// Two mass bins and only one mass source (channel 1): start() announced channel 2 too, so take it away.
+	void two_mass_bins_one_source()
+	{
+		start({ .bins = { { .ddi = 6, .own158 = true }, { .ddi = 6, .own158 = true } } });
+		ASSERT_FALSE(HasFatalFailure());
+		tc->update_rate_channel_info(2, 0, "");
+		rc[2].ddi = 0;
+		set_rate(1, 1000);
+		pump(4000);
+	}
+};
+
+TEST_F(RateAutoRule, TwoSameTypeBinsOnAutoWithOneSourceMatchNone)
+{
+	two_mass_bins_one_source();
+	ASSERT_FALSE(HasFatalFailure());
+
+	const auto commands = take_commands_in_order();
+	EXPECT_EQ(0u, count_to(commands, bin(1), 6)) << "no setpoint for bin 1";
+	EXPECT_EQ(0u, count_to(commands, bin(2), 6)) << "no setpoint for bin 2";
+	for (std::size_t i = 1; i <= 2; i++)
+	{
+		const auto row = row_of(bin(i));
+		EXPECT_EQ(0, row.resolved) << "bin " << i;
+		EXPECT_EQ(1, row.autoCandidates) << "bin " << i << ": one source of its type";
+		EXPECT_EQ(AutoBlock::SameTypeAuto, row.autoBlock) << "bin " << i;
+		EXPECT_EQ("Bin " + std::to_string(i) + ": choose a source", row.hint);
+	}
+	EXPECT_EQ("Bin 1: choose a source", warning());
+}
+
+TEST_F(RateAutoRule, SecondSourceOfTheTypeKeepsThemUnassigned)
+{
+	two_mass_bins_one_source();
+	ASSERT_FALSE(HasFatalFailure());
+	tc->update_rate_channel_info(2, 6, "Product 2");
+	rc[2].ddi = 6;
+	set_rate(2, 500);
+	pump(3000);
+
+	const auto commands = take_commands_in_order();
+	EXPECT_EQ(0u, count_to(commands, bin(1), 6));
+	EXPECT_EQ(0u, count_to(commands, bin(2), 6));
+	for (std::size_t i = 1; i <= 2; i++)
+	{
+		const auto row = row_of(bin(i));
+		EXPECT_EQ(0, row.resolved) << "bin " << i;
+		EXPECT_EQ(AutoBlock::SeveralSources, row.autoBlock) << "bin " << i;
+		EXPECT_EQ("Bin " + std::to_string(i) + ": choose a source", row.hint);
+	}
+}
+
+TEST_F(RateAutoRule, OneBinChosenLeavesTheOtherWithAlreadyFeeds)
+{
+	two_mass_bins_one_source();
+	ASSERT_FALSE(HasFatalFailure());
+	ASSERT_EQ(RateAssignResult::Done, assign(bin(1), 6, RateAssignMode::Source, 1));
+	pump(4000);
+
+	EXPECT_EQ(RxState::Active, state_of(bin(1))) << "the chosen bin gets the source";
+	const auto commands = take_commands_in_order();
+	EXPECT_LE(1u, count(commands, bin(1), 6, 1000));
+	EXPECT_EQ(0u, count_to(commands, bin(2), 6)) << "the other stays without a source";
+
+	const auto row = row_of(bin(2));
+	EXPECT_EQ(0, row.resolved);
+	EXPECT_EQ(AutoBlock::SourceTaken, row.autoBlock);
+	EXPECT_EQ("Bin 1", row.takenBy);
+	EXPECT_EQ("Bin 2: source 1 already feeds Bin 1", row.hint);
+	EXPECT_EQ("Bin 2: source 1 already feeds Bin 1", warning());
+	EXPECT_EQ("", row_of(bin(1)).hint);
+}
+
+TEST_F(RateAutoRule, OtherBinSetToNoneLetsTheAutoBinMatch)
+{
+	two_mass_bins_one_source();
+	ASSERT_FALSE(HasFatalFailure());
+	ASSERT_EQ(RateAssignResult::Done, assign(bin(2), 6, RateAssignMode::None));
+	pump(4000);
+
+	EXPECT_EQ(RxState::Active, state_of(bin(1)));
+	const auto row = row_of(bin(1));
+	EXPECT_EQ(RateAssignMode::Auto, row.mode);
+	EXPECT_EQ(1, row.resolved);
+	EXPECT_EQ(AutoBlock::None, row.autoBlock);
+	EXPECT_EQ("", warning());
+}
+
+TEST_F(RateAutoRule, ChoosingBothOnOneSourceIsTaken)
+{
+	two_mass_bins_one_source();
+	ASSERT_FALSE(HasFatalFailure());
+	ASSERT_EQ(RateAssignResult::Done, assign(bin(1), 6, RateAssignMode::Source, 1));
+	ASSERT_EQ(RateAssignResult::Done, assign(bin(2), 6, RateAssignMode::Source, 1)) << "the operator's group: never refused";
+	pump(4000);
+
+	EXPECT_EQ(RxState::Active, state_of(bin(1)));
+	EXPECT_EQ(RxState::Active, state_of(bin(2)));
+	EXPECT_EQ(1, row_of(bin(2)).resolved);
+	EXPECT_EQ("", warning());
+}
+
+TEST_F(RateAutoRule, OtherTypeIsNotCounted)
+{
+	start({ .bins = { { .ddi = 6, .own158 = true }, { .ddi = 1, .own158 = true } } });
+	ASSERT_FALSE(HasFatalFailure());
+	set_rate(1, 1000);
+	set_rate(2, 400);
+	pump(4000);
+
+	EXPECT_EQ(RxState::Active, state_of(bin(1)));
+	EXPECT_EQ(RxState::Active, state_of(bin(2)));
+	EXPECT_EQ(AutoBlock::None, row_of(bin(1)).autoBlock);
+	EXPECT_EQ("", warning());
+}
+
 // All-off and the developer-mode demand on the 18-section condensed pool.
 class SectionOverrides : public VirtualImplement
 {
