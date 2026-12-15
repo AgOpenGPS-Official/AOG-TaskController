@@ -357,7 +357,7 @@ namespace
 			return std::make_shared<isobus::CandleLightWindowsPlugin>(static_cast<std::uint8_t>((std::max)(std::stoi(channel.empty() ? "1" : channel), 1) - 1));
 		}
 #endif
-#if defined(ISOBUS_PROEMION_AVAILABLE)
+#if defined(ISOBUS_PROEMIONCANLINK_AVAILABLE)
 		if ("proemion" == adapter)
 		{
 			return std::make_shared<isobus::ProemionCANLinkInterface>(channel);
