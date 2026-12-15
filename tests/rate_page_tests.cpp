@@ -71,16 +71,12 @@ TEST_F(RatePageTest, ElementLabels)
 	EXPECT_EQ("Very long designato", first_row().element) << "cut to the field";
 	EXPECT_EQ(static_cast<std::size_t>(RateElement0_LEN), first_row().element.size());
 
-	bin.share = 60;
-	EXPECT_EQ("Very long desig 60%", first_row().element) << "the share is kept when cut";
-
 	bin.label = bin.designator + " (2)";
-	EXPECT_EQ("Very long d (2) 60%", first_row().element) << "the (2) and the share are kept when cut";
+	EXPECT_EQ("Very long desig (2)", first_row().element) << "the (2) is kept when cut";
 	EXPECT_EQ(static_cast<std::size_t>(RateElement0_LEN), first_row().element.size());
 
 	bin.designator.clear();
 	bin.label.clear();
-	bin.share = 100;
 	bin.elementNumber = 7;
 	EXPECT_EQ("Element 7", first_row().element) << "empty designator";
 	bin.label = " (2)";

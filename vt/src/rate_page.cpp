@@ -24,7 +24,7 @@ namespace
 	std::string element_text(const RateAssignmentRow &row)
 	{
 		// the label is the designator, then " (2)" for the implement when more than one is connected
-		const std::string suffix = row.label.substr(row.designator.size()) + (row.share < 100 ? " " + std::to_string(row.share) + "%" : "");
+		const std::string suffix = row.label.substr(row.designator.size());
 		const std::string designator = row.designator.empty() ? "Element " + std::to_string(row.elementNumber) : to_latin1(row.designator);
 		return designator.substr(0, RateElement0_LEN - suffix.size()) + suffix;
 	}
