@@ -86,7 +86,6 @@ struct RateAssignmentRow
 	bool notInstalled = false; ///< Its 158 reports 3: the product is disabled on the implement
 	bool applying = false; ///< Its implement has a section or its work state on: a change of source is refused
 	bool canAskAgain = false; ///< Refused or no reply, with a rate to ask for: ask_again() acts on it
-	std::uint8_t share = 100; ///< % of its source's rate (only with a chosen source)
 	std::string now; ///< What it is on, e.g. "Map 120 kg/ha", "Default 100 kg/ha", "Own rate", "Refused", "--"
 	std::string hint; ///< What happened and what to do, prefixed with the label; also the setup problems "<label>: source n not available" and "<label>: choose a source"; empty in normal states
 };
@@ -196,7 +195,6 @@ struct RateElement
 	// rate source assignment, stored per implement in <NAME>/rate_assignments.json
 	RateAssignMode assignMode = RateAssignMode::Auto;
 	std::uint8_t assignSource = 0; ///< The chosen source when assignMode is Source
-	std::uint8_t share = 100; ///< % of its source's rate (only with a chosen source): setpoint and default rate x share. Below 100 it is never handed back
 };
 
 /// @brief What one rate channel's elements report, for RateController (PGN 0xF5)
@@ -225,7 +223,7 @@ namespace RateChannelState
 	constexpr std::uint8_t NotReleased = 0x02; ///< The implement answered 1 or 2 to its 158 = 0
 	constexpr std::uint8_t HeldRate = 0x04; ///< A Blocked or NotReleased element has no default rate and holds the last rate
 	constexpr std::uint8_t No158LastRate = 0x08; ///< An element without 158 or a default rate keeps the TC's last rate
-	constexpr std::uint8_t ShareKept = 0x10; ///< An element with a share below 100% stays on the TC's rate
+	// 0x10 was ShareKept (shares removed): not sent
 	constexpr std::uint8_t Confirming = 0x20; ///< A 158 command is waiting for its answer
 } // namespace RateChannelState
 
@@ -282,7 +280,7 @@ public:
 	/// @brief Subscriptions found with the rate elements, waiting for RateController: none are sent without it (cleared with the rate elements)
 	std::vector<RateSubscription> &get_rate_subscriptions();
 	/// @brief Stored rate source choices (JSON text) for elements the pool doesn't have now: written back with every save, so
-	/// a tank removed and added later comes back with its choice and share, not Auto (cleared with the rate elements)
+	/// a tank removed and added later comes back with its choice, not Auto (cleared with the rate elements)
 	std::vector<std::string> storedAbsentAssignments;
 	/// @brief The rate elements' subscriptions have been sent (RateController was heard)
 	bool rateSubscribed = false;
@@ -419,10 +417,7 @@ public:
 
 	/// @brief The operator's rate source choice for one element. A change is refused while the implement is applying.
 	/// Saved to the implement's rate_assignments.json and re-matched at once.
-	/// @param share 0-100 % of the source's rate (only with a chosen source; a change of share alone is allowed while applying), SHARE_KEEP =
-	/// unchanged (100 after a change of source)
-	RateAssignResult set_rate_assignment(std::uint64_t clientName, std::uint16_t elementNumber, std::uint16_t ddi, RateAssignMode mode, std::uint8_t source, std::uint8_t share = SHARE_KEEP);
-	static constexpr std::uint8_t SHARE_KEEP = 0xFF;
+	RateAssignResult set_rate_assignment(std::uint64_t clientName, std::uint16_t elementNumber, std::uint16_t ddi, RateAssignMode mode, std::uint8_t source);
 
 	/// @brief The operator's words for a result of set_rate_assignment; empty for Done and Unchanged
 	static std::string rate_assign_result_text(RateAssignResult result);
@@ -530,7 +525,7 @@ private:
 	/// asks again until it arrives (an implement may not answer just after its pool is activated). Caller must hold clientsMutex.
 	void ask_default_rate(std::shared_ptr<isobus::ControlFunction> client, RateElement &element);
 	/// @brief Asks again, every 1 s for DEFAULT_ASK_FAST_MS and then every 10 s, for each live default asked for and not yet
-	/// arrived, while the element needs it (RC heard, or a share below 100). Caller must hold clientsMutex.
+	/// arrived, while RC is heard. Caller must hold clientsMutex.
 	void update_default_requests(std::shared_ptr<isobus::ControlFunction> client, ClientState &state, std::uint32_t now);
 	static constexpr std::uint32_t DEFAULT_ASK_FAST_MS = 10000; ///< Live default asked for every 1 s this long, then every 10 s (logged once)
 	/// @brief The 158 group of an element's 158: 158 = 1 while any member wants RC's rate (not REFUSED), 0 once none does,
@@ -550,11 +545,6 @@ private:
 	/// @brief Finds 158, 287, 288 and the default rate on the element or a parent, and asks for 158 / 288 on change
 	void find_rx_ddis(std::shared_ptr<isobus::ControlFunction> client, ClientState &state, RateElement &element);
 	static std::string rate_element_text(const RateElement &element);
-	/// @brief value x the element's share
-	static std::int32_t share_of(std::int32_t value, const RateElement &element);
-	/// @brief Sends an element's rate again after its share changed; a share below 100 never stays handed back, and one
-	/// back at 100 that was kept on its default only for its share is handed back. Caller must hold clientsMutex.
-	void apply_share(std::shared_ptr<isobus::ControlFunction> client, RateElement &element);
 
 	/// @brief The source an element follows under its assignment: Auto = the only in-use source of its type,
 	/// Source = the chosen one while in use and of its type, None = 0. Caller must hold clientsMutex.

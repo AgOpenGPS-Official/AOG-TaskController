@@ -671,7 +671,7 @@ void Application::setup_udp_connections()
 					tcServer->update_rate_rx_request(channel, value);
 				}
 			}
-			else if (pgn == 0xF7 && data.size() >= 14) // 247 - Set an element's rate source: [NAME u64][element][DDI][mode][source][share, optional]
+			else if (pgn == 0xF7 && data.size() >= 14) // 247 - Set an element's rate source: [NAME u64][element][DDI][mode][source]; a 15th byte (old share) is ignored
 			{
 				on_rate_assignment(data);
 			}
@@ -1244,23 +1244,17 @@ void Application::on_rate_assignment(std::span<const std::uint8_t> data)
 	const std::uint16_t ddi = static_cast<std::uint16_t>(data[10] | (data[11] << 8));
 	const std::uint8_t modeValue = data[12];
 	const std::uint8_t source = data[13];
-	// share 0-100 % of the source's rate; 0xFF or absent = keep (100 after a change of source)
-	const std::uint8_t share = (data.size() >= 15 && data[14] <= 100) ? data[14] : MyTCServer::SHARE_KEEP;
 	if (modeValue > static_cast<std::uint8_t>(RateAssignMode::None))
 	{
 		log("Rate") << "RateController: element " << elementNumber << " (DDI " << ddi << "): unknown rate source mode " << int(modeValue) << ", ignored" << std::endl;
 		return;
 	}
 	const auto mode = static_cast<RateAssignMode>(modeValue);
-	const RateAssignResult result = tcServer->set_rate_assignment(clientName, elementNumber, ddi, mode, source, share);
+	const RateAssignResult result = tcServer->set_rate_assignment(clientName, elementNumber, ddi, mode, source);
 	std::string modeText = (mode == RateAssignMode::None) ? "None" : "Auto";
 	if (mode == RateAssignMode::Source)
 	{
 		modeText = "Source " + std::to_string(source);
-	}
-	if (share != MyTCServer::SHARE_KEEP)
-	{
-		modeText += ", share " + std::to_string(int(share)) + "%";
 	}
 	const char *resultText = "not found";
 	switch (result)
@@ -1285,7 +1279,7 @@ void Application::send_implement_list()
 {
 	// PGN 0xF6 to RateController, one message per rate element:
 	// [generation u16][row][rows] then [NAME u64][element u16][DDI u16][mode][source][resolved channel][Rx state 0-7]
-	// [flags: bit 0 applying, 1 not installed (158 = 3), 2 held rate][implement no.][share %][designator length]
+	// [flags: bit 0 applying, 1 not installed (158 = 3), 2 held rate][implement no.][100: was the share, kept for the frame layout][designator length]
 	// [designator][implement name]; rows 0 = no rate elements (header only)
 	if (!rateControllerEndpoint)
 	{
@@ -1317,7 +1311,7 @@ void Application::send_implement_list()
 		row.push_back(static_cast<std::uint8_t>(assignment.rxState));
 		row.push_back(static_cast<std::uint8_t>((assignment.applying ? 0x01 : 0x00) | (assignment.notInstalled ? 0x02 : 0x00) | (assignment.heldRate ? 0x04 : 0x00)));
 		row.push_back(assignment.clientIndex);
-		row.push_back(assignment.share);
+		row.push_back(100); // was the share: kept so RateController's parser is unchanged
 		std::vector<std::uint8_t> designator;
 		append_utf8_cut(designator, assignment.designator, IMPLEMENT_TEXT_MAX);
 		row.push_back(static_cast<std::uint8_t>(designator.size()));
@@ -1368,7 +1362,7 @@ void Application::send_rate_actuals()
 	// [rate DVP scale float32, 0 = none][DVP text length n, 0-32][n text bytes][states]
 	// flags: bit 0 rate valid, 1 total valid, 2-3 158 as reported, 4 has 158, 5 no reply, 6 width valid, 7 area valid
 	// states (RateChannelState, any element): bit 0 blocked, 1 not released, 2 held rate, 3 no 158 keeps the last rate,
-	// 4 share kept, 5 confirming 158
+	// 4 not used (was share kept), 5 confirming 158
 	if (rateControllerEndpoint && isobus::SystemTiming::time_expired_ms(lastRateControllerMs, RATE_CONTROLLER_TIMEOUT_MS))
 	{
 		// RateController has closed (or stopped announcing channels): stop sending to its old port. Its next
