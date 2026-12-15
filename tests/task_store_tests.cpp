@@ -5,6 +5,7 @@
 #include "task_store.hpp"
 
 #include <gtest/gtest.h>
+#include <ctime>
 #include <fstream>
 #include <sstream>
 
@@ -17,7 +18,6 @@ protected:
 		std::filesystem::remove_all(directory);
 		std::filesystem::create_directories(directory);
 		path = directory / "tasks.json";
-		badPath = directory / "tasks.json.bad";
 	}
 
 	void write_file(const std::filesystem::path &file, const std::string &text) const
@@ -33,9 +33,13 @@ protected:
 		return text.str();
 	}
 
+	std::filesystem::path bad_path(std::time_t time) const
+	{
+		return directory / ("tasks.json." + std::to_string(time) + ".bad");
+	}
+
 	std::filesystem::path directory;
 	std::filesystem::path path;
-	std::filesystem::path badPath;
 };
 
 TEST_F(TaskStoreTest, SavedTasksLoadAgain)
@@ -102,19 +106,27 @@ TEST_F(TaskStoreTest, AnUnreadableFileIsKept)
 	{
 		write_file(path, original);
 		TaskStore store;
+		const std::time_t before = std::time(nullptr);
 		EXPECT_TRUE(store.load(path)) << original;
+		const std::time_t after = std::time(nullptr);
 		EXPECT_TRUE(store.tasks.empty()) << original;
 		EXPECT_TRUE(store.devices.empty()) << original;
 		EXPECT_FALSE(std::filesystem::exists(path)) << original;
+		const std::filesystem::path badPath = std::filesystem::exists(bad_path(before)) ? bad_path(before) : bad_path(after);
 		EXPECT_EQ(original, read_file(badPath)) << original;
+		std::filesystem::remove(badPath);
 	}
 }
 
 TEST_F(TaskStoreTest, AFileThatCantBeMovedAsideIsReported)
 {
 	write_file(path, "{ not json");
-	std::filesystem::create_directories(badPath);
-	write_file(badPath / "keep", "x");
+	// A directory with the same name blocks the rename, for every second the test could run in
+	const std::time_t now = std::time(nullptr);
+	for (std::time_t time = now; time < now + 60; ++time)
+	{
+		std::filesystem::create_directories(bad_path(time));
+	}
 
 	TaskStore store;
 	EXPECT_FALSE(store.load(path));

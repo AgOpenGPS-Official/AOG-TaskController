@@ -4,6 +4,7 @@
 #include "logging_utils.hpp"
 
 #include <charconv>
+#include <ctime>
 #include <fstream>
 #include <iomanip>
 #include <nlohmann/json.hpp>
@@ -131,7 +132,7 @@ bool TaskStore::load(const std::filesystem::path &path)
 	}
 
 	std::filesystem::path badPath = path;
-	badPath += ".bad";
+	badPath += "." + std::to_string(std::time(nullptr)) + ".bad";
 	std::filesystem::rename(path, badPath, error);
 	if (error)
 	{
