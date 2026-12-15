@@ -1090,8 +1090,7 @@ void Application::save_editor_setting()
 		editorStatus = "Nothing to save";
 		return;
 	}
-	const SettingWrite result = (SettingKind::Text == row.kind) ? settings->set_text(row.key, editorText.value_or("")) :
-	                                                              settings->set_number(row.key, editorNumber.value_or(0));
+	const SettingWrite result = (SettingKind::Text == row.kind) ? settings->set_text(row.key, editorText.value_or("")) : settings->set_number(row.key, editorNumber.value_or(0));
 	switch (result)
 	{
 		case SettingWrite::Saved:

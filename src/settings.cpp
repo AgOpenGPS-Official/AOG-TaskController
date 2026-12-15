@@ -12,8 +12,8 @@
 #include <cctype>
 #include <cstdlib>
 #include <filesystem>
-#include <functional>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <nlohmann/json.hpp>
 
@@ -522,34 +522,27 @@ namespace
 			r.push_back(text(
 			  "subnet", IMMEDIATELY, [](const Settings &s) {
 				  const auto subnet = s.get_subnet();
-				  return std::to_string(subnet[0]) + '.' + std::to_string(subnet[1]) + '.' + std::to_string(subnet[2]);
-			  },
-			  [](Settings &s, const std::string &value) -> std::optional<bool> {
+				  return std::to_string(subnet[0]) + '.' + std::to_string(subnet[1]) + '.' + std::to_string(subnet[2]); }, [](Settings &s, const std::string &value) -> std::optional<bool> {
 				  const auto subnet = parse_subnet(value);
 				  if (!subnet)
 				  {
 					  return std::nullopt;
 				  }
-				  return s.set_subnet(*subnet);
-			  }));
+				  return s.set_subnet(*subnet); }));
 			r.push_back(text(
-			  "languageCode", RESTART, [](const Settings &s) { return s.get_language_code(); },
-			  [](Settings &s, const std::string &value) -> std::optional<bool> {
+			  "languageCode", RESTART, [](const Settings &s) { return s.get_language_code(); }, [](Settings &s, const std::string &value) -> std::optional<bool> {
 				  if (!is_two_letter_code(value))
 				  {
 					  return std::nullopt;
 				  }
-				  return s.set_language_code(value);
-			  }));
+				  return s.set_language_code(value); }));
 			r.push_back(text(
-			  "countryCode", RESTART, [](const Settings &s) { return s.get_country_code(); },
-			  [](Settings &s, const std::string &value) -> std::optional<bool> {
+			  "countryCode", RESTART, [](const Settings &s) { return s.get_country_code(); }, [](Settings &s, const std::string &value) -> std::optional<bool> {
 				  if (!is_two_letter_code(value))
 				  {
 					  return std::nullopt;
 				  }
-				  return s.set_country_code(value);
-			  }));
+				  return s.set_country_code(value); }));
 			// Turning the VT off can only be undone in settings.json, so it is last and says so
 			r.push_back(boolean("vtEnabled", "Off: no VT after restart", &Settings::is_vt_enabled, &Settings::set_vt_enabled));
 			return r;
