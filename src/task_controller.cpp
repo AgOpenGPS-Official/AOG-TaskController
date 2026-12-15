@@ -1418,7 +1418,7 @@ void MyTCServer::request_measurement_commands()
 			}
 			load_rate_assignments(client.first->get_NAME().get_full_name(), client.second);
 			match_rate_elements(client.first, client.second, true); // logged; shown on AOG only once RateController is heard
-			match_rate_elements_after_client_change();               // the others: the Auto rule looks at every implement
+			match_rate_elements_after_client_change(); // the others: the Auto rule looks at every implement
 			client.second.rateReported = rcHeard && isobus::SystemTiming::time_expired_ms(rcHeardMs, RC_INFO_SETTLE_MS);
 
 			log() << "Measurement commands sent." << std::endl;
