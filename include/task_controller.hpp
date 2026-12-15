@@ -56,7 +56,7 @@ enum class RateAssignMode : std::uint8_t
 };
 
 /// @brief Why an element on Auto has no source although sources are in use (Auto never puts two elements of one type
-/// on one source, on any connected implement)
+/// on one source, on any connected implement), or will lose the one it keeps while its implement is applying
 enum class AutoBlock : std::uint8_t
 {
 	None = 0, ///< Not blocked: resolved, or no in-use source of its type
@@ -89,7 +89,7 @@ struct RateAssignmentRow
 	std::uint8_t source = 0; ///< The chosen source when mode is Source
 	std::uint8_t resolved = 0; ///< The source driving it now, 0 = none
 	std::uint8_t autoCandidates = 0; ///< In-use sources of its type (Auto picks one only when this is 1)
-	AutoBlock autoBlock = AutoBlock::None; ///< On Auto with no source: why
+	AutoBlock autoBlock = AutoBlock::None; ///< On Auto with no source: why. With resolved != 0: the source is kept only while applying
 	std::string takenBy; ///< SourceTaken: the label of the element that has the source
 	RxState rxState = RxState::Off;
 	bool noReply = false; ///< Refused because its 158 got no reply
@@ -99,7 +99,7 @@ struct RateAssignmentRow
 	bool applying = false; ///< Its implement has a section or its work state on: a change of source is refused
 	bool canAskAgain = false; ///< Refused or no reply, with a rate to ask for: ask_again() acts on it
 	std::string now; ///< What it is on, e.g. "Map 120 kg/ha", "Default 100 kg/ha", "Own rate", "Refused", "--"
-	std::string hint; ///< What happened and what to do, prefixed with the label; also the setup problems "<label>: source n not available", "<label>: choose a source" and "<label>: source n already feeds <label>"; empty in normal states
+	std::string hint; ///< What happened and what to do, prefixed with the label; also the setup problems "<label>: Product n not available", "<label>: choose a source" and "<label>: Product n already feeds <label>"; empty in normal states
 };
 
 /// @brief Everything a rate source page needs, copied under the clients lock
@@ -108,7 +108,7 @@ struct RateAssignmentSnapshot
 	std::uint32_t generation = 0; ///< Changes whenever a source or row changes: redraw only then
 	std::vector<RateSourceInfo> sources; ///< Every source slot, in use or not
 	std::vector<RateAssignmentRow> rows;
-	std::string warning; ///< The first that applies: a row's hint, "source n not available", "choose a source", "No implement rate elements"; empty = none
+	std::string warning; ///< The first that applies: a row's hint, "Product n not available", "choose a source", "No implement rate elements"; empty = none
 };
 
 /// @brief Result of an operator's assignment change
@@ -207,6 +207,7 @@ struct RateElement
 	// rate source assignment, stored per implement in <NAME>/rate_assignments.json
 	RateAssignMode assignMode = RateAssignMode::Auto;
 	std::uint8_t assignSource = 0; ///< The chosen source when assignMode is Source
+	bool autoHeld = false; ///< On Auto, keeping its channel only because its implement is applying: matched again once it stops
 };
 
 /// @brief What one rate channel's elements report, for RateController (PGN 0xF5)
@@ -561,7 +562,9 @@ private:
 	/// @brief The source an element follows under its assignment: Auto = the only in-use source of its type, while no
 	/// other element of its type on any connected implement is on Auto or has chosen that source; Source = the chosen
 	/// one while in use and of its type; None = 0. owner = the element's implement (to skip the element itself);
-	/// block and blocker (the other element's label) say why an Auto element has none. Caller must hold clientsMutex.
+	/// block and blocker (the other element's label) say why an Auto element has none. While its implement is applying, an
+	/// Auto element keeps the channel it is on (block then says why it will lose it), unless another element has chosen
+	/// that channel. Caller must hold clientsMutex.
 	std::uint8_t resolve_rate_source(const ClientState &owner, const RateElement &element, std::uint8_t &autoCandidates, std::string &sameType, AutoBlock &block, std::string &blocker) const;
 	/// @brief An element's label as the rate page shows it: the designator, with "(n)" for its implement when more than
 	/// one is connected (n by NAME order). Caller must hold clientsMutex.

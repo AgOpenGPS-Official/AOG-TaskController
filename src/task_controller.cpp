@@ -2358,6 +2358,20 @@ void MyTCServer::update_rate_setpoints()
 		}
 	}
 
+	// an Auto element that kept its channel only because it was applying: matched again once its implement has stopped
+	bool stopped = false;
+	for (const auto &client : clients)
+	{
+		const auto &elements = client.second.get_rate_elements();
+		const bool held = std::any_of(elements.begin(), elements.end(), [](const RateElement &element) { return element.autoHeld; });
+		stopped |= held && !client.second.is_applying();
+	}
+	if (stopped)
+	{
+		log("Rate") << "Stopped applying: rate sources matched again" << std::endl;
+		match_rate_elements();
+	}
+
 	// confirm 158 after each command, whatever RC is doing: per 158 group, also for members off any channel (an element
 	// that left its channel keeps its group, so its hand-back is confirmed too)
 	for (auto &client : clients)
@@ -2465,7 +2479,8 @@ void MyTCServer::update_rate_channel_info(std::uint8_t channel, std::uint16_t dd
 	}
 	else if (ddi != 0 && (first || renamed))
 	{
-		// same type, new name (or the first info after the setpoints already matched elements): log their mapping with it
+		// same type, new name (or the first info after the setpoints already matched elements): log their mapping with it.
+		// Nothing on AOG: its message has the product's number, not the name
 		for (auto &client : clients)
 		{
 			for (const auto &element : client.second.get_rate_elements())
@@ -2474,7 +2489,6 @@ void MyTCServer::update_rate_channel_info(std::uint8_t channel, std::uint16_t dd
 				{
 					log("Rate") << "Element " << element.elementNumber << " \"" << element.designator << "\" (DDI " << element.ddi
 					            << ") -> channel " << int(channel) << " \"" << name << "\"" << std::endl;
-					pendingRateMessages.push_back(element.designator + " -> " + (name.empty() ? "channel " + std::to_string(channel) : name));
 				}
 			}
 		}
@@ -2937,6 +2951,13 @@ std::vector<RateChannelActuals> MyTCServer::get_rate_channel_actuals()
 	return result;
 }
 
+// A source as the operator sees it: the number only, as RC can name a product after the elements on it ("Bin 1: no rate
+// from Bin 1")
+static std::string rate_source_text(std::uint8_t source)
+{
+	return "Product " + std::to_string(source);
+}
+
 void MyTCServer::match_rate_elements()
 {
 	for (auto &client : clients)
@@ -2960,6 +2981,12 @@ void MyTCServer::match_rate_elements(std::shared_ptr<isobus::ControlFunction> cl
 		std::string blocker;
 		const std::uint8_t channel = resolve_rate_source(state, element, count, sameType, block, blocker);
 		const bool changed = (channel != element.channel);
+		const bool held = (channel != 0) && (block != AutoBlock::None); // kept only while its implement is applying
+		if (held && !element.autoHeld)
+		{
+			log("Rate") << rate_element_text(element) << ": keeps channel " << int(channel) << " while applying, then assignment needed" << std::endl;
+		}
+		state.get_rate_elements_mutable()[i].autoHeld = held;
 
 		if (changed)
 		{
@@ -2996,9 +3023,8 @@ void MyTCServer::match_rate_elements(std::shared_ptr<isobus::ControlFunction> cl
 			std::string messageText;
 			if (channel != 0)
 			{
-				const std::string &name = rateChannels[channel - 1].name;
-				logText = elementText + " -> channel " + std::to_string(channel) + " \"" + name + "\"" + (element.assignMode == RateAssignMode::Source ? " (chosen)" : "");
-				messageText = element.designator + " -> " + (name.empty() ? "channel " + std::to_string(channel) : name);
+				logText = elementText + " -> channel " + std::to_string(channel) + " \"" + rateChannels[channel - 1].name + "\"" + (element.assignMode == RateAssignMode::Source ? " (chosen)" : "");
+				messageText = element.designator + " -> " + rate_source_text(channel);
 			}
 			else if (element.assignMode == RateAssignMode::None)
 			{
@@ -3008,7 +3034,7 @@ void MyTCServer::match_rate_elements(std::shared_ptr<isobus::ControlFunction> cl
 			else if (element.assignMode == RateAssignMode::Source)
 			{
 				logText = elementText + ": chosen source " + std::to_string(element.assignSource) + " is not in use or not this type";
-				messageText = element.designator + ": source " + std::to_string(element.assignSource) + " not available";
+				messageText = element.designator + ": " + rate_source_text(element.assignSource) + " not available";
 			}
 			else if (block == AutoBlock::SeveralSources)
 			{
@@ -3103,6 +3129,23 @@ std::uint8_t MyTCServer::resolve_rate_source(const ClientState &owner, const Rat
 					}
 				}
 				result = (block == AutoBlock::None) ? match : 0;
+			}
+
+			// Applying: the rate doesn't change in the middle of a pass because another implement connected or a second source
+			// of the type appeared, as an operator's change is refused then. The element keeps the channel it is on until its
+			// implement stops (update_rate_setpoints matches again), unless another element has chosen that channel: both
+			// would get its rate.
+			if ((block != AutoBlock::None) && (element.channel != 0) && (rate_channel_ddi(element.channel) == element.ddi) && owner.is_applying())
+			{
+				bool chosenByAnother = false;
+				for (const auto &client : clients)
+				{
+					for (const auto &other : client.second.get_rate_elements())
+					{
+						chosenByAnother |= (other.ddi == element.ddi) && (other.assignMode == RateAssignMode::Source) && (other.assignSource == element.channel);
+					}
+				}
+				result = chosenByAnother ? 0 : element.channel;
 			}
 			break;
 	}
@@ -3413,7 +3456,7 @@ void MyTCServer::rate_row_texts(ClientState &state, const RateElement &element, 
 	const bool hasSetpoint = rate && (rate->lastReceivedMs != 0) && (rate->ddi == element.ddi);
 	const std::string defaultText = element.hasDefault ? "Default " + format_rate(element.ddi, element.defaultRate, vtUnits) : std::string("Default rate");
 	const std::string lastText = hasSetpoint ? "Last " + format_rate(element.ddi, rate->value, vtUnits) : std::string("Last rate");
-	const std::string sourceName = rate ? (rate->name.empty() ? "source " + std::to_string(element.channel) : rate->name) : std::string();
+	const std::string sourceName = rate_source_text(element.channel);
 	const std::string who = row.label + ": ";
 
 	// the member of the same 158 that holds it on (for BLOCKED)
@@ -3439,9 +3482,11 @@ void MyTCServer::rate_row_texts(ClientState &state, const RateElement &element, 
 		row.hint = who + "turned off on the implement. Turn it on there.";
 		return;
 	}
-	if (element.channel == 0)
+	if ((element.channel == 0) && (element.rxState != RxState::Blocked) && (element.rxState != RxState::NotReleased))
 	{
-		return; // no source: None, a chosen source not available, or Auto finding none (the warning line says which)
+		// no source: None, a chosen source not available, or Auto finding none (the warning line says which). Blocked and
+		// NotReleased are shown without a source too: the implement isn't on its own rate then
+		return;
 	}
 
 	switch (element.rxState)
@@ -3577,21 +3622,10 @@ RateAssignmentSnapshot MyTCServer::get_rate_assignments(std::uint8_t vtUnits)
 		}
 	}
 
-	// the warning line: a row's hint, then the setup problems
-	for (const auto &row : snapshot.rows)
-	{
-		if (snapshot.warning.empty() && !row.hint.empty())
-		{
-			snapshot.warning = row.hint;
-		}
-	}
-	for (const auto &row : snapshot.rows)
-	{
-		if (snapshot.warning.empty() && (row.mode == RateAssignMode::Source) && (row.resolved == 0))
-		{
-			snapshot.warning = row.label + ": source " + std::to_string(row.source) + " not available";
-		}
-	}
+	auto unavailableProblem = [](const RateAssignmentRow &row) {
+		const bool unavailable = (row.mode == RateAssignMode::Source) && (row.resolved == 0);
+		return unavailable ? row.label + ": " + rate_source_text(row.source) + " not available" : std::string();
+	};
 	// an Auto row with no source although sources of its type are in use: several sources, another element of its type
 	// on Auto too (any implement), or the only source chosen by another element
 	auto autoProblem = [&snapshot](const RateAssignmentRow &row) {
@@ -3599,6 +3633,10 @@ RateAssignmentSnapshot MyTCServer::get_rate_assignments(std::uint8_t vtUnits)
 		if ((row.mode == RateAssignMode::Auto) && ((row.autoBlock == AutoBlock::SeveralSources) || (row.autoBlock == AutoBlock::SameTypeAuto)))
 		{
 			text = row.label + ": choose a source";
+			if (row.resolved != 0)
+			{
+				text += ". It keeps " + rate_source_text(row.resolved) + " until it stops applying";
+			}
 		}
 		else if ((row.mode == RateAssignMode::Auto) && (row.autoBlock == AutoBlock::SourceTaken))
 		{
@@ -3610,11 +3648,39 @@ RateAssignmentSnapshot MyTCServer::get_rate_assignments(std::uint8_t vtUnits)
 					taken = source.id;
 				}
 			}
-			text = row.label + ": source " + std::to_string(taken) + " already feeds " + row.takenBy;
+			text = row.label + ": " + rate_source_text(taken) + " already feeds " + row.takenBy;
 		}
 		return text;
 	};
+	auto setupProblem = [&](const RateAssignmentRow &row) {
+		const std::string text = unavailableProblem(row);
+		return text.empty() ? autoProblem(row) : text;
+	};
 
+	// blocked by another element of its 158 for want of a source: choosing one is what helps, not the other set to None
+	for (auto &row : snapshot.rows)
+	{
+		if ((row.resolved == 0) && (row.rxState == RxState::Blocked) && !setupProblem(row).empty())
+		{
+			row.hint.clear();
+		}
+	}
+
+	// the warning line: a row's hint, then the setup problems
+	for (const auto &row : snapshot.rows)
+	{
+		if (snapshot.warning.empty())
+		{
+			snapshot.warning = row.hint;
+		}
+	}
+	for (const auto &row : snapshot.rows)
+	{
+		if (snapshot.warning.empty())
+		{
+			snapshot.warning = unavailableProblem(row);
+		}
+	}
 	for (const auto &row : snapshot.rows)
 	{
 		if (snapshot.warning.empty())
@@ -3632,13 +3698,9 @@ RateAssignmentSnapshot MyTCServer::get_rate_assignments(std::uint8_t vtUnits)
 	// row's problem before a setup problem)
 	for (auto &row : snapshot.rows)
 	{
-		if (row.hint.empty() && (row.mode == RateAssignMode::Source) && (row.resolved == 0))
+		if (row.hint.empty())
 		{
-			row.hint = row.label + ": source " + std::to_string(row.source) + " not available";
-		}
-		else if (row.hint.empty())
-		{
-			row.hint = autoProblem(row);
+			row.hint = setupProblem(row);
 		}
 	}
 

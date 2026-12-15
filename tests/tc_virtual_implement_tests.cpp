@@ -1624,7 +1624,7 @@ TEST_F(RateImplement, ChosenSourceNoLongerAnnouncedLeavesAndComesBack)
 	EXPECT_EQ(0u, count(commands, bin(1), 1, 400)) << "not moved to the other volume product";
 	EXPECT_EQ(RxState::Off, state_of(bin(1)));
 	EXPECT_EQ(0, row_of(bin(1)).resolved);
-	EXPECT_EQ("Bin 1: source 2 not available", warning());
+	EXPECT_EQ("Bin 1: Product 2 not available", warning());
 
 	tc->update_rate_channel_info(2, 1, "Product 2");
 	rc[2].ddi = 1;
@@ -1648,7 +1648,7 @@ TEST_F(RateImplement, ChosenSourceOfAnotherTypeIsNotUsed)
 	EXPECT_EQ(0u, count_to(commands, bin(1), DDI_RX_STATE)) << "the mass bin doesn't follow the volume product";
 	EXPECT_EQ(0, row_of(bin(1)).resolved);
 	EXPECT_EQ(RxState::Active, state_of(bin(2))) << "bin 2 on Auto is unaffected";
-	EXPECT_EQ("Bin 1: source 2 not available", warning());
+	EXPECT_EQ("Bin 1: Product 2 not available", warning());
 }
 
 // ---- Locked while applying ----
@@ -2007,6 +2007,55 @@ TEST_F(RateImplement, NowAndHintForBlockedAndNotReleased)
 	EXPECT_EQ("Bin 2: the implement kept rate control and keeps the last rate. Turn it off on its screen.", row.hint);
 }
 
+// An element without a source still shows that the implement isn't on its own rate (a shared 158, or one not released).
+TEST_F(RateImplement, NoneShowsBlockedAndNotReleased)
+{
+	start(shared_boom());
+	both_active();
+	ASSERT_EQ(RateAssignResult::Done, assign(bin(2), 1, RateAssignMode::None));
+	pump(3000);
+	ASSERT_EQ(RxState::Blocked, state_of(bin(2)));
+	auto row = row_of(bin(2));
+	EXPECT_EQ("Default 0.03 L/ha", row.now);
+	EXPECT_EQ("Bin 2: shares rate control with Bin 1, so it stays on its default rate. To use the implement's own rate, set Bin 1 to None too.", row.hint);
+
+	// for want of a source: choosing one is what helps
+	ASSERT_EQ(RateAssignResult::Done, assign(bin(2), 1, RateAssignMode::Source, 4));
+	row = row_of(bin(2));
+	EXPECT_EQ("Default 0.03 L/ha", row.now);
+	EXPECT_EQ("Bin 2: Product 4 not available", row.hint);
+	EXPECT_EQ(row.hint, warning());
+	ASSERT_EQ(RateAssignResult::Done, assign(bin(2), 1, RateAssignMode::None));
+
+	set_implement_keeps(BOOM_ELEMENT_NUMBER, DDI_RX_STATE, 1);
+	ASSERT_EQ(RateAssignResult::Done, assign(bin(1), 6, RateAssignMode::None));
+	pump(4000);
+	ASSERT_EQ(RxState::NotReleased, state_of(bin(1)));
+	row = row_of(bin(1));
+	EXPECT_EQ("Default 8.00 kg/ha", row.now);
+	EXPECT_EQ("Bin 1: the implement kept rate control. Turn it off on its screen.", row.hint);
+}
+
+// RC can name a product after the element on it: the texts have the product's number.
+TEST_F(RateImplement, TextsHaveTheProductNumberNotItsName)
+{
+	start({ .bins = { { .ddi = 6, .own158 = true } } });
+	tc->take_rate_messages();
+	ASSERT_EQ(RateAssignResult::Done, assign(bin(1), 6, RateAssignMode::None));
+	tc->update_rate_channel_info(1, 6, "Bin 1");
+	ASSERT_EQ(RateAssignResult::Done, assign(bin(1), 6, RateAssignMode::Auto));
+	const auto messages = tc->take_rate_messages();
+	EXPECT_EQ(1u, count_containing(messages, "Bin 1 -> Product 1"));
+	EXPECT_EQ(0u, count_containing(messages, "-> Bin 1"));
+
+	set_rate(1, 1000);
+	pump(3000);
+	rc[1].silent = true;
+	pump(5000);
+	ASSERT_EQ(RxState::Fallback, state_of(bin(1)));
+	EXPECT_EQ("Bin 1: no rate from Product 1, so it uses its own rate. Check the rate source.", row_of(bin(1)).hint);
+}
+
 TEST_F(RateImplement, NowAndHintForFallbackWith158)
 {
 	start({ .bins = { { .ddi = 6, .own158 = true, .own287 = true, .defaultRate = 800 }, { .ddi = 1, .own158 = true } } });
@@ -2078,7 +2127,7 @@ TEST_F(RateImplement, WarningLineShowsTheFirstProblem)
 	EXPECT_TRUE(tc->ask_again(clientNAME.get_full_name(), bin(1), 6));
 	pump(4000);
 	ASSERT_EQ(RxState::Active, state_of(bin(1)));
-	EXPECT_EQ("Bin 2: source 3 not available", warning()) << "then the setup problem";
+	EXPECT_EQ("Bin 2: Product 3 not available", warning()) << "then the setup problem";
 
 	ASSERT_EQ(RateAssignResult::Done, assign(bin(2), 1, RateAssignMode::Auto));
 	EXPECT_EQ("", warning());
@@ -2125,7 +2174,7 @@ TEST_F(RateImplement, RowWithASetupProblemHasItsOwnHint)
 	EXPECT_NE(row_of(bin(1)).hint, row_of(bin(2)).hint);
 
 	ASSERT_EQ(RateAssignResult::Done, assign(bin(2), 1, RateAssignMode::Source, 4)); // source 4 isn't announced
-	EXPECT_EQ("Bin 2: source 4 not available", row_of(bin(2)).hint);
+	EXPECT_EQ("Bin 2: Product 4 not available", row_of(bin(2)).hint);
 	EXPECT_EQ(row_of(bin(1)).hint, warning()) << "the refusal still comes first";
 
 	ASSERT_EQ(RateAssignResult::Done, assign(bin(2), 1, RateAssignMode::Source, 3));
@@ -2205,8 +2254,8 @@ TEST_F(RateAutoRule, OneBinChosenLeavesTheOtherWithAlreadyFeeds)
 	EXPECT_EQ(0, row.resolved);
 	EXPECT_EQ(AutoBlock::SourceTaken, row.autoBlock);
 	EXPECT_EQ("Bin 1", row.takenBy);
-	EXPECT_EQ("Bin 2: source 1 already feeds Bin 1", row.hint);
-	EXPECT_EQ("Bin 2: source 1 already feeds Bin 1", warning());
+	EXPECT_EQ("Bin 2: Product 1 already feeds Bin 1", row.hint);
+	EXPECT_EQ("Bin 2: Product 1 already feeds Bin 1", warning());
 	EXPECT_EQ("", row_of(bin(1)).hint);
 }
 
@@ -2237,6 +2286,192 @@ TEST_F(RateAutoRule, ChoosingBothOnOneSourceIsTaken)
 	EXPECT_EQ(RxState::Active, state_of(bin(2)));
 	EXPECT_EQ(1, row_of(bin(2)).resolved);
 	EXPECT_EQ("", warning());
+}
+
+// ---- Auto while applying, and two implements ----
+
+// The front tank is the implement on the bus; the seeder is a second one the TC knows by its pool only (it answers nothing).
+class RateAutoApplying : public RateAutoRule
+{
+protected:
+	void TearDown() override
+	{
+		if (seederCF)
+		{
+			isobus::CANNetworkManager::CANNetwork.deactivate_control_function(seederCF);
+			std::error_code ec;
+			const std::filesystem::path path(Settings::get_filename_path(std::to_string(seeder_name()) + "/rate_assignments.json"));
+			std::filesystem::remove(path, ec);
+			std::filesystem::remove(path.parent_path(), ec);
+		}
+		RateAutoRule::TearDown();
+	}
+
+	// One mass bin on Auto, on the only mass source's rate, its section on.
+	void tank_applying()
+	{
+		start({ .bins = { { .ddi = 6, .own158 = true } }, .boom161 = true });
+		ASSERT_FALSE(HasFatalFailure());
+		set_rate(1, 1000);
+		pump(4000);
+		ASSERT_EQ(RxState::Active, tank().rxState);
+		set_applying(true);
+		ASSERT_TRUE(tank().applying);
+		settle();
+	}
+
+	void connect_seeder()
+	{
+		isobus::NAME name = clientNAME;
+		name.set_identity_number(3);
+		auto &network = isobus::CANNetworkManager::CANNetwork;
+		if (!seederCF)
+		{
+			seederCF = network.create_internal_control_function(name, 1, 0x81);
+			for (int i = 0; i < 500 && !seederCF->get_address_valid(); i++)
+			{
+				step();
+			}
+		}
+		ASSERT_TRUE(seederCF->get_address_valid());
+		std::vector<std::uint8_t> binaryPool;
+		build_rate_pool({ .bins = { { .ddi = 6, .own158 = true, .name = "Seeder" } } }, name)->generate_binary_object_pool(binaryPool);
+		ASSERT_TRUE(tc->store_device_descriptor_object_pool(seederCF, binaryPool, false));
+		isobus::TaskControllerServer::ObjectPoolActivationError activationError;
+		isobus::TaskControllerServer::ObjectPoolErrorCodes poolError;
+		std::uint16_t parentObject = 0;
+		std::uint16_t faultyObject = 0;
+		ASSERT_TRUE(tc->activate_object_pool(seederCF, activationError, poolError, parentObject, faultyObject));
+		pump(2500);
+		ASSERT_EQ(2u, tc->get_rate_assignments().rows.size());
+	}
+
+	std::uint64_t seeder_name() const
+	{
+		return seederCF->get_NAME().get_full_name();
+	}
+
+	RateAssignmentRow row_for(std::uint64_t name)
+	{
+		for (const auto &row : tc->get_rate_assignments().rows)
+		{
+			if (row.clientName == name)
+			{
+				return row;
+			}
+		}
+		ADD_FAILURE() << "no row for " << name;
+		return RateAssignmentRow{};
+	}
+
+	RateAssignmentRow tank()
+	{
+		return row_for(clientNAME.get_full_name());
+	}
+
+	std::shared_ptr<isobus::InternalControlFunction> seederCF;
+};
+
+TEST_F(RateAutoApplying, SecondImplementConnectingKeepsTheSourceUntilStopped)
+{
+	tank_applying();
+	ASSERT_FALSE(HasFatalFailure());
+	connect_seeder();
+	ASSERT_FALSE(HasFatalFailure());
+
+	EXPECT_EQ(1, tank().resolved) << "applying: keeps its source";
+	EXPECT_EQ(RxState::Active, tank().rxState);
+	EXPECT_EQ(0u, count_to(take_commands_in_order(), bin(1), DDI_RX_STATE)) << "nothing sent to 158";
+	EXPECT_EQ("Bin 1 (1): choose a source. It keeps Product 1 until it stops applying", tank().hint);
+	EXPECT_EQ(0, row_for(seeder_name()).resolved) << "never two on one source";
+	EXPECT_EQ("Seeder (2): choose a source", row_for(seeder_name()).hint);
+
+	set_applying(false);
+	EXPECT_EQ(0, tank().resolved) << "stopped: the Auto rule again";
+	EXPECT_EQ("Bin 1 (1): choose a source", tank().hint);
+	EXPECT_EQ(1u, count(take_commands_in_order(), bin(1), DDI_RX_STATE, 0)) << "handed back";
+}
+
+TEST_F(RateAutoApplying, NotApplyingLeavesTheSourceAtOnce)
+{
+	tank_applying();
+	ASSERT_FALSE(HasFatalFailure());
+	set_applying(false);
+	connect_seeder();
+	ASSERT_FALSE(HasFatalFailure());
+	EXPECT_EQ(0, tank().resolved);
+	EXPECT_EQ(0, row_for(seeder_name()).resolved);
+
+	tc->on_client_timeout(seederCF);
+	pump(2000);
+	EXPECT_EQ(1, tank().resolved) << "alone again: the only mass element";
+	EXPECT_EQ(RxState::Active, tank().rxState);
+}
+
+TEST_F(RateAutoApplying, SecondImplementGoneWhileApplyingChangesNothing)
+{
+	tank_applying();
+	ASSERT_FALSE(HasFatalFailure());
+	connect_seeder();
+	ASSERT_FALSE(HasFatalFailure());
+	tc->on_client_timeout(seederCF);
+	pump(1000);
+	EXPECT_EQ("", tank().hint);
+	set_applying(false);
+	EXPECT_EQ(1, tank().resolved);
+	EXPECT_EQ(0u, count_to(take_commands_in_order(), bin(1), DDI_RX_STATE)) << "on its source all the time";
+}
+
+TEST_F(RateAutoApplying, SourceChosenForAnotherElementIsGivenUp)
+{
+	tank_applying();
+	ASSERT_FALSE(HasFatalFailure());
+	connect_seeder();
+	ASSERT_FALSE(HasFatalFailure());
+	ASSERT_EQ(1, tank().resolved);
+	ASSERT_EQ(RateAssignResult::Done, tc->set_rate_assignment(seeder_name(), bin(1), 6, RateAssignMode::Source, 1));
+	pump(1000);
+	EXPECT_EQ(0, tank().resolved) << "both would get its rate";
+	EXPECT_EQ(1, row_for(seeder_name()).resolved);
+	EXPECT_EQ("Bin 1 (1): Product 1 already feeds Seeder (2)", tank().hint);
+}
+
+TEST_F(RateAutoApplying, SecondSourceOfTheTypeKeepsTheSourceUntilStopped)
+{
+	tank_applying();
+	ASSERT_FALSE(HasFatalFailure());
+	tc->update_rate_channel_info(2, 6, "Product 2");
+	pump(2000);
+	EXPECT_EQ(1, tank().resolved);
+	EXPECT_EQ(0u, count_to(take_commands_in_order(), bin(1), DDI_RX_STATE));
+
+	set_applying(false);
+	EXPECT_EQ(0, tank().resolved);
+	EXPECT_EQ("Bin 1: choose a source", tank().hint);
+}
+
+TEST_F(RateAutoApplying, SourceGoneIsNotKept)
+{
+	tank_applying();
+	ASSERT_FALSE(HasFatalFailure());
+	rc[1].silent = true;
+	tc->update_rate_channel_info(1, 0, "");
+	pump(1000);
+	EXPECT_EQ(0, tank().resolved);
+}
+
+TEST_F(RateAutoApplying, SourceIsTakenWhileApplying)
+{
+	start({ .bins = { { .ddi = 6, .own158 = true } }, .boom161 = true });
+	ASSERT_FALSE(HasFatalFailure());
+	tc->update_rate_channel_info(1, 0, "");
+	set_applying(true);
+	ASSERT_EQ(0, tank().resolved);
+	tc->update_rate_channel_info(1, 6, "Product 1"); // RC started in the middle of a pass
+	set_rate(1, 1000);
+	pump(3000);
+	EXPECT_EQ(1, tank().resolved);
+	EXPECT_EQ(RxState::Active, tank().rxState);
 }
 
 TEST_F(RateAutoRule, OtherTypeIsNotCounted)
