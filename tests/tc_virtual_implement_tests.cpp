@@ -555,6 +555,7 @@ namespace
 		bool liveDefaultOnRequest = false; ///< The live default has no trigger: the TC can only ask for it (requests_seen counts only its asks)
 		std::uint16_t totalDdi = 0; ///< With an actual rate (DDI + 1) and this total, both reported on change; 0 = neither
 		std::string name; ///< The designator, empty = "Bin <n>"
+		bool width = false; ///< DDI 67 (actual working width, mm) on the bin, reported on change
 	};
 
 	struct RateShape
@@ -621,6 +622,10 @@ namespace
 			if (bin.own287)
 			{
 				add_process_data(DDI_RX_SOURCE, id);
+			}
+			if (bin.width)
+			{
+				add_process_data(static_cast<std::uint16_t>(isobus::DataDescriptionIndex::ActualWorkingWidth), id);
 			}
 			if (bin.totalDdi != 0)
 			{
@@ -1441,6 +1446,36 @@ TEST_F(RateImplement, OnChangeActualsStayValid)
 	EXPECT_EQ(960, actual.rate);
 	EXPECT_NE(0, actual.flags & 0x02) << "total still valid";
 	EXPECT_EQ(123500, actual.total);
+}
+
+// Two elements on one channel are side by side, each at the full rate: the channel's rate is weighted by width
+// (6 m at 1000 and 12 m at 1300 = 1200), the plain mean when a width is unknown (1150).
+TEST_F(RateImplement, SideBySideRateIsWidthWeighted)
+{
+	start({ .bins = { { .ddi = 6, .totalDdi = 352, .width = true }, { .ddi = 6, .totalDdi = 352, .width = true } } });
+	ASSERT_FALSE(HasFatalFailure());
+	tc->update_rate_channel_info(2, 0, ""); // one mass source: both bins chosen onto it (a group)
+	rc[2].ddi = 0;
+	ASSERT_EQ(RateAssignResult::Done, assign(bin(1), 6, RateAssignMode::Source, 1));
+	ASSERT_EQ(RateAssignResult::Done, assign(bin(2), 6, RateAssignMode::Source, 1));
+	set_rate(1, 1200);
+	pump(2000);
+
+	constexpr auto WIDTH = static_cast<std::uint16_t>(isobus::DataDescriptionIndex::ActualWorkingWidth);
+	set_implement_state(bin(1), WIDTH, 6000);
+	set_implement_state(bin(2), WIDTH, 12000);
+	set_implement_state(bin(1), 7, 1000);
+	set_implement_state(bin(2), 7, 1300);
+	pump(1500);
+	auto actual = actuals(1);
+	EXPECT_EQ(2, actual.elements);
+	EXPECT_NE(0, actual.flags & 0x01) << "rate valid";
+	EXPECT_EQ(1200, actual.rate) << "width-weighted";
+
+	set_implement_state(bin(2), WIDTH, 0); // a width not known (0)
+	pump(1500);
+	actual = actuals(1);
+	EXPECT_EQ(1150, actual.rate) << "the plain mean";
 }
 
 // An AOG user without RateController gets no rate subscriptions and no rate messages; they start once RC is heard.

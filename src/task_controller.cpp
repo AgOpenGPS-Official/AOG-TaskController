@@ -2692,6 +2692,11 @@ std::vector<RateChannelActuals> MyTCServer::get_rate_channel_actuals()
 		std::map<isobus::ControlFunction *, std::int32_t> areaByClient;
 		std::int64_t rateSum = 0;
 		std::uint8_t rateCount = 0;
+		// rate: weighted by each element's width (elements on one channel are side by side, each at the full rate), so
+		// a 6 m boom at 100 and a 12 m boom at 130 give 120; the plain mean when any width is 0 or unknown
+		double rateWeighted = 0;
+		double rateWeight = 0;
+		bool rateWidthMissing = false;
 		std::int64_t totalSum = 0;
 		bool totalSeen = false;
 		std::vector<std::pair<isobus::ControlFunction *, std::uint32_t>> totalsCounted; // a parent's total once
@@ -2812,6 +2817,16 @@ std::vector<RateChannelActuals> MyTCServer::get_rate_channel_actuals()
 					actuals.actualDdi = element.actualDdi;
 					rateSum += element.actualValue;
 					rateCount++;
+					const std::int32_t rateWidthMm = widthReported ? element.widthValue : client.second.get_active_section_width_mm();
+					if (rateWidthMm > 0)
+					{
+						rateWeighted += static_cast<double>(element.actualValue) * rateWidthMm;
+						rateWeight += rateWidthMm;
+					}
+					else
+					{
+						rateWidthMissing = true;
+					}
 				}
 
 				const std::pair<isobus::ControlFunction *, std::uint32_t> totalKey(client.first.get(), (static_cast<std::uint32_t>(element.totalElement) << 16) | element.totalDdi);
@@ -2841,7 +2856,14 @@ std::vector<RateChannelActuals> MyTCServer::get_rate_channel_actuals()
 
 		if (rateCount > 0)
 		{
-			actuals.rate = static_cast<std::int32_t>(rateSum / rateCount);
+			if (!rateWidthMissing && (rateWeight > 0))
+			{
+				actuals.rate = static_cast<std::int32_t>(std::llround(rateWeighted / rateWeight));
+			}
+			else
+			{
+				actuals.rate = static_cast<std::int32_t>(rateSum / rateCount);
+			}
 			actuals.flags |= 0x01;
 		}
 		if (totalSeen)

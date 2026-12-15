@@ -253,7 +253,7 @@ The frame is 35 + n bytes. A receiver should check that the length is at least 3
 - **Confirming 158:** a 158 command (ON or OFF) is waiting for its answer (see "Confirming 158"), before "no reply" (flags bit 5). A receiver should wait rather than call a mismatch a refusal.
 
 **Several elements on one channel.** A channel may drive several elements (e.g. two bins on one boom, or two implements). For now:
-- **Rate:** the mean of the elements that reported in the last 3 s (an element reporting on change only counts with its last value while it is connected: a steady rate isn't sent again; the same for totals).
+- **Rate:** of the elements that reported in the last 3 s, weighted by each element's width (elements on one channel are side by side, each at the full rate: 6 m at 100 and 12 m at 130 give 120); the plain mean when any of them has a width of 0 or none (the width as under "Width": its DDI 67, else its implement's sections on) (an element reporting on change only counts with its last value while it is connected: a steady rate isn't sent again; the same for totals).
 - **Total:** the sum (a total on a shared parent element counted once).
 - **158 / no reply / 288:** as in the flags row and byte 15; 158 and no reply come from the 158 each element is under (one shared 158 counts once in effect: every element under it reports the same).
 - **Width and area:** see "Width and area" below.
