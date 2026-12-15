@@ -219,8 +219,11 @@ public:
 	std::map<std::uint16_t, RxGroup> &get_rx_groups();
 	/// @brief The implement's DDI 287 groups by the element that has the 287 (cleared with the rate elements)
 	std::map<std::uint16_t, SourceGroup> &get_source_groups();
-	/// @brief Subscriptions found with the rate elements, waiting for RateController: none are sent without it (cleared with the rate elements)
+	/// @brief Subscriptions found with the rate elements, waiting for RateController: none are sent without it (cleared with the rate elements).
+	/// The measurements stay after sending, to be sent again; the one-time requests are removed.
 	std::vector<RateSubscription> &get_rate_subscriptions();
+	/// @brief The section and track control measurements sent to the implement, sent again when the task totals active bit changes
+	std::vector<RateSubscription> &get_measurement_subscriptions();
 	/// @brief The rate elements' subscriptions have been sent (RateController was heard)
 	bool rateSubscribed = false;
 	/// @brief Every rate element's match was reported to AOG once RateController's channels were known
@@ -283,6 +286,7 @@ private:
 	std::map<std::uint16_t, RxGroup> rxGroups; ///< DDI 158 groups, by the element that has the 158
 	std::map<std::uint16_t, SourceGroup> sourceGroups; ///< DDI 287 groups, by the element that has the 287
 	std::vector<RateSubscription> rateSubscriptions; ///< See get_rate_subscriptions()
+	std::vector<RateSubscription> measurementSubscriptions; ///< See get_measurement_subscriptions()
 	std::vector<std::int32_t> sectionWidthsMm; ///< Each section's DDOP width, mm, 0 = not given
 	double fallbackAreaM2 = 0.0; ///< Width x speed x time since the implement connected (no DDI 116)
 	std::uint32_t fallbackAreaMs = 0; ///< When the fallback area was last counted, 0 = never
@@ -505,6 +509,8 @@ private:
 	std::map<std::shared_ptr<isobus::ControlFunction>, ClientState> clients;
 	std::map<std::shared_ptr<isobus::ControlFunction>, std::deque<std::vector<std::uint8_t>>> uploadedPools;
 	bool quiet = false; ///< See set_quiet(). Guarded by clientsMutex
+	bool lastTaskTotalsActive = false; ///< The task totals active bit last seen. Guarded by clientsMutex
+	std::optional<std::uint32_t> statusSentBeforeTotalsChange; ///< The stack's last TC Status time when the bit changed; once a newer one went out, the implements have seen the change. Guarded by clientsMutex
 	bool rcHeard = false; ///< RateController has sent something (0xF2 / 0xF4): rate subscriptions and messages start
 	std::uint32_t rcHeardMs = 0; ///< When it was first heard
 	static constexpr std::uint32_t RC_INFO_SETTLE_MS = 2500; ///< RC sends every channel's info within 2 s: then each element's match is reported
@@ -527,6 +533,11 @@ private:
 
 	/// @brief Notes that RateController is there (call from each of its messages, quiet or not). Caller must hold clientsMutex.
 	void note_rc_heard();
+	/// @brief Sends every client its measurement commands again once a TC Status with a changed task totals active bit
+	/// went out: clients stop all measurements then (ISO 11783-10 6.8 d). Caller must hold clientsMutex.
+	void resend_measurements_after_totals_change();
+	/// @brief Sends one subscription the way its kind says
+	void send_subscription(std::shared_ptr<isobus::ControlFunction> client, const RateSubscription &subscription);
 	/// @brief Once RateController is heard: sends a client's rate subscriptions, and reports every element's match once RC's
 	/// channels are known. Called at activation and every update. Caller must hold clientsMutex.
 	void update_rate_subscriptions(std::shared_ptr<isobus::ControlFunction> client, ClientState &state);
