@@ -93,6 +93,8 @@ All PGNs sent **by AgIO/AgValonia to the TC** use source `0x7F`, except `0xD6` (
 | `0xE5` (229) | Section states (64 sections) | 8 | Bitfield: bit `8·j + i` of byte `j` is section `(8j + i)` ON/OFF |
 | `0xF1` (241) | Section control mode | 1 | `[mode]` where `1` = enabled, `0` = disabled |
 | `0xF2` (242) | Process data | 6 or 7 | `[DDI_lo, DDI_hi, val0, val1, val2, val3]` — DDI is little-endian `uint16`; value is little-endian `int32`. Rate setpoints add `[channel]` (see below) |
+| `0xF3` (243) | Field name | variable | The open field's name as raw UTF-8; empty = field closed. |
+| `0xF4` (244) | Guidance track context (from AgIO, source `0x7F`) | 12 | Real-time AB-line/track guidance state, announced to implements as DDI 507-513 — see §5.4.1. |
 | `0xF4` (244) | Rate channel info | 3 + name | `[channel, DDI_lo, DDI_hi, name...]` — from RateController (source `0x70`); see "Rate channel info" below |
 | `0xF7` (247) | Rate source choice | 14 (15 accepted) | `[NAME u64, element u16, DDI u16, mode, source]` — from RateController (source `0x70`); see "Rate source choice" below |
 
@@ -134,7 +136,7 @@ Wraps a single ISO 11783 DDI/value pair. The TC currently dispatches on these DD
 |---|---|---|
 | `397` | Actual speed (mm/s) | Stored. If TECU enabled, broadcast as Ground/Wheel/Machine-selected speed (PGN 65256) + NMEA2000 SOG. Drives forward/reverse direction. Also produces J1939 PGN 65256 every 100 ms. |
 | `597` | Total distance (mm) | Stored and displayed on the VT Status page. If TECU is enabled, also populated into Speed Messages distance fields. |
-| Guidance line deviation | XTE (mm) | Converted to metres. Broadcast as NMEA2000 XTE (PGN 0x1F903) at 1 Hz. |
+| Guidance line deviation | XTE (mm × 100; 32000 mm = no distance to the line) | Broadcast as NMEA2000 XTE (PGN 0x1F903) at 1 Hz. Also announced to implements as DDI 513 (GuidanceLineDeviation) — see §5.4.1. |
 | `1`, `6`, `11` | Setpoint volume (mm³/m²), mass (mg/m²) or count (/m²) per area application rate | Rate setpoint for a rate channel (see below). Not counted as AOG traffic. |
 | `158` | Prescription control state | RateController's prescription request for a rate channel (see below): `0` = VR off, `1` = ask again, `2` = OffMap (an RC value, never an ISO 158 value). Not counted as AOG traffic. |
 
@@ -168,6 +170,34 @@ Wraps a single ISO 11783 DDI/value pair. The TC currently dispatches on these DD
 The sender must send continuously (RateController sends every second), not only on change: 3 s of silence is a lost RateController.
 
 Unknown DDIs are silently ignored (PGN 0xF2 is the generic process-data channel — the TC will gain more DDIs over time).
+
+#### `0xF3` — Field name
+
+The whole payload is the open field's name as raw UTF-8 — no length prefix, no offset — up to 248 bytes (longer names are truncated). An empty payload means the field was closed, which also invalidates the current track context.
+
+A new field name also switches section control on, as if AOG's SC button was pressed, when the `sectionControlOnFieldOpen` setting is on (see the settings table in `readme.md`).
+
+The TC maps each field name to a persistent 16-bit index, stored one `index,name` line per field in `field_registry.csv` next to `settings.json`. The index is folded into the upper 16 bits of DDI 508 (see `0xF4`), so a track's reference line ID stays unique across fields.
+
+#### `0xF4` — Guidance track context
+
+Sent by AgIO from source `0x7F`. A `0xF4` from RateController (source `0x70`) is rate channel info, below.
+
+AOG's real-time AB-line/track guidance state. 12-byte payload:
+
+```
+ Byte 0    Sequence counter (0–255, wraps)
+ Byte 1    Flags: bit0=valid, bit1=heading same way, bit2=curve mode
+ Bytes 2-3 Guidance Reference Line ID (uint16 LE) — 0 = no active track
+ Bytes 4-5 Actual Track Number (int16 LE, signed — can be negative and jump by more than 1)
+ Bytes 6-7 Track Number Left (int16 LE, signed)
+ Bytes 8-9 Track Number Right (int16 LE, signed)
+ Bytes 10-11 Swath Width in mm (uint16 LE) — distance between adjacent tracks; 0 = not reported
+```
+
+AOG sends this when the guidance state changes and at least once per second, also in free drive (AgOpenGPS-Official/AgOpenGPS#1218). The TC rejects any packet whose sequence number isn't strictly ahead of the last accepted one (catches duplicates, freezes, and reordered/stale UDP delivery). A rejected or too-short packet is ignored: the TC keeps the track it has until the next packet. A packet is logged only when its content changes.
+
+**Track-number offset:** the TC adds `+1` to all three track numbers (current/left/right) before announcing them. ISO TRACK (AEF Guideline 053) numbers the reference line's own pass as track 0, right positive. When AOG saves a line it shifts it half a working width toward the chosen reference side (default right), and `howManyPathsAway` puts pass n's centre at (n + 0.5) × width from the saved line, so the pass driven to record the line is AOG pass -1. With a line saved on the left reference side the driven pass is AOG pass 0 and the offset is one track off; AOG doesn't store the side, so the TC can't correct for it. See `GuidanceTrackProvider::parse()` (`AOG_TRACK_NUMBER_OFFSET`).
 
 #### `0xF4` — Rate channel info
 
@@ -416,10 +446,13 @@ Common NAME fields: Industry Group `2` (Agricultural), Device Class `0`, Manufac
 | `0xCB00` (Process Data) | 2 s | TC | ISO 11783-10 B.8.1 Task Controller Status. Status byte bit 1 = task totals active. |
 | `0x1F903` (NMEA2000 XTE) | 1 Hz | TC | Cross-track error, derived from AOG's guidance-line deviation PGN. |
 | `0xFEE8` (PGN 65256 Speed/Direction) | 100 ms | TECU | Ground/Wheel/Machine-selected speed + machine direction, J1939 format. Only when TECU enabled. |
+| `0xFC8E` (Control Function Functionalities) | At claim + periodic | TC | Announces TaskControllerBasicServer (v1), TaskControllerSectionControlServer (v1, 1 boom / 64 sections) and functionality 27, the Task Controller TRACK server (v1). See §5.4.2. |
 | `0xFC8E` (Control Function Functionalities) | At claim + periodic | TECU | Announces Class 1 BasicTractorECUServer (no options). |
 | `0xFE09` (PGN 65033 Tractor Facilities) | Power-up + on request | TECU | 8-byte facility bitmask advertising which PGNs the TECU actually broadcasts. See §5.6. |
 | NMEA2000 COG/SOG | Periodic | TECU | Optional course/speed over ground. |
 | GNSS Quality (DDI 514, via `0xCB00` Process Data) | 250 ms | TC | GPS fix quality from AgIO (PGN `0xD6`, see §2.5), sent to each client whose DDOP declares DDI 514 as settable. Falls back to `1` if `0xD6` has never arrived, and to `0` once it stops arriving (see §2.5). |
+| Guidance track data (DDI 507-513, via `0xCB00` Process Data) | 250 ms, while AOG has a valid track | TC | Track number, adjacent tracks, reference line, swath width and line deviation from AOG's PGN `0xF4`/`0xF2`, sent to each client whose DDOP declares them as settable. See §5.4.1. |
+| Track control level and state (DDI 506, 515, via `0xCB00` Process Data) | Level whenever the implement's DDI 505 changes the answer; state together with DDI 160 | TC | The track control level the TC picked, then the on/off state — only to clients that completed the negotiation. See §5.4.2. |
 
 The TC also receives all ISOBUS Process Data (PGN 0xCB00) and Section Control commands from connected implements.
 
@@ -428,6 +461,7 @@ The TC also receives all ISOBUS Process Data (PGN 0xCB00) and Section Control co
 - **Device Descriptor Object Pool (DDOP)** uploads from clients (stored per client).
 - **Condensed actual work-state DDIs** (160, 161, 290, plus the extended range 16001–16016 per the standard): mapped into the per-client section model and forwarded to AgIO/AgValonia as PGN `0xF0`.
 - **Section control state DDI**: tracked per client.
+- **Track control DDIs (505, 506, 515)**: negotiated and tracked per client — see §5.4.2.
 - **Process data acknowledges (PDACK)**: logged.
 - **PGN 65033 requests**: answered with the Tractor Facilities response (§5.6). An implement may also send PGN 65032 (Required Tractor Facilities) to advertise what it needs; the TC logs this at debug level and answers with PGN 65033.
 
@@ -436,10 +470,40 @@ The TC also receives all ISOBUS Process Data (PGN 0xCB00) and Section Control co
 | Capability | Value |
 |---|---|
 | ISO 11783-10 version | 2 (Second Edition) |
-| Generation | 1 (TC-SC) |
+| Generation | 1 (TC-SC), plus TRACK (Track Control) Level 1 |
 | Max booms | 1 |
 | Max sections | 64 |
-| Supported DDIs | 160 / 161 / 290 (condensed section setpoint and actual states), plus speed/distance/guidance DDIs from the tractor side |
+| Supported DDIs | 160 / 161 / 290 (condensed section setpoint and actual states); 505 / 506 / 515 (track control, see §5.4.2); 507-511 / 513 / 514 (guidance data, see §5.4.1); plus speed/distance/guidance DDIs from the tractor side |
+
+#### 5.4.1 Guidance data sent to implements
+
+The TC pushes guidance data to each client whose DDOP declares the DDI as settable. Clients can't request values from the TC, so a DDI a client doesn't declare, or declares as not settable, is never sent to it. Only clients with sections (implements, not tractors) are considered, as with the other DDI mappings.
+
+| DDI | Name | Sent when |
+|---|---|---|
+| 507 | GuidanceTrackSequenceNumber | Valid track. Increments whenever the actual track number or the reference line ID changes — not on section-control toggles. |
+| 508 | UniqueGuidanceReferenceLineID | Valid track. AOG's 16-bit reference line ID in the low 16 bits, the persistent field index (see `0xF3`) in the high 16 bits. |
+| 509 | ActualGuidanceTrackNumber | Valid track. Signed; can be negative and can jump by more than 1 in a single update (e.g. skipping several tracks on a headland turn). |
+| 510 / 511 | GuidanceTrackNumberToTheRight / ...ToTheLeft | Valid track. |
+| 512 | GuidanceLineSwathWidth | Valid track, and AOG reported a non-zero swath width in `0xF4`. AOG's track spacing (tool width minus overlap), the same spacing the track numbers are derived from. |
+| 513 | GuidanceLineDeviation | Valid track, and AOG has a distance to the line. AOG's last XTE (PGN `0xF2`, see §2.5), which AOG sends in mm × 100 and only on change, converted to mm. AOG's 32000 mm ("no distance") is not sent. |
+| 514 | GNSSQuality | Always — see `0xD6`. |
+
+"Valid track" means the TC holds an accepted PGN `0xF4` payload with the valid flag set, a non-zero reference line ID, and an open field (PGN `0xF3`) to scope the ID to. Validity is cleared by an explicit "guidance off" packet or by the field closing. While AOG is disconnected (no packets of any kind for 3 s) nothing is sent, and the line deviation is dropped until AOG sends a new one. The field index in DDI 508 is applied when sending, so it follows a field change.
+
+#### 5.4.2 Track control level negotiation
+
+At TC control-function claim, PGN 64654 (Control Function Functionalities, source = the TC's own address — see §5.2) announces functionality 27, the Task Controller TRACK server, to tell implements this TC supports track control.
+
+For each client whose DDOP declares DDI 505 and 506 the TC negotiates a level:
+
+1. The implement reports DDI 505 (`SupportedTrackControlLevels`) as a **bitmask** (bit 0 = Level 1, bit 1 = Level 2, bit 2 = Level 3).
+2. The TC writes DDI 506 (`SetpointTrackControlLevel`) back as an **enum** (`0` = no common level, `1` = Level 1, `2` = Level 2, `3` = Level 3). Only Level 1 is implemented, so this is `1` whenever the implement supports Level 1, even if it also advertises Level 2 or 3.
+3. The implement's DDI 506 echo completes the negotiation, if it echoes `1`.
+
+DDI 505 can change while the implement is connected. Whenever the answer it gives changes (for example the implement reports Level 1 only after a first report without it), the TC writes DDI 506 again and the negotiation stays open until the implement echoes the new level.
+
+Only DDI 515 (`TrackControlState`: `0` = manual/off, `1` = automatic/on) depends on the negotiation: it is written to clients that completed it, together with DDI 160 (`SectionControlState`) wherever the TC sends that: AOG's section control mode (PGN `0xF1`, see §2.5), opening a field, the initial state on connect and developer mode. When the negotiation completes while AOG's Auto is on, the TC writes `1` straight away, since DDI 160 may have gone out before the echo arrived. The guidance data in §5.4.1 is sent whether or not a client negotiated a level.
 
 ### 5.5 Virtual Terminal UI
 
