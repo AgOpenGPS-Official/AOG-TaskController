@@ -150,6 +150,22 @@ aog_tc_add_test(
   ENVIRONMENT
   "XDG_CONFIG_HOME=${CMAKE_CURRENT_BINARY_DIR}/tc_virtual_implement_config")
 
+# The generic settings editor API. Its own PROJECT_NAME (Windows, macOS) and
+# XDG_CONFIG_HOME (Linux) keep it away from the developer's settings.json.
+aog_tc_add_test(
+  settings_editor_tests
+  SOURCES
+  settings_editor_tests.cpp
+  ${AOG_TC_ROOT}/src/settings.cpp
+  ${AOG_TC_ROOT}/src/async_log.cpp
+  LIBRARIES
+  nlohmann_json::nlohmann_json
+  DEFINITIONS
+  PROJECT_NAME="AOG-TC-settings-editor-tests"
+  PROPERTIES
+  ENVIRONMENT
+  "XDG_CONFIG_HOME=${CMAKE_CURRENT_BINARY_DIR}/settings_editor_config")
+
 # The real pool must pass, and a deliberately broken one must be caught.
 aog_tc_add_test(
   object_pool_tests

@@ -145,10 +145,18 @@ void Application::setup_vt_client()
 		}
 	});
 	vtClient->get_vt_change_numeric_value_event_dispatcher().add_listener([this](const isobus::VirtualTerminalClient::VTChangeNumericValueEvent &event) {
-		if (SetNmea == event.objectID || SetTecu == event.objectID || SetScOnConnect == event.objectID || SetScOnField == event.objectID || TestSpeed == event.objectID)
+		if (SetNmea == event.objectID || SetTecu == event.objectID || SetScOnConnect == event.objectID || SetScOnField == event.objectID || TestSpeed == event.objectID ||
+		    SetKeyList == event.objectID || SetValueBool == event.objectID || SetValueNumber == event.objectID)
 		{
 			const std::lock_guard<std::mutex> lock(vtEventsMutex);
 			pendingVtValues[event.objectID] = event.value;
+		}
+	});
+	vtClient->get_vt_change_string_value_event_dispatcher().add_listener([this](const isobus::VirtualTerminalClient::VTChangeStringValueEvent &event) {
+		if (SetValueString == event.objectID)
+		{
+			const std::lock_guard<std::mutex> lock(vtEventsMutex);
+			pendingVtEditorText = event.value;
 		}
 	});
 
@@ -214,19 +222,31 @@ void Application::process_vt_events()
 	std::vector<std::uint16_t> keys;
 	std::vector<SettingsKeyEvent> settingsKeys;
 	std::map<std::uint16_t, std::uint32_t> values;
+	std::optional<std::string> editorTyped;
 	{
 		const std::lock_guard<std::mutex> lock(vtEventsMutex);
 		keys.swap(pendingVtKeys);
 		settingsKeys.swap(pendingSettingsKey);
 		values.swap(pendingVtValues);
+		editorTyped.swap(pendingVtEditorText);
 	}
-	if (!keys.empty() || !settingsKeys.empty() || !values.empty())
+	if (!keys.empty() || !settingsKeys.empty() || !values.empty() || editorTyped)
 	{
 		developerMode.pressed_on_vt(isobus::SystemTiming::get_timestamp_ms());
+	}
+	// The key list first, so a value typed in the same burst belongs to the newly selected key
+	if (const auto list = values.find(SetKeyList); list != values.end())
+	{
+		handle_vt_numeric_value(list->first, list->second);
+		values.erase(list);
 	}
 	for (const auto &[objectID, value] : values)
 	{
 		handle_vt_numeric_value(objectID, value);
+	}
+	if (editorTyped)
+	{
+		handle_vt_editor_text(*editorTyped);
 	}
 	// Queued VT commands survive a reconnect, so a press from before a VT timeout would change the mask in the next session
 	if (vtClient->get_is_connected())
@@ -285,6 +305,9 @@ void Application::handle_vt_soft_key(std::uint16_t objectID)
 				log("VT") << "Alarm closed by the operator" << std::endl;
 			}
 			break;
+		case SetSave:
+			save_editor_setting();
+			break;
 		case KeyAllOff:
 			log("VT") << "All off pressed on the alarm: turning every section off" << std::endl;
 			tcServer->turn_all_sections_off();
@@ -317,6 +340,11 @@ void Application::handle_vt_numeric_value(std::uint16_t objectID, std::uint32_t 
 			log("VT") << "Developer mode: test speed " << speedMmPerS << " mm/s" << std::endl;
 			vtCommands->remember_number(TestSpeed, value);
 		}
+		return;
+	}
+	if (SetKeyList == objectID || SetValueBool == objectID || SetValueNumber == objectID)
+	{
+		handle_vt_editor_value(objectID, value);
 		return;
 	}
 	const bool enabled = (value != 0);
@@ -646,6 +674,7 @@ void Application::update_vt_pages(bool full)
 	update_vt_events();
 	update_vt_devices(status, implement, implement ? shown->first : nullptr);
 	update_vt_settings();
+	update_vt_settings_editor(full);
 	const bool developer = developerMode.is_on();
 	vtCommands->shown(DeveloperGroup, developer);
 	vtCommands->shown(DeveloperTapLayer, developer);
@@ -953,4 +982,146 @@ void Application::update_vt_settings()
 	vtCommands->string(SetHint, hint, SetHint_LEN);
 	vtCommands->string(SetAbout1, to_latin1("AOG Task Controller " + std::string(git_Describe())), SetAbout1_LEN);
 	vtCommands->string(SetAbout2, to_latin1("AgOpenGPS network " + subnet_text(settings->get_subnet()) + ".x · This PC " + (udpConnections->has_address_on_subnet() ? udpConnections->get_local_ip_address() : "not on it")), SetAbout2_LEN);
+}
+
+namespace
+{
+	constexpr std::size_t SET_VALUE_STRING_LENGTH = 16; ///< Length of the SetValueString Input String in the pool
+} // namespace
+
+void Application::update_vt_settings_editor(bool full)
+{
+	const auto &rows = Settings::editable_settings();
+	if (full)
+	{
+		for (std::size_t i = 0; i < SetKeyItem0_COUNT; ++i)
+		{
+			const auto item = static_cast<std::uint16_t>(SetKeyItem0 + i);
+			vtCommands->string(item, i < rows.size() ? rows[i].key : "", SetKeyItem0_LEN);
+			if (i >= rows.size())
+			{
+				// Without the empty items the list doesn't offer blank rows to pick
+				vtClient->send_change_list_item(SetKeyList, static_cast<std::uint8_t>(i), 0xFFFF);
+			}
+		}
+	}
+	if (rows.empty())
+	{
+		return;
+	}
+	if (editorIndex >= rows.size())
+	{
+		editorIndex = 0;
+	}
+	const SettingDescription &row = rows[editorIndex];
+	vtCommands->number(SetKeyList, static_cast<std::uint32_t>(editorIndex));
+	vtCommands->shown(SetValueBoolGroup, SettingKind::Boolean == row.kind);
+	vtCommands->shown(SetValueNumberGroup, SettingKind::Number == row.kind);
+	vtCommands->shown(SetValueStringGroup, SettingKind::Text == row.kind);
+	if (SettingKind::Text == row.kind)
+	{
+		vtCommands->string(SetValueString, to_latin1(editorText.value_or(settings->get_text(row.key).value_or(""))), SET_VALUE_STRING_LENGTH);
+	}
+	else
+	{
+		const std::int64_t value = editorNumber.value_or(settings->get_number(row.key).value_or(0));
+		vtCommands->number(SettingKind::Boolean == row.kind ? SetValueBool : SetValueNumber, static_cast<std::uint32_t>(value));
+	}
+
+	std::string line1 = editorStatus;
+	if (line1.empty())
+	{
+		if (editorNumber || editorText)
+		{
+			line1 = "Not saved yet: press Save";
+		}
+		else
+		{
+			line1 = "Now: " + settings->get_text(row.key).value_or("");
+			if (SettingKind::Number == row.kind)
+			{
+				line1 += " (" + std::to_string(row.minimum) + " to " + std::to_string(row.maximum) + ")";
+			}
+		}
+	}
+	vtCommands->string(SetValueDetail1, to_latin1(line1), SetValueDetail1_LEN);
+	vtCommands->string(SetValueDetail2, to_latin1(row.effect), SetValueDetail2_LEN);
+}
+
+void Application::handle_vt_editor_value(std::uint16_t objectID, std::uint32_t value)
+{
+	// The VT shows the value already
+	vtCommands->remember_number(objectID, value);
+	if (SetKeyList == objectID)
+	{
+		// An index past the keys (an item the VT kept) is not taken; the next update selects the old key again
+		if (value < Settings::editable_settings().size() && value != editorIndex)
+		{
+			editorIndex = value;
+			editorNumber.reset();
+			editorText.reset();
+			editorStatus.clear();
+		}
+		return;
+	}
+	editorNumber = static_cast<std::int64_t>(value);
+	editorStatus.clear();
+}
+
+void Application::handle_vt_editor_text(const std::string &value)
+{
+	vtCommands->remember_string(SetValueString, value);
+	// The VT pads the text to the field length
+	const auto end = value.find_last_not_of(' ');
+	editorText = (std::string::npos == end) ? std::string() : value.substr(0, end + 1);
+	editorStatus.clear();
+}
+
+void Application::save_editor_setting()
+{
+	const auto &rows = Settings::editable_settings();
+	if (editorIndex >= rows.size())
+	{
+		return;
+	}
+	const SettingDescription &row = rows[editorIndex];
+	if (!editorNumber && !editorText)
+	{
+		editorStatus = "Nothing to save";
+		return;
+	}
+	const SettingWrite result = (SettingKind::Text == row.kind) ? settings->set_text(row.key, editorText.value_or("")) :
+	                                                              settings->set_number(row.key, editorNumber.value_or(0));
+	switch (result)
+	{
+		case SettingWrite::Saved:
+			editorStatus = "Saved: " + settings->get_text(row.key).value_or("");
+			apply_saved_setting(row.key);
+			break;
+		case SettingWrite::Invalid:
+			editorStatus = (SettingKind::Text == row.kind) ? "Not saved: invalid value" : "Not saved: " + std::to_string(row.minimum) + " to " + std::to_string(row.maximum) + " only";
+			break;
+		case SettingWrite::NotSaved:
+			editorStatus = "Not saved: file error";
+			break;
+		case SettingWrite::UnknownKey:
+			editorStatus = "Not saved: unknown key";
+			break;
+	}
+	log("VT") << "Settings editor: " << row.key << " -> " << editorStatus << std::endl;
+	// The input goes back to the stored value, also after a refused one
+	editorNumber.reset();
+	editorText.reset();
+}
+
+void Application::apply_saved_setting(const std::string &key)
+{
+	if ("nmeaSendEnabled" == key && nmea2000MessageInterface)
+	{
+		nmea2000MessageInterface->set_enable_sending_cog_sog_cyclically(settings->is_nmea_send_enabled());
+	}
+	else if ("sectionControlOnConnect" == key)
+	{
+		tcServer->set_section_control_on_connect(settings->is_section_control_on_connect());
+	}
 }
