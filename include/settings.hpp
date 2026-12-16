@@ -12,12 +12,57 @@
 #include <array>
 #include <cstdint>
 #include <mutex>
+#include <optional>
 #include <string>
+#include <vector>
+
+/// @brief How a setting is edited in the generic settings editor
+enum class SettingKind
+{
+	Boolean, ///< On/off; read and written as 0/1 with get_number/set_number
+	Number, ///< Whole number within [minimum, maximum]
+	Text ///< Free text, checked by the setting itself
+};
+
+/// @brief One editable key of settings.json, as listed by the VT settings editor
+struct SettingDescription
+{
+	std::string key; ///< The key in settings.json
+	SettingKind kind;
+	std::int64_t minimum = 0; ///< Number only
+	std::int64_t maximum = 1; ///< Number only
+	std::string effect; ///< When a change takes effect, e.g. "Applies after a restart"
+};
+
+/// @brief The result of setting a value through the generic editor
+enum class SettingWrite
+{
+	Saved,
+	Invalid, ///< Out of range or not a valid value; nothing changed
+	NotSaved, ///< The file could not be written; the old value is kept
+	UnknownKey
+};
 
 /// @brief A class to store/load AOG-TC settings to/from a file
 class Settings
 {
 public:
+	/// @brief Every key the generic settings editor can change, in display order.
+	/// A new setting needs one entry in the table in settings.cpp to show up here.
+	static const std::vector<SettingDescription> &editable_settings();
+
+	/// @brief Current value of a Boolean (0/1) or Number setting, nullopt for an unknown key or a Text setting
+	std::optional<std::int64_t> get_number(const std::string &key) const;
+
+	/// @brief Current value of any setting as text ("on"/"off" for a Boolean), nullopt for an unknown key
+	std::optional<std::string> get_text(const std::string &key) const;
+
+	/// @brief Set a Boolean (0/1) or Number setting and save the file
+	SettingWrite set_number(const std::string &key, std::int64_t value);
+
+	/// @brief Set a Text setting and save the file
+	SettingWrite set_text(const std::string &key, const std::string &value);
+
 	/**
      * @brief (re)load the settings from specified file
      * @return True if the settings were loaded successfully, false otherwise

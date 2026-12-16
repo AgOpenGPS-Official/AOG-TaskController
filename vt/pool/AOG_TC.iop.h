@@ -106,6 +106,17 @@
 #define SetAbout2 10434
 #define SetHint 10444
 #define TestSpeed 10445
+#define SetKeyList 10701
+#define SetValueBoolGroup 10702
+#define SetValueBool 10703
+#define SetValueNumberGroup 10704
+#define SetValueNumber 10705
+#define SetValueStringGroup 10706
+#define SetValueString 10707
+#define SetSave 10708
+#define SetValueDetail1 10710
+#define SetValueDetail2 10711
+#define SetKeyItem0 10712
 #define DeveloperGroup 10450
 #define AlarmText 10451
 #define KeyHome 5000
@@ -160,6 +171,9 @@
 #define SetAbout1_LEN 37
 #define SetAbout2_LEN 56
 #define SetHint_LEN 56
+#define SetValueDetail1_LEN 25
+#define SetValueDetail2_LEN 25
+#define SetKeyItem0_LEN 30
 #define AlarmText_LEN 259
 
 #define ProblemText_COLS 35
@@ -172,6 +186,7 @@
 #define SectionsSlot0_COUNT 64
 #define SectionsNumber0_COUNT 64
 #define TapButton0_COUNT 64
+#define SetKeyItem0_COUNT 24
 #define EventDot0_COUNT 8
 #define EventTime0_COUNT 8
 #define EventTitle0_COUNT 8
