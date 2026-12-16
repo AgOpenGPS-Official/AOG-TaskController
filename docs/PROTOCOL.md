@@ -59,7 +59,7 @@ Source byte identifies the logical sender of a frame. The conventions used today
 | Source | Logical sender |
 |---|---|
 | `0x7C` (124) | **GPS data from AgIO's NMEA parser** — sends PGN `0xD6` only (see §2.5). Not a separate device: AgIO builds this frame from the receiver's NMEA sentences. |
-| `0x70` (112) | **RateController** — rate setpoints and DDI 158 on `0xF2`, rate channel info on `0xF4`. Accepted only from this source |
+| `0x70` (112) | **RateController** — rate setpoints and DDI 158 on `0xF2`, rate channel info on `0xF4`, rate source choices on `0xF7`. Accepted only from this source |
 | `0x7F` (127) | **AgIO / AgValonia** (the GUI/host application) |
 | `0x80` (128) | **AOG-TaskController** itself |
 
@@ -84,7 +84,7 @@ The matched address is only what the TC shows as its IP; the socket itself liste
 
 ### 2.5 PGNs inbound (client → TC)
 
-All PGNs sent **by AgIO/AgValonia to the TC** use source `0x7F`, except `0xD6` (GPS/IMU data), which AgIO's NMEA parser sends with source `0x7C`. RateController's rate setpoints, DDI 158 and `0xF4` use source `0x70` and are ignored from any other source. AOG's own `0xF4` (Guidance Track Context, source `0x7F`, forwarded by AgIO) is ignored by the TC.
+All PGNs sent **by AgIO/AgValonia to the TC** use source `0x7F`, except `0xD6` (GPS/IMU data), which AgIO's NMEA parser sends with source `0x7C`. RateController's rate setpoints, DDI 158, `0xF4` and `0xF7` use source `0x70` and are ignored from any other source. AOG's own `0xF4` (Guidance Track Context, source `0x7F`, forwarded by AgIO) is ignored by the TC.
 
 | PGN | Name | Length | Payload |
 |---|---|---|---|
@@ -96,6 +96,7 @@ All PGNs sent **by AgIO/AgValonia to the TC** use source `0x7F`, except `0xD6` (
 | `0xF3` (243) | Field name | variable | The open field's name as raw UTF-8; empty = field closed. |
 | `0xF4` (244) | Guidance track context (from AgIO, source `0x7F`) | 12 | Real-time AB-line/track guidance state, announced to implements as DDI 507-513 — see §5.4.1. |
 | `0xF4` (244) | Rate channel info | 3 + name | `[channel, DDI_lo, DDI_hi, name...]` — from RateController (source `0x70`); see "Rate channel info" below |
+| `0xF7` (247) | Rate source choice | 14 (15 accepted) | `[NAME u64, element u16, DDI u16, mode, source]` — from RateController (source `0x70`); see "Rate source choice" below |
 
 #### `0xC9` — Subnet detection
 
@@ -141,7 +142,7 @@ Wraps a single ISO 11783 DDI/value pair. The TC currently dispatches on these DD
 
 **Rate setpoints (DDI 1/6/11).** Sent by RateController (source `0x70`; DDI 1/6/11 and 158 from any other source are ignored) while its VR (Rx) button is on, one message per product, every 1 s and on change, in the DDI's ISO unit (e.g. 1 L/ha = 100 mm³/m² = DDI 1 value `10000` at 0.01 mm³/m² per bit). An optional 7th byte is the **rate channel**, `1`–`5` (RateController's product + 1); without it, channel 1. Other channel numbers are ignored.
 
-- When a DDOP is activated, the TC lists every element with a settable DDI 1, 6 or 11 (log tag `[Rate]`) and matches each to a channel (see "Rate channel info"). For each it also finds DDI 158 (prescription control state), 287 (setpoint prescription mode, settable) and 288 (actual prescription mode) on the element or its nearest parent, and the default rate (DDI 3 / 8 / 13, a property, or process data the TC asks for and then on change). 158, 288 and a process-data default rate are asked for on change; a new default rate is sent at once to that element only while it is on its default rate (DEFAULT, FALLBACK, BLOCKED, NOT_RELEASED). **Nothing is sent to the implement for rates until RateController is heard** (any `0xF2` or `0xF4`): these subscriptions and requests, and those for the actual rate, total, width and area, go out then (and at once for an implement that connects later). The matches are logged at activation; on AOG an element without a channel ("no RC product of this type", "assignment needed") is shown only once RC's channel info is all in (2.5 s after RC is first heard), once per activation. An AOG user without RateController sees and sends nothing for rates.
+- When a DDOP is activated, the TC lists every element with a settable DDI 1, 6 or 11 (log tag `[Rate]`) and matches each to a channel (see "Rate channel info"). For each it also finds DDI 158 (prescription control state), 287 (setpoint prescription mode, settable) and 288 (actual prescription mode) on the element or its nearest parent, and the default rate (DDI 3 / 8 / 13, a property, or process data the TC asks for and then on change). 158, 288 and a process-data default rate are asked for on change; a new default rate is sent at once to that element only while it is on its default rate (DEFAULT, FALLBACK, BLOCKED, NOT_RELEASED). **Nothing is sent to the implement for rates until RateController is heard** (any `0xF2` or `0xF4`): these subscriptions and requests, and those for the actual rate, total, width and area, go out then (and at once for an implement that connects later). A process-data default that hasn't arrived is asked for again every 1 s for 10 s from the first request, then every 10 s until it does (logged once at 10 s); an implement may not answer just after its pool is activated. This is per element of each connected implement, and it stops when the implement disconnects. The matches are logged at activation; on AOG an element without a channel ("no RC product of this type", "assignment needed") is shown only once RC's channel info is all in (2.5 s after RC is first heard), once per activation. An AOG user without RateController sees and sends nothing for rates.
 - A setpoint goes only to elements on the channel's DDI that take RateController's rate (STARTING or ACTIVE below), when it changes and then every 1 s. Negative values are sent as 0.
 
 **Prescription request (DDI 158).** `[0x9E, 0x00][int32 0, 1 or 2][channel]`. RateController sends `0` every 1 s per product while VR is off (only a change acts), `1` once for "Ask again", and `2` (**OffMap**) every 1 s while VR is on and the product is off the map (no zone; only the first acts). `0` is a real hand-back: 158 = 0 to the implement, which runs its own rate (normal under ISO, not a fault). **OffMap is a RateController command value only: it is never sent as, or to be read as, ISO DDI 158 = 2 (error).** The TC keeps 158 = 1 and sends 287 = 2 (Prescription Default) with the element's default rate as the setpoint; the implement applies it and reports 288 = 1.
@@ -208,9 +209,37 @@ Sent by RateController (source `0x70`) for each rate channel while any of its pr
 | 1–2 | DDI | The channel's type: `1` volume, `6` mass, `11` count per area. `0` = channel not in use |
 | 3.. | Name | RateController's product name, UTF-8, 0–24 bytes, not NUL-terminated |
 
-**Matching (interim, automatic).** Each rate element goes on the channel of the same type (DDI). Several elements may share a channel (e.g. a split bin). An element with no channel of its type, or with two or more channels of its type (e.g. seed and fertiliser both by mass), is on no channel and gets no setpoint: two channels of one type need an assignment, which isn't available yet. Without channel info (an older sender), a channel's type is taken from its setpoints.
+**Matching.** Each rate element has a rate source, chosen by the operator (`0xF7`, or a rate source page through the same TC call) and stored per implement:
+- **Auto** (the default): the channel of the same type (DDI). An element with no channel of its type, or with two or more (e.g. seed and fertiliser both by mass), is on no channel and gets no setpoint: two channels of one type need a choice ("choose a source"). Auto never puts two elements of one type on one channel, on any connected implement: while another element of the same type is on Auto too, both are on no channel ("choose a source"); while another element has that channel chosen as its source, this one is on no channel ("Source n already feeds <label>"). The operator (or RateController, `0xF7`) chooses; a choice is always taken. While its implement is applying, an element on Auto keeps the channel it is on when another implement connects or a second channel of its type appears, and is matched again once the implement stops applying ("choose a source. It keeps Source n until it stops applying"). It doesn't keep a channel that another element has chosen, as both would get its rate. An element on no channel can still get one while applying.
+- **Source n:** channel `n` while it is announced with the element's type; else no channel ("Source n not available").
+- **None:** no channel: the implement uses its own rate.
 
-Matching runs when a DDOP is activated and whenever a channel's type changes. An element that leaves a channel goes OFF (its 158 = 0 once no element under it wants the TC's rate, else BLOCKED; it stays under its 158, so the hand-back is confirmed; without 158, its default rate once, else no setpoint); one that joins a channel with a current setpoint (VR on) goes STARTING at once, and one that joins a channel that is off the map goes DEFAULT. Every result is logged (`[Rate] Element 7 "Bin 1" (DDI 6) -> channel 1 "Fert"`) and shown on AgOpenGPS's map as a hardware message (`0xDD`, info).
+Several elements may share a channel when chosen (a group: side by side, each the channel's full rate). Without channel info (an older sender), a channel's type is taken from its setpoints.
+
+**After RateController starts or comes back** (first heard, heard again after 3 s of silence, or its `0xF4` comes from another port) an element on Auto gets no new channel until the info of all 5 channels has arrived, or for 2.5 s with a sender that doesn't announce them all. Until then another channel could look like the only one of its type: RateController first sends only channel 1 with DDI 0, and the TC still has the channels from before. An element keeps a channel it is on while that is announced with its type, and chosen sources aren't affected. A channel that isn't announced again in that time, while others are, is taken as not in use.
+
+Matching runs for every implement when a DDOP is activated, when an implement goes away, whenever a channel's type changes, once RateController's channels are known after it starts or comes back, when an element's rate source changes, and when an implement with an element kept on its channel while applying stops applying. An element that leaves a channel goes OFF (its 158 = 0 once no element under it wants the TC's rate, else BLOCKED; it stays under its 158, so the hand-back is confirmed; without 158, its default rate once, else no setpoint); one that joins a channel with a current setpoint (VR on) goes STARTING at once, and one that joins a channel that is off the map goes DEFAULT. Every result is logged (`[Rate] Element 7 "Bin 1" (DDI 6) -> channel 1 "Fert"`) and shown on AgOpenGPS's map as a hardware message (`0xDD`, info).
+
+#### `0xF7` — Rate source choice
+
+Sent by RateController (source `0x70`) when the operator chooses a rate source for one element of an implement (the element as listed in `0xF6`).
+
+| Byte | Field | Notes |
+|---|---|---|
+| 0–7 | Implement NAME | `uint64`, little-endian, as in `0xF6` |
+| 8–9 | Element | Element number, little-endian |
+| 10–11 | DDI | The element's rate DDI (`1`, `6` or `11`), little-endian; must match the element's |
+| 12 | Mode | `0` Auto, `1` Source, `2` None; other values are ignored |
+| 13 | Source | Mode 1: the channel, `1`–`5`; else ignored |
+| 14 | (old share) | Optional; ignored. Older RateController versions send it |
+
+There is no reply: the changed row goes back in `0xF6` at once, and every choice is logged with its result (`[Rate] RateController: element 7 (DDI 6) of <NAME> -> Source 2: done`). The results:
+- **Done.** The choice is stored and matching runs again (an element that leaves its channel goes OFF or BLOCKED as above; one that joins goes STARTING or DEFAULT).
+- **Unchanged.** Already the element's choice.
+- **Refused while applying.** A change of source (mode or channel) is refused while the implement is applying (its work state, or any section, reported on): the row stays as it was.
+- **Not found.** No such implement, element or DDI, or Source with a channel outside `1`–`5`.
+
+**Stored per implement** in `<config>/<NAME>/rate_assignments.json` (NAME as a decimal number), saved on each change and loaded when the implement's DDOP is activated. Only elements that aren't on Auto are listed: element, DDI, designator, mode (`none` / `source`), source and `sourceName` (for the reader only: the number is what counts). A `share` written by an older version is ignored. An entry for an element that isn't in the pool now (or whose rate DDI changed) is kept in the file with a log line, and that element is on Auto meanwhile: when it comes back with the same element number and DDI it gets its choice again, not Auto. The file is written to a temporary file and renamed, so a failed write leaves the old one; a designator that isn't valid UTF-8 is written with U+FFFD (only the element number and DDI are matched). A file that can't be read leaves every element on Auto.
 
 ### 2.6 PGNs outbound (TC → client)
 
@@ -221,6 +250,7 @@ All PGNs sent **by the TC to AgIO/AgValonia** use source `0x80`.
 | `0xDD` (221) | Hardware message | 2 + T | On event | `[duration, colour, text0, text1, ...]` — `T` = UTF-8 text bytes |
 | `0xF0` (240) | Section heartbeat / state | 2 + ⌈N/8⌉ | 100 ms | `[mode, num_sections, byte0, byte1, ...]` |
 | `0xF5` (245) | Rate channel actuals, to RateController | 35 + n | 1 s per channel | See "Rate channel actuals" below. Sent to RateController's address, not broadcast |
+| `0xF6` (246) | Implement list, to RateController | 4, or 24 + text | On change and every 2 s | One message per rate element. See "Implement list" below. Sent to RateController's address, not broadcast |
 
 #### `0xF5` — Rate channel actuals
 
@@ -243,7 +273,7 @@ What the implement reports for each RateController rate channel (see `0xF4`), so
 | 29–32 | Rate DVP scale | `float32`, little-endian: the Device Value Presentation of the setpoint rate of the first element on the channel that declares one; shown value = raw × scale (the DVP offset is not sent). `0` = no DVP |
 | 33 | DVP text length | `n`, 0–32 |
 | 34… | DVP text | `n` bytes: the DVP's unit text as the implement shows it (e.g. `US Gal/ac`, `Imp Gal/ha`, `kg/ha`), trailing spaces removed. Empty = the implement declares no presentation: use byte 28 (the VT's units) instead |
-| 34 + n | States | Each bit set while **at least one** of the channel's elements is in that case (see "Prescription states" below): bit 0 blocked, bit 1 not released, bit 2 held rate, bit 3 no 158, keeps the last rate, bit 4 share kept, bit 5 confirming 158, bits 6–7 reserved (0). `0` for a channel without elements |
+| 34 + n | States | Each bit set while **at least one** of the channel's elements is in that case (see "Prescription states" below): bit 0 blocked, bit 1 not released, bit 2 held rate, bit 3 no 158, keeps the last rate, bit 4 not used (0), bit 5 confirming 158, bits 6–7 reserved (0). `0` for a channel without elements |
 
 The frame is 35 + n bytes. A receiver should check that the length is at least 34 + byte 33 before reading the DVP text, and read the states byte only when the length is at least 35 + byte 33 (a TC from before this byte sends 34 + n: read it as 0). Bytes after the ones a receiver knows are ignored, so fields can be added at the end.
 
@@ -252,17 +282,14 @@ The frame is 35 + n bytes. A receiver should check that the length is at least 3
 - **Not released:** the TC sent 158 = 0 and the implement answered 1 or 2: it keeps prescription control. Rate as blocked. The TC doesn't resend the OFF by itself; a later 0 or 3 from the implement ends it.
 - **Held rate:** a blocked or not-released element has no default rate, so the implement keeps applying the TC's last setpoint.
 - **No 158, keeps the last rate:** an element without DDI 158 and without a default rate was handed back or lost RateController. The TC stops sending setpoints (it never sends 0 as a hand-back), so the implement keeps the last rate. Also an alert on AgOpenGPS's map, once per element.
-- **Share kept:** an element with a share below 100% of its product stays on the TC's rate (its default × share) when its channel wants the implement's own rate.
 - **Confirming 158:** a 158 command (ON or OFF) is waiting for its answer (see "Confirming 158"), before "no reply" (flags bit 5). A receiver should wait rather than call a mismatch a refusal.
 
 **Several elements on one channel.** A channel may drive several elements (e.g. two bins on one boom, or two implements). For now:
-- **Rate:** the mean of the elements that reported in the last 3 s (an element reporting on change only counts with its last value while it is connected: a steady rate isn't sent again; the same for totals).
+- **Rate:** of the elements that reported in the last 3 s, weighted by each element's width (elements on one channel are side by side, each at the full rate: 6 m at 100 and 12 m at 130 give 120); the plain mean when any of them has a width of 0 or none (the width as under "Width": its DDI 67, else its implement's sections on) (an element reporting on change only counts with its last value while it is connected: a steady rate isn't sent again; the same for totals).
 - **Total:** the sum (a total on a shared parent element counted once).
 - **158 / no reply / 288:** as in the flags row and byte 15; 158 and no reply come from the 158 each element is under (one shared 158 counts once in effect: every element under it reports the same).
 - **Width and area:** see "Width and area" below.
 - **Default rate and DVP:** the first element that declares one.
-
-How the rate, width and area combine is left open until elements can be assigned to channels individually (each with a share of the channel's rate). Those rules may change then, but the frame layout will not.
 
 **Rate DVP.** Read from the implement's DDOP when its rate elements are found, so a change of unit on the implement arrives with its next DDOP upload (on RateController's board: at master off after the operator changes the product's unit). Logged per element (`[Rate] Rate element 20 "Prod1": DDI 1 (…), DVP "US Gal/ac" x 1.06907e-05`, or `no DVP`).
 
@@ -274,6 +301,31 @@ How the rate, width and area combine is left open until elements can be assigned
 - Logged per channel when they become valid or are lost, on a width change over 1 %, and at most every 30 s while the area changes (`[Rate] Channel 1: width 30480 mm, area 0.84 ha`).
 
 **Subscriptions.** For each rate element the TC looks for its actual rate DDI (on the element) and an application total of the same kind (DDI 351 or 80 for volume, 352 or 81 for mass, 82 for count; on the element, else the nearest parent element that has one). Each is asked for every 1 s by time-interval measurement command if the DDOP offers that trigger, else on change, else the TC requests the value every second. Each element's result is logged (`[Rate] Element 20 "Rate 1": actual DDI 2 every 1 s, total DDI 351 on element 20 every 1 s`, then `width DDI 67 on element 1 on change, area DDI 116 on element 20 every 1 s`).
+
+#### `0xF6` — Implement list
+
+Every rate element of every connected implement, with its rate source and state, so RateController can show them and send `0xF7`. One message per element, sent while RateController sends `0xF4` (to the address and port the last `0xF4` came from, as `0xF5`): the whole list when any row changes (checked every 250 ms, at once after a `0xF7`) and every 2 s. With no rate elements, one message of 4 bytes with rows `0`.
+
+| Byte | Field | Notes |
+|---|---|---|
+| 0–1 | Generation | `uint16`, little-endian: changes whenever any row's content changes. A receiver keeps the rows of one generation and starts over on a new one |
+| 2 | Row | `0`–`rows − 1` |
+| 3 | Rows | Rate elements in the list (at most 255); `0` = none (no bytes follow) |
+| 4–11 | Implement NAME | `uint64`, little-endian: the implement's ISO NAME, as `0xF7` sends it back |
+| 12–13 | Element | Element number, little-endian |
+| 14–15 | DDI | The element's rate DDI: `1` volume, `6` mass, `11` count per area |
+| 16 | Mode | `0` Auto, `1` Source, `2` None (see `0xF7`) |
+| 17 | Source | The chosen channel `1`–`5` (mode 1), else `0` |
+| 18 | Resolved | The channel that drives the element now, `0` = none |
+| 19 | Rx state | `0` Off, `1` Starting, `2` Active, `3` Refused, `4` Fallback, `5` Default, `6` Blocked, `7` Not released (see "Channel states") |
+| 20 | Flags | bit 0 applying (a source change would be refused), bit 1 not installed (the implement reports 158 = 3), bit 2 held rate (blocked or not released without a default rate), bits 3–7 reserved (0) |
+| 21 | Implement no. | `1`-based position among the connected implements |
+| 22 | (old share) | Always 100; kept so the frame layout doesn't change |
+| 23 | Designator length | `d`, 0–32 |
+| 24… | Designator | `d` bytes: the element's DDOP designator, UTF-8, cut on a character boundary |
+| 24 + d… | Implement name | To the end of the frame, 0–32 bytes: the implement's DDOP device designator, UTF-8 |
+
+The frame is 24 + d + the name's length. The name runs to the end of the frame, so new fields can't be added after it.
 
 #### `0xDD` — Hardware message
 
@@ -367,8 +419,8 @@ AOG-TaskController [options]
 |---|---|---|
 | `--help` | — | Print usage and exit. |
 | `--version` | — | Print git-describe version (with `-dirty` suffix on a dirty tree) and exit. |
-| `--can_adapter=<name>` | none | CAN driver. One of: `peak-pcan`, `innomaker-usb2can`, `rusoku-toucan`, `sys-tec-usb2can`, `candlelight` (alias `gs_usb`; candleLight/gs_usb firmware over WinUSB) (all Windows), `socketcan` (Linux). **Required** — the TC will not start without a driver. |
-| `--can_channel=<id>` | — | Driver-specific channel. Numeric (`1`, `2`, ...) for Windows USB adapters (for `candlelight`, which adapter when several are plugged in; empty = `1`); interface name (`can0`, `vcan0`) for SocketCAN. |
+| `--can_adapter=<name>` | none | CAN driver. One of: `peak-pcan`, `innomaker-usb2can`, `rusoku-toucan`, `sys-tec-usb2can`, `candlelight` (alias `gs_usb`; candleLight/gs_usb firmware over WinUSB) (all Windows), `socketcan` (Linux), `proemion` (Proemion CANlink WiFi-CAN devices over TCP, Windows and Linux). **Required** — the TC will not start without a driver. |
+| `--can_channel=<id>` | — | Driver-specific channel. Numeric (`1`, `2`, ...) for Windows USB adapters (for `candlelight`, which adapter when several are plugged in; empty = `1`); interface name (`can0`, `vcan0`) for SocketCAN; `<ip-or-host>[:port]` for `proemion` (port defaults to 30000). |
 | `--log_level=<lvl>` | — | One of `debug`, `info`, `warning`, `error`, `critical`. Filters AgIsoStack log output. |
 | `--log2file` | off | Also write all output to `<config>/logs/AOG-TaskController_YYYY-M-D_H-M.log`. |
 

@@ -16,6 +16,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -211,6 +212,7 @@ private:
 	std::atomic<std::uint8_t> vtUnits{ 0xFF };
 	std::uint8_t vtUnitsLogged = 0xFF;
 	std::uint32_t lastVtUnitsRequestMs = 0;
+	std::uint8_t vtUnitsRequests = 0; ///< Requests sent while the VT's units aren't known, counted to 10
 	static void on_language_command(const isobus::CANMessage &message, void *parent);
 	static void on_tractor_speed(const isobus::CANMessage &message, void *parent);
 	void update_vt_units();
@@ -219,6 +221,20 @@ private:
 
 	/// @brief Sends each rate channel's actual rate and total to RateController (PGN 0xF5), once a second
 	void send_rate_actuals();
+
+	/// @brief Sends the implement list to RateController (PGN 0xF6, one message per rate element): at once when it
+	/// changed, else every IMPLEMENT_LIST_RESEND_MS
+	void send_implement_list();
+	/// @brief RateController's rate source choice for an element (PGN 0xF7)
+	void on_rate_assignment(std::span<const std::uint8_t> data);
+	std::vector<std::vector<std::uint8_t>> implementRows; ///< The list last sent, each row from byte 4 on
+	std::uint16_t implementListGeneration = 0; ///< Changes whenever a row's content changes
+	std::uint32_t lastImplementListSentMs = 0;
+	std::uint32_t lastImplementListCheckMs = 0; ///< 0 = check at the next update (set after a 0xF7)
+	bool implementListSent = false; ///< The current list has gone to this RC at least once
+	static constexpr std::uint32_t IMPLEMENT_LIST_CHECK_MS = 250;
+	static constexpr std::uint32_t IMPLEMENT_LIST_RESEND_MS = 2000;
+	static constexpr std::size_t IMPLEMENT_TEXT_MAX = 32; ///< Designator and implement name, bytes
 
 	bool tractorFacilitiesSentOnPowerUp = false;
 
