@@ -44,7 +44,7 @@ namespace
 		}
 	}
 
-	// the product's number only: RC can name a product after the elements on it, which the Element column already shows
+	// the number only: RC can name a product after the elements on it, which the Element column already shows
 	std::string source_text(const RateAssignmentRow &row)
 	{
 		switch (row.mode)
@@ -56,7 +56,7 @@ namespace
 			default:
 				break;
 		}
-		return "Product " + std::to_string(row.source);
+		return "Source " + std::to_string(row.source);
 	}
 
 	std::string warning_text(const RateAssignmentSnapshot &snapshot, const std::string &refusal, const std::string &pressedHint)

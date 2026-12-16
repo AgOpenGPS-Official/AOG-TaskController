@@ -106,11 +106,11 @@ TEST_F(RatePageTest, RowTexts)
 	EXPECT_EQ("Auto", first_row().source);
 	tank.mode = RateAssignMode::Source;
 	tank.source = 2;
-	EXPECT_EQ("Product 2", first_row().source) << "the number only, not RC's name";
+	EXPECT_EQ("Source 2", first_row().source) << "the number only, not RC's name";
 	tank.source = 5;
-	EXPECT_EQ("Product 5", first_row().source) << "empty name";
+	EXPECT_EQ("Source 5", first_row().source) << "empty name";
 	tank.source = 4;
-	EXPECT_EQ("Product 4", first_row().source) << "id not in the list";
+	EXPECT_EQ("Source 4", first_row().source) << "id not in the list";
 
 	tank.now = "Map 120 kg/ha";
 	EXPECT_EQ("Map 120 kg/ha", first_row().now) << "passed through";
