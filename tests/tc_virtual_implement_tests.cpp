@@ -1993,7 +1993,7 @@ TEST_F(RateImplement, ChosenSourceNoLongerAnnouncedLeavesAndComesBack)
 	EXPECT_EQ(0u, count(commands, bin(1), 1, 400)) << "not moved to the other volume product";
 	EXPECT_EQ(RxState::Off, state_of(bin(1)));
 	EXPECT_EQ(0, row_of(bin(1)).resolved);
-	EXPECT_EQ("Bin 1: Product 2 not available", warning());
+	EXPECT_EQ("Bin 1: Source 2 not available", warning());
 
 	tc->update_rate_channel_info(2, 1, "Product 2");
 	rc[2].ddi = 1;
@@ -2017,7 +2017,7 @@ TEST_F(RateImplement, ChosenSourceOfAnotherTypeIsNotUsed)
 	EXPECT_EQ(0u, count_to(commands, bin(1), DDI_RX_STATE)) << "the mass bin doesn't follow the volume product";
 	EXPECT_EQ(0, row_of(bin(1)).resolved);
 	EXPECT_EQ(RxState::Active, state_of(bin(2))) << "bin 2 on Auto is unaffected";
-	EXPECT_EQ("Bin 1: Product 2 not available", warning());
+	EXPECT_EQ("Bin 1: Source 2 not available", warning());
 }
 
 // ---- Locked while applying ----
@@ -2392,7 +2392,7 @@ TEST_F(RateImplement, NoneShowsBlockedAndNotReleased)
 	ASSERT_EQ(RateAssignResult::Done, assign(bin(2), 1, RateAssignMode::Source, 4));
 	row = row_of(bin(2));
 	EXPECT_EQ("Default 0.03 L/ha", row.now);
-	EXPECT_EQ("Bin 2: Product 4 not available", row.hint);
+	EXPECT_EQ("Bin 2: Source 4 not available", row.hint);
 	EXPECT_EQ(row.hint, warning());
 	ASSERT_EQ(RateAssignResult::Done, assign(bin(2), 1, RateAssignMode::None));
 
@@ -2414,7 +2414,7 @@ TEST_F(RateImplement, TextsHaveTheProductNumberNotItsName)
 	tc->update_rate_channel_info(1, 6, "Bin 1");
 	ASSERT_EQ(RateAssignResult::Done, assign(bin(1), 6, RateAssignMode::Auto));
 	const auto messages = tc->take_rate_messages();
-	EXPECT_EQ(1u, count_containing(messages, "Bin 1 -> Product 1"));
+	EXPECT_EQ(1u, count_containing(messages, "Bin 1 -> Source 1"));
 	EXPECT_EQ(0u, count_containing(messages, "-> Bin 1"));
 
 	set_rate(1, 1000);
@@ -2422,7 +2422,7 @@ TEST_F(RateImplement, TextsHaveTheProductNumberNotItsName)
 	rc[1].silent = true;
 	pump(5000);
 	ASSERT_EQ(RxState::Fallback, state_of(bin(1)));
-	EXPECT_EQ("Bin 1: no rate from Product 1, so it uses its own rate. Check the rate source.", row_of(bin(1)).hint);
+	EXPECT_EQ("Bin 1: no rate from Source 1, so it uses its own rate. Check the rate source.", row_of(bin(1)).hint);
 }
 
 TEST_F(RateImplement, NowAndHintForFallbackWith158)
@@ -2438,10 +2438,10 @@ TEST_F(RateImplement, NowAndHintForFallbackWith158)
 	ASSERT_EQ(RxState::Fallback, state_of(bin(2)));
 	auto row = row_of(bin(1));
 	EXPECT_EQ("Default 8.00 kg/ha", row.now);
-	EXPECT_EQ("Bin 1: no rate from Product 1, so it's on its default rate. Check the rate source.", row.hint);
+	EXPECT_EQ("Bin 1: no rate from Source 1, so it's on its default rate. Check the rate source.", row.hint);
 	row = row_of(bin(2));
 	EXPECT_EQ("Own rate", row.now) << "158 and no default: handed back";
-	EXPECT_EQ("Bin 2: no rate from Product 2, so it uses its own rate. Check the rate source.", row.hint);
+	EXPECT_EQ("Bin 2: no rate from Source 2, so it uses its own rate. Check the rate source.", row.hint);
 }
 
 TEST_F(RateImplement, NowAndHintForNo158)
@@ -2457,7 +2457,7 @@ TEST_F(RateImplement, NowAndHintForNo158)
 	ASSERT_EQ(RxState::Fallback, state_of(bin(1)));
 	auto row = row_of(bin(1));
 	EXPECT_EQ("Last 5.00 L/ha", row.now);
-	EXPECT_EQ("Bin 1: no rate from Product 1, so it keeps the last rate. Check the rate source.", row.hint);
+	EXPECT_EQ("Bin 1: no rate from Source 1, so it keeps the last rate. Check the rate source.", row.hint);
 
 	set_rate(1, 50000);
 	pump(2000);
@@ -2496,7 +2496,7 @@ TEST_F(RateImplement, WarningLineShowsTheFirstProblem)
 	EXPECT_TRUE(tc->ask_again(clientNAME.get_full_name(), bin(1), 6));
 	pump(4000);
 	ASSERT_EQ(RxState::Active, state_of(bin(1)));
-	EXPECT_EQ("Bin 2: Product 3 not available", warning()) << "then the setup problem";
+	EXPECT_EQ("Bin 2: Source 3 not available", warning()) << "then the setup problem";
 
 	ASSERT_EQ(RateAssignResult::Done, assign(bin(2), 1, RateAssignMode::Auto));
 	EXPECT_EQ("", warning());
@@ -2543,7 +2543,7 @@ TEST_F(RateImplement, RowWithASetupProblemHasItsOwnHint)
 	EXPECT_NE(row_of(bin(1)).hint, row_of(bin(2)).hint);
 
 	ASSERT_EQ(RateAssignResult::Done, assign(bin(2), 1, RateAssignMode::Source, 4)); // source 4 isn't announced
-	EXPECT_EQ("Bin 2: Product 4 not available", row_of(bin(2)).hint);
+	EXPECT_EQ("Bin 2: Source 4 not available", row_of(bin(2)).hint);
 	EXPECT_EQ(row_of(bin(1)).hint, warning()) << "the refusal still comes first";
 
 	ASSERT_EQ(RateAssignResult::Done, assign(bin(2), 1, RateAssignMode::Source, 3));
@@ -2623,8 +2623,8 @@ TEST_F(RateAutoRule, OneBinChosenLeavesTheOtherWithAlreadyFeeds)
 	EXPECT_EQ(0, row.resolved);
 	EXPECT_EQ(AutoBlock::SourceTaken, row.autoBlock);
 	EXPECT_EQ("Bin 1", row.takenBy);
-	EXPECT_EQ("Bin 2: Product 1 already feeds Bin 1", row.hint);
-	EXPECT_EQ("Bin 2: Product 1 already feeds Bin 1", warning());
+	EXPECT_EQ("Bin 2: Source 1 already feeds Bin 1", row.hint);
+	EXPECT_EQ("Bin 2: Source 1 already feeds Bin 1", warning());
 	EXPECT_EQ("", row_of(bin(1)).hint);
 }
 
@@ -2751,7 +2751,7 @@ TEST_F(RateAutoApplying, SecondImplementConnectingKeepsTheSourceUntilStopped)
 	EXPECT_EQ(1, tank().resolved) << "applying: keeps its source";
 	EXPECT_EQ(RxState::Active, tank().rxState);
 	EXPECT_EQ(0u, count_to(take_commands_in_order(), bin(1), DDI_RX_STATE)) << "nothing sent to 158";
-	EXPECT_EQ("Bin 1 (1): choose a source. It keeps Product 1 until it stops applying", tank().hint);
+	EXPECT_EQ("Bin 1 (1): choose a source. It keeps Source 1 until it stops applying", tank().hint);
 	EXPECT_EQ(0, row_for(seeder_name()).resolved) << "never two on one source";
 	EXPECT_EQ("Seeder (2): choose a source", row_for(seeder_name()).hint);
 
@@ -2802,7 +2802,7 @@ TEST_F(RateAutoApplying, SourceChosenForAnotherElementIsGivenUp)
 	pump(1000);
 	EXPECT_EQ(0, tank().resolved) << "both would get its rate";
 	EXPECT_EQ(1, row_for(seeder_name()).resolved);
-	EXPECT_EQ("Bin 1 (1): Product 1 already feeds Seeder (2)", tank().hint);
+	EXPECT_EQ("Bin 1 (1): Source 1 already feeds Seeder (2)", tank().hint);
 }
 
 TEST_F(RateAutoApplying, SecondSourceOfTheTypeKeepsTheSourceUntilStopped)

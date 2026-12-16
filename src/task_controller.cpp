@@ -3209,7 +3209,7 @@ std::vector<RateChannelActuals> MyTCServer::get_rate_channel_actuals()
 // from Bin 1")
 static std::string rate_source_text(std::uint8_t source)
 {
-	return "Product " + std::to_string(source);
+	return "Source " + std::to_string(source);
 }
 
 void MyTCServer::match_rate_elements()

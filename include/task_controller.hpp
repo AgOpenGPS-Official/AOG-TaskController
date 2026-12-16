@@ -111,7 +111,7 @@ struct RateAssignmentRow
 	bool applying = false; ///< Its implement has a section or its work state on: a change of source is refused
 	bool canAskAgain = false; ///< Refused or no reply, with a rate to ask for: ask_again() acts on it
 	std::string now; ///< What it is on, e.g. "Map 120 kg/ha", "Default 100 kg/ha", "Own rate", "Refused", "--"
-	std::string hint; ///< What happened and what to do, prefixed with the label; also the setup problems "<label>: Product n not available", "<label>: choose a source" and "<label>: Product n already feeds <label>"; empty in normal states
+	std::string hint; ///< What happened and what to do, prefixed with the label; also the setup problems "<label>: Source n not available", "<label>: choose a source" and "<label>: Source n already feeds <label>"; empty in normal states
 };
 
 /// @brief Everything a rate source page needs, copied under the clients lock
@@ -120,7 +120,7 @@ struct RateAssignmentSnapshot
 	std::uint32_t generation = 0; ///< Changes whenever a source or row changes: redraw only then
 	std::vector<RateSourceInfo> sources; ///< Every source slot, in use or not
 	std::vector<RateAssignmentRow> rows;
-	std::string warning; ///< The first that applies: a row's hint, "Product n not available", "choose a source", "No implement rate elements"; empty = none
+	std::string warning; ///< The first that applies: a row's hint, "Source n not available", "choose a source", "No implement rate elements"; empty = none
 };
 
 /// @brief Result of an operator's assignment change
