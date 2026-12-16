@@ -1258,7 +1258,8 @@ protected:
 	{
 		const auto partnerCF = tc->get_clients().begin()->first;
 		std::vector<std::uint8_t> binaryPool;
-		build_rate_pool(lastShape, clientNAME)->generate_binary_object_pool(binaryPool);
+		ASSERT_TRUE(build_rate_pool(lastShape, clientNAME)->generate_binary_object_pool(binaryPool));
+		std::replace(binaryPool.begin(), binaryPool.end(), std::uint8_t{ '~' }, std::uint8_t{ 0xFC }); // the stack only generates valid UTF-8
 		tc->on_client_timeout(partnerCF);
 		ASSERT_TRUE(tc->store_device_descriptor_object_pool(partnerCF, binaryPool, false));
 		isobus::TaskControllerServer::ObjectPoolActivationError activationError;
@@ -2214,7 +2215,9 @@ TEST_F(RateImplement, StoredChoiceComesBackWithItsElement)
 // A designator that isn't valid UTF-8 (Latin-1 "Dünger") must not leave the file empty.
 TEST_F(RateImplement, Latin1DesignatorIsStored)
 {
-	start({ .bins = { { .ddi = 1, .own158 = true, .name = "D\xFCnger" } } });
+	start({ .bins = { { .ddi = 1, .own158 = true, .name = "D~nger" } } });
+	reconnect(); // sends the ~ as Latin-1 \xFC
+	ASSERT_FALSE(HasFatalFailure());
 	ASSERT_EQ(RateAssignResult::Done, assign(bin(1), 1, RateAssignMode::None));
 
 	std::ifstream file(assignments_path());
