@@ -23,12 +23,14 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <ostream>
+#include <random>
 #include <set>
 #include <string>
 #include <thread>
@@ -298,6 +300,35 @@ namespace
 		return false;
 	}
 } // namespace
+
+// A settings folder of its own for each test process (stored rate assignments), so ctest -j can run the tests side by side.
+class OwnConfigFolder : public testing::Environment
+{
+public:
+	void SetUp() override
+	{
+		const char *base = std::getenv("XDG_CONFIG_HOME"); // set by CMakeLists.txt
+		const std::filesystem::path parent = (base != nullptr) ? std::filesystem::path(base) : std::filesystem::temp_directory_path();
+		folder = parent / ("run_" + std::to_string(std::random_device{}()));
+		std::filesystem::create_directories(folder);
+#if defined(_WIN32)
+		_putenv_s("XDG_CONFIG_HOME", folder.string().c_str());
+#else
+		setenv("XDG_CONFIG_HOME", folder.string().c_str(), 1);
+#endif
+	}
+
+	void TearDown() override
+	{
+		std::error_code ec;
+		std::filesystem::remove_all(folder, ec);
+	}
+
+private:
+	std::filesystem::path folder;
+};
+
+static testing::Environment *const ownConfigFolder = testing::AddGlobalTestEnvironment(new OwnConfigFolder);
 
 // A stack TaskControllerClient on channel 1 talks to MyTCServer on channel 0 through the virtual CAN bus.
 class ImplementOnBus : public testing::Test
