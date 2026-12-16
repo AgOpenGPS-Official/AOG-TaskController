@@ -149,8 +149,7 @@ std::string offset_text(std::optional<std::int32_t> boomX, std::optional<std::in
 const char *device_class_name(std::uint8_t deviceClass);
 
 inline constexpr std::size_t DEVICE_ROWS_PER_PAGE = 6;
-inline constexpr std::uint8_t PRIMARY_TC_ADDRESS = 247;
-inline constexpr std::uint8_t PRIMARY_TECU_ADDRESS = 240;
+inline constexpr std::uint8_t PRIMARY_TECU_ADDRESS = 240; ///< the only address a Tractor ECU can have
 
 enum class DevicePicture : std::uint8_t
 {
@@ -172,6 +171,7 @@ struct BusDevice
 	std::uint8_t functionInstance = 0;
 	std::uint8_t deviceClass = 0;
 	std::uint16_t manufacturer = 0;
+	std::uint8_t industryGroup = 2; ///< function codes above 127 mean something else in each industry group and device class
 };
 
 /// @brief An implement connected to this task controller
@@ -189,12 +189,14 @@ enum class OwnTecu : std::uint8_t
 {
 	Running,
 	TurnedOff,
-	ClaimFailed
+	ClaimFailed,
+	LostAddress ///< it had address 240, then another Tractor ECU took it
 };
 
 struct DevicesInputs
 {
 	std::optional<std::uint8_t> tcAddress; ///< ours, nullopt: no address claimed
+	std::uint8_t tcFunctionInstance = 0; ///< ours; 0 is the primary task controller (ISO 11783-10)
 	std::uint8_t tcVersion = 4;
 	OwnTecu tecu = OwnTecu::Running;
 	std::string speedText; ///< what our Tractor ECU sends

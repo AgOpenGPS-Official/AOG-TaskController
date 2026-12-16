@@ -672,7 +672,7 @@ void Application::update_vt_pages(bool full)
 	update_vt_sections(status, implement);
 	update_vt_bars(inputs.sections, full);
 	update_vt_events();
-	update_vt_devices(status, implement);
+	update_vt_devices(status, clients, implement);
 	update_vt_settings();
 	const bool developer = developerMode.is_on();
 	vtCommands->shown(DeveloperGroup, developer);
@@ -889,15 +889,32 @@ void Application::update_vt_events()
 	}
 }
 
-void Application::update_vt_devices(const UiStatus &status, ClientState *implement)
+void Application::update_vt_devices(const UiStatus &status, ClientMap &clients, const ClientState *implement)
 {
 	DevicesInputs in;
 	if (tcCF && tcCF->get_address_valid())
 	{
 		in.tcAddress = tcCF->get_address();
 	}
+	if (tcCF)
+	{
+		in.tcFunctionInstance = tcCF->get_NAME().get_function_instance();
+	}
 	in.tcVersion = settings->get_tc_version();
-	in.tecu = tecuClaimFailed ? OwnTecu::ClaimFailed : (speedMessagesInterface ? OwnTecu::Running : OwnTecu::TurnedOff);
+	if (tecuClaimFailed)
+	{
+		in.tecu = OwnTecu::ClaimFailed;
+	}
+	else if (!speedMessagesInterface)
+	{
+		in.tecu = OwnTecu::TurnedOff;
+	}
+	else
+	{
+		// Another Tractor ECU can take 240 from us after start-up; the interface stays, the address does not
+		const bool holds240 = tecuCF && tecuCF->get_address_valid() && PRIMARY_TECU_ADDRESS == tecuCF->get_address();
+		in.tecu = holds240 ? OwnTecu::Running : OwnTecu::LostAddress;
+	}
 	in.speedText = format_speed(lastSpeedValue);
 	const auto vt = vtClient->get_partner_control_function();
 	if (vt && vt->get_address_valid())
@@ -907,7 +924,7 @@ void Application::update_vt_devices(const UiStatus &status, ClientState *impleme
 	in.vtVersion = vt_version_text(*vtClient);
 	in.vtScreen = "Screen " + std::to_string(vtClient->get_number_x_pixels()) + " × " + std::to_string(vtClient->get_number_y_pixels()) + " · " + std::to_string(vtClient->get_number_virtual_softkeys()) + " soft keys";
 
-	for (auto &[client, state] : tcServer->get_clients())
+	for (auto &[client, state] : clients)
 	{
 		if (!client || !client->get_address_valid())
 		{
@@ -937,7 +954,7 @@ void Application::update_vt_devices(const UiStatus &status, ClientState *impleme
 			continue;
 		}
 		const isobus::NAME name = cf->get_NAME();
-		in.others.push_back({ cf->get_address(), name.get_function_code(), name.get_function_instance(), name.get_device_class(), name.get_manufacturer_code() });
+		in.others.push_back({ cf->get_address(), name.get_function_code(), name.get_function_instance(), name.get_device_class(), name.get_manufacturer_code(), name.get_industry_group() });
 	}
 
 	const std::vector<DeviceRow> rows = device_rows(in);

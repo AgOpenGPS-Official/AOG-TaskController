@@ -499,10 +499,35 @@ const char *device_class_name(std::uint8_t deviceClass)
 
 namespace
 {
-	// NAME function codes (ISO 11783-5)
+	// NAME function codes (ISO 11783-1 Annex B). Codes up to 127 mean the same everywhere;
+	// codes above 127 depend on the industry group and device class: 130 and 134 are only
+	// TC and Tractor ECU in industry group 2 (agriculture), device class 0 (non-specific).
 	constexpr std::uint8_t FUNCTION_VT = 29;
 	constexpr std::uint8_t FUNCTION_TC = 130;
 	constexpr std::uint8_t FUNCTION_TECU = 134;
+	constexpr std::uint8_t INDUSTRY_GROUP_AGRICULTURE = 2;
+	constexpr std::uint8_t DEVICE_CLASS_NON_SPECIFIC = 0;
+
+	bool has_class_0_function(const BusDevice &device, std::uint8_t functionCode)
+	{
+		return functionCode == device.functionCode && INDUSTRY_GROUP_AGRICULTURE == device.industryGroup && DEVICE_CLASS_NON_SPECIFIC == device.deviceClass;
+	}
+
+	bool is_task_controller(const BusDevice &device)
+	{
+		return has_class_0_function(device, FUNCTION_TC);
+	}
+
+	bool is_tractor_ecu(const BusDevice &device)
+	{
+		return has_class_0_function(device, FUNCTION_TECU);
+	}
+
+	/// The primary TC (ISO 11783-10) and the primary Tractor ECU (ISO 11783-9) have function instance 0
+	bool is_primary(const BusDevice &device)
+	{
+		return 0 == device.functionInstance;
+	}
 
 	DevicePicture class_picture(std::uint8_t deviceClass)
 	{
@@ -529,9 +554,10 @@ namespace
 		return "Address " + std::to_string(device.address) + " · maker " + std::to_string(device.manufacturer);
 	}
 
-	const BusDevice *at_address(const std::vector<BusDevice> &devices, std::uint8_t address, std::uint8_t functionCode)
+	template<typename Is>
+	const BusDevice *primary_of(const std::vector<BusDevice> &devices, Is is)
 	{
-		const auto found = std::find_if(devices.begin(), devices.end(), [&](const BusDevice &device) { return device.address == address && device.functionCode == functionCode; });
+		const auto found = std::find_if(devices.begin(), devices.end(), [&](const BusDevice &device) { return is(device) && is_primary(device); });
 		return found == devices.end() ? nullptr : &*found;
 	}
 } // namespace
@@ -544,20 +570,25 @@ std::vector<DeviceRow> device_rows(const DevicesInputs &in)
 
 	DeviceRow tc{ DevicePicture::TaskController, UiColour::Green, "Task controller", "", "" };
 	tc.lineA = in.tcAddress ? "This program · address " + std::to_string(*in.tcAddress) + " · TC version " + std::to_string(in.tcVersion) : "This program · could not claim an address";
-	if (in.tcAddress == PRIMARY_TC_ADDRESS)
+	const BusDevice *primaryTc = primary_of(others, is_task_controller);
+	if (!in.tcAddress)
+	{
+		tc.colour = UiColour::Red;
+		tc.lineB = "Not primary";
+	}
+	else if (0 == in.tcFunctionInstance)
 	{
 		tc.lineB = "Primary task controller";
 	}
 	else
 	{
 		tc.colour = UiColour::Red;
-		const BusDevice *primary = at_address(others, PRIMARY_TC_ADDRESS, FUNCTION_TC);
-		tc.lineB = primary ? "Not primary: the one at " + std::to_string(PRIMARY_TC_ADDRESS) + " is maker " + std::to_string(primary->manufacturer) : "Not primary: it does not have address " + std::to_string(PRIMARY_TC_ADDRESS);
+		tc.lineB = primaryTc ? "Not primary: TC number 1 is maker " + std::to_string(primaryTc->manufacturer) + " at " + std::to_string(primaryTc->address) : "Not primary: it is TC number " + std::to_string(in.tcFunctionInstance + 1);
 	}
 	rows.push_back(tc);
 
 	DeviceRow tecu{ DevicePicture::Tractor, UiColour::Green, "Tractor ECU", "", "" };
-	const BusDevice *primaryTecu = at_address(others, PRIMARY_TECU_ADDRESS, FUNCTION_TECU);
+	const BusDevice *primaryTecu = primary_of(others, is_tractor_ecu);
 	switch (in.tecu)
 	{
 		case OwnTecu::Running:
@@ -571,6 +602,10 @@ std::vector<DeviceRow> device_rows(const DevicesInputs &in)
 			tecu.colour = UiColour::Red;
 			tecu.lineA = "This program: could not claim address " + std::to_string(PRIMARY_TECU_ADDRESS);
 			break;
+		case OwnTecu::LostAddress:
+			tecu.colour = UiColour::Red;
+			tecu.lineA = "This program: lost address " + std::to_string(PRIMARY_TECU_ADDRESS) + " to another ECU";
+			break;
 	}
 	if (OwnTecu::Running == in.tecu)
 	{
@@ -578,11 +613,11 @@ std::vector<DeviceRow> device_rows(const DevicesInputs &in)
 	}
 	else if (primaryTecu)
 	{
-		tecu.lineB = "Primary: maker " + std::to_string(primaryTecu->manufacturer) + " at address " + std::to_string(PRIMARY_TECU_ADDRESS);
+		tecu.lineB = "Primary: maker " + std::to_string(primaryTecu->manufacturer) + " at address " + std::to_string(primaryTecu->address);
 	}
 	else
 	{
-		tecu.lineB = "No Tractor ECU at address " + std::to_string(PRIMARY_TECU_ADDRESS);
+		tecu.lineB = "No primary Tractor ECU on the bus";
 	}
 	rows.push_back(tecu);
 
@@ -606,17 +641,17 @@ std::vector<DeviceRow> device_rows(const DevicesInputs &in)
 	};
 	for (const auto &device : others)
 	{
-		if (FUNCTION_TC == device.functionCode)
+		if (is_task_controller(device))
 		{
-			const bool primary = PRIMARY_TC_ADDRESS == device.address;
+			const bool primary = is_primary(device);
 			rows.push_back({ DevicePicture::TaskController, primary ? UiColour::Amber : UiColour::Grey, "Other task controller", address_text(device) + " · TC number " + std::to_string(device.functionInstance + 1), primary ? "Primary task controller" : "Not primary" });
 		}
 	}
 	for (const auto &device : others)
 	{
-		if (FUNCTION_TECU == device.functionCode)
+		if (is_tractor_ecu(device))
 		{
-			rows.push_back({ DevicePicture::Tractor, UiColour::Grey, "Other Tractor ECU", address_text(device) + " · instance " + std::to_string(device.functionInstance), PRIMARY_TECU_ADDRESS == device.address ? "Primary Tractor ECU" : "Not primary" });
+			rows.push_back({ DevicePicture::Tractor, UiColour::Grey, "Other Tractor ECU", address_text(device) + " · instance " + std::to_string(device.functionInstance), is_primary(device) ? "Primary Tractor ECU" : "Not primary" });
 		}
 	}
 	for (const auto &device : others)
@@ -628,7 +663,7 @@ std::vector<DeviceRow> device_rows(const DevicesInputs &in)
 	}
 	for (const auto &device : others)
 	{
-		if (FUNCTION_TC != device.functionCode && FUNCTION_TECU != device.functionCode && FUNCTION_VT != device.functionCode && !isImplement(device.address))
+		if (!is_task_controller(device) && !is_tractor_ecu(device) && FUNCTION_VT != device.functionCode && !isImplement(device.address))
 		{
 			rows.push_back({ class_picture(device.deviceClass), UiColour::Grey, device_class_name(device.deviceClass), address_text(device) + " · function " + std::to_string(device.functionCode), "Not connected to this task controller" });
 		}

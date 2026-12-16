@@ -753,11 +753,12 @@ TEST(DeviceRows, AnotherTaskControllerIsPrimary)
 {
 	DevicesInputs in = one_implement_bus();
 	in.tcAddress = 128;
+	in.tcFunctionInstance = 1;
 	in.others.push_back({ 247, 130, 0, 0, 33 });
 	const auto rows = device_rows(in);
 	EXPECT_EQ(UiColour::Red, rows[0].colour);
 	EXPECT_EQ("This program · address 128 · TC version 4", rows[0].lineA);
-	EXPECT_EQ("Not primary: the one at 247 is maker 33", rows[0].lineB);
+	EXPECT_EQ("Not primary: TC number 1 is maker 33 at 247", rows[0].lineB);
 	ASSERT_EQ(5u, rows.size());
 	EXPECT_EQ("Other task controller", rows[4].name);
 	EXPECT_EQ("Address 247 · maker 33 · TC number 1", rows[4].lineA);
@@ -769,7 +770,7 @@ TEST(DeviceRows, TractorEcuOfTheTractorIsPrimary)
 {
 	DevicesInputs in = one_implement_bus();
 	in.tecu = OwnTecu::TurnedOff;
-	in.others.push_back({ 240, 134, 0, 1, 33 });
+	in.others.push_back({ 240, 134, 0, 0, 33 });
 	const auto rows = device_rows(in);
 	EXPECT_EQ(UiColour::Grey, rows[1].colour);
 	EXPECT_EQ("This program: turned off in Settings", rows[1].lineA);
@@ -778,7 +779,7 @@ TEST(DeviceRows, TractorEcuOfTheTractorIsPrimary)
 	EXPECT_EQ("Primary Tractor ECU", rows.back().lineB);
 
 	in.others.pop_back();
-	EXPECT_EQ("No Tractor ECU at address 240", device_rows(in)[1].lineB);
+	EXPECT_EQ("No primary Tractor ECU on the bus", device_rows(in)[1].lineB);
 	in.tecu = OwnTecu::ClaimFailed;
 	EXPECT_EQ(UiColour::Red, device_rows(in)[1].colour);
 }
@@ -809,7 +810,7 @@ TEST(DeviceRows, TextsFit)
 	in.tcAddress.reset();
 	in.speedText = "Rev 12.3 km/h";
 	in.others.push_back({ 247, 130, 31, 0, 2047 });
-	in.others.push_back({ 240, 134, 7, 1, 2047 });
+	in.others.push_back({ 240, 134, 7, 0, 2047 });
 	in.others.push_back({ 252, 29, 31, 0, 2047 });
 	in.others.push_back({ 253, 255, 0, 27, 2047 });
 	for (const auto &row : device_rows(in))
@@ -819,4 +820,82 @@ TEST(DeviceRows, TextsFit)
 		EXPECT_LE(to_latin1(row.lineB).size(), static_cast<std::size_t>(DevLineB0_LEN)) << row.lineB;
 	}
 	EXPECT_LE(devices_title(9, 10).size(), static_cast<std::size_t>(DevicesTitle_LEN));
+
+	// Our TC as TC number 32, with and without another primary, and our Tractor ECU pushed off 240
+	in.tcAddress = 253;
+	in.tcFunctionInstance = 31;
+	in.tecu = OwnTecu::LostAddress;
+	in.others.push_back({ 253, 130, 0, 0, 2047 });
+	for (int withPrimary = 0; withPrimary < 2; ++withPrimary)
+	{
+		for (const auto &row : device_rows(in))
+		{
+			EXPECT_LE(to_latin1(row.lineA).size(), static_cast<std::size_t>(DevLineA0_LEN)) << row.lineA;
+			EXPECT_LE(to_latin1(row.lineB).size(), static_cast<std::size_t>(DevLineB0_LEN)) << row.lineB;
+		}
+		in.others.pop_back();
+	}
+}
+
+// ISO 11783-10 6.7 / 11783-9 4.4.2.1: primary is function instance 0, not the preferred address
+TEST(DeviceRows, PrimaryGoesByFunctionInstance)
+{
+	DevicesInputs in = one_implement_bus();
+	in.tcFunctionInstance = 1; // our TC is number 2, yet holds 247
+	in.others.push_back({ 128, 130, 0, 0, 33 });
+	auto rows = device_rows(in);
+	EXPECT_EQ(UiColour::Red, rows[0].colour);
+	EXPECT_EQ("Not primary: TC number 1 is maker 33 at 128", rows[0].lineB);
+	ASSERT_EQ("Other task controller", rows.back().name);
+	EXPECT_EQ("Address 128 · maker 33 · TC number 1", rows.back().lineA);
+	EXPECT_EQ("Primary task controller", rows.back().lineB);
+	EXPECT_EQ(UiColour::Amber, rows.back().colour);
+
+	in.others.pop_back();
+	EXPECT_EQ("Not primary: it is TC number 2", device_rows(in)[0].lineB);
+
+	// Another TC at 247 that is TC number 2 is not primary, and ours (number 1) is
+	in.tcFunctionInstance = 0;
+	in.tcAddress = 128;
+	in.others.push_back({ 247, 130, 1, 0, 33 });
+	rows = device_rows(in);
+	EXPECT_EQ(UiColour::Green, rows[0].colour);
+	EXPECT_EQ("Primary task controller", rows[0].lineB);
+	EXPECT_EQ("Address 247 · maker 33 · TC number 2", rows.back().lineA);
+	EXPECT_EQ("Not primary", rows.back().lineB);
+	EXPECT_EQ(UiColour::Grey, rows.back().colour);
+
+	// A Tractor ECU at 240 with instance 1 is not primary
+	in.others.back() = { 240, 134, 1, 0, 33 };
+	in.tecu = OwnTecu::TurnedOff;
+	rows = device_rows(in);
+	EXPECT_EQ("No primary Tractor ECU on the bus", rows[1].lineB);
+	EXPECT_EQ("Not primary", rows.back().lineB);
+}
+
+TEST(DeviceRows, LostTractorEcuAddressIsNotPrimary)
+{
+	DevicesInputs in = one_implement_bus();
+	in.tecu = OwnTecu::LostAddress;
+	in.others.push_back({ 240, 134, 0, 0, 33 });
+	const auto rows = device_rows(in);
+	EXPECT_EQ(UiColour::Red, rows[1].colour);
+	EXPECT_EQ("This program: lost address 240 to another ECU", rows[1].lineA);
+	EXPECT_EQ("Primary: maker 33 at address 240", rows[1].lineB);
+	EXPECT_EQ("Other Tractor ECU", rows.back().name);
+	EXPECT_EQ("Primary Tractor ECU", rows.back().lineB);
+}
+
+// Function codes above 127 depend on industry group and device class (ISO 11783-1 Annex B)
+TEST(DeviceRows, FunctionCodesAbove127NeedDeviceClass0)
+{
+	DevicesInputs in = one_implement_bus();
+	in.implements.push_back({ 131, "Sprayer", 6, 8, "", "" });
+	in.others.push_back({ 131, 130, 0, 6, 89 }); // sprayer product pressure, connected to us
+	in.others.push_back({ 140, 130, 0, 1, 33 }); // tractor rear hitch
+	in.others.push_back({ 141, 134, 0, 0, 33, 1 }); // industry group 1 (on-highway)
+	const auto rows = device_rows(in);
+	EXPECT_EQ((std::vector<std::string>{ "Task controller", "Tractor ECU", "Seeder", "Sprayer", "Virtual terminal", "Tractor", "Implement" }), names(rows));
+	EXPECT_EQ("Address 140 · maker 33 · function 130", rows[5].lineA);
+	EXPECT_EQ("Address 141 · maker 33 · function 134", rows[6].lineA);
 }
