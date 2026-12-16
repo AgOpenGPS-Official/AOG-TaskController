@@ -422,6 +422,9 @@ void Application::setup_task_controller_server()
 	auto &languageInterface = tcServer->get_language_command_interface();
 	languageInterface.set_language_code(settings->get_language_code());
 	languageInterface.set_country_code(settings->get_country_code());
+	// The units are the VT's to set, not ours: the stack would broadcast its defaults (metric) at start, and a VT that takes
+	// any Language Command (AgIsoVirtualTerminal) switches to them. A request is still answered (update_vt_units).
+	languageInterface.set_send_on_address_claim(false);
 	tcServer->initialize();
 	tcServer->set_section_control_on_connect(settings->is_section_control_on_connect());
 	tcServer->start_stale_client_detection();
@@ -575,8 +578,9 @@ void Application::on_tractor_speed(const isobus::CANMessage &message, void *pare
 	}
 }
 
-// log the VT's units on a change; while none are known, ask every 10 s (a VT started before AOG-TC sent its
-// Language Command already)
+// log the VT's units on a change; while none are known, ask (a VT started before AOG-TC sent its Language Command
+// already): every second at first, then every 10 s. Also while the TC is quiet, so they are known before an implement
+// connects and asks us for them: the answer is broadcast, and until the VT is heard it would be the defaults (metric)
 void Application::update_vt_units()
 {
 	std::uint8_t units = vtUnits;
@@ -589,8 +593,9 @@ void Application::update_vt_units()
 		            << ", volume " << Volume[(units >> 2) & 3] << ", mass " << Mass[units & 3] << " (0x" << std::hex
 		            << static_cast<int>(units) << std::dec << "), to RateController in 0xF5" << std::endl;
 	}
-	if ((0xFF == units) && tcCF && tcCF->get_address_valid() && isobus::SystemTiming::time_expired_ms(lastVtUnitsRequestMs, 10000))
+	if ((0xFF == units) && tcCF && tcCF->get_address_valid() && ((0 == vtUnitsRequests) || isobus::SystemTiming::time_expired_ms(lastVtUnitsRequestMs, (vtUnitsRequests < 10) ? 1000 : 10000)))
 	{
+		vtUnitsRequests = static_cast<std::uint8_t>(std::min(vtUnitsRequests + 1, 10));
 		lastVtUnitsRequestMs = isobus::SystemTiming::get_timestamp_ms();
 		isobus::ParameterGroupNumberRequestProtocol::request_parameter_group_number(static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::LanguageCommand), tcCF, nullptr);
 	}
@@ -974,6 +979,7 @@ bool Application::update()
 	udpConnections->handle_incoming_packets();
 	// Before tcServer->update(), like AOG's packets, so a late loop never finds the demand expired
 	update_developer_mode();
+	update_vt_units();
 
 	if (is_tc_quiet())
 	{
@@ -1315,7 +1321,6 @@ void Application::send_rate_actuals()
 		log("Rate") << "RateController silent for " << RATE_CONTROLLER_TIMEOUT_MS / 1000 << " s, actuals (PGN 0xF5) stopped" << std::endl;
 		rateControllerEndpoint.reset();
 	}
-	update_vt_units();
 	if (rateControllerEndpoint && isobus::SystemTiming::time_expired_ms(lastRateActualsMs, 1000))
 	{
 		lastRateActualsMs = isobus::SystemTiming::get_timestamp_ms();

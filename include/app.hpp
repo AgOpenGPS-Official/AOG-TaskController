@@ -211,6 +211,7 @@ private:
 	std::atomic<std::uint8_t> vtUnits{ 0xFF };
 	std::uint8_t vtUnitsLogged = 0xFF;
 	std::uint32_t lastVtUnitsRequestMs = 0;
+	std::uint8_t vtUnitsRequests = 0; ///< Requests sent while the VT's units aren't known, counted to 10
 	static void on_language_command(const isobus::CANMessage &message, void *parent);
 	static void on_tractor_speed(const isobus::CANMessage &message, void *parent);
 	void update_vt_units();
