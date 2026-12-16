@@ -53,6 +53,16 @@ if(NOT DEFINED CAN_DRIVER)
     set(CAN_DRIVER "SocketCAN")
     list(APPEND CAN_DRIVER "ProemionCANlink")
   endif()
+  # The CANsub SDK, which the stack downloads, needs CMake 3.28 or newer
+  if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    if(CMAKE_VERSION VERSION_LESS 3.28)
+      message(
+        STATUS
+          "CMake ${CMAKE_VERSION} is older than 3.28: building without CANsub")
+    else()
+      list(APPEND CAN_DRIVER "CANsub")
+    endif()
+  endif()
 endif()
 
 # The stack adds this driver only when BUILD_TESTING is on, which is forced off
