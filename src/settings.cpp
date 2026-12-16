@@ -334,6 +334,19 @@ namespace
 	std::filesystem::path get_base_config_dir()
 	{
 #if defined(_WIN32)
+		// XDG_CONFIG_HOME, when set, wins here too, so the tests get a folder of
+		// their own instead of the developer's (Windows itself never sets it).
+		char *xdg = nullptr;
+		std::size_t xdgLength = 0;
+		if ((_dupenv_s(&xdg, &xdgLength, "XDG_CONFIG_HOME") == 0) && (xdg != nullptr))
+		{
+			const std::filesystem::path xdgPath(xdg);
+			free(xdg);
+			if (!xdgPath.empty())
+			{
+				return xdgPath / PROJECT_NAME;
+			}
+		}
 		// Use the same call the original Windows build linked against, so we
 		// don't take a new ole32 dependency. CSIDL_APPDATA == FOLDERID_RoamingAppData.
 		char path[MAX_PATH] = { 0 };
