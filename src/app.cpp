@@ -645,9 +645,13 @@ void Application::setup_udp_connections()
 			{
 				const std::uint16_t ddi = static_cast<std::uint16_t>(data[1] | (data[2] << 8));
 				const std::string name(data.begin() + 3, data.end());
+				const udp::endpoint sender = udpConnections->get_last_sender();
+				if (rateControllerEndpoint && *rateControllerEndpoint != sender)
+				{
+					tcServer->on_rate_controller_restarted(); // a quick restart: no silence to see it by
+				}
 				tcServer->update_rate_channel_info(data[0], ddi, name);
 
-				const udp::endpoint sender = udpConnections->get_last_sender();
 				lastRateControllerMs = isobus::SystemTiming::get_timestamp_ms();
 				if (!rateControllerEndpoint || *rateControllerEndpoint != sender)
 				{

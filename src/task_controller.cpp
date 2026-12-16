@@ -1464,6 +1464,7 @@ void MyTCServer::set_quiet(bool isQuiet)
 {
 	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
 	quiet = isQuiet;
+	rcSettlingMs = isobus::SystemTiming::get_timestamp_ms(); // RC's channel info was ignored while quiet
 }
 
 void MyTCServer::update_section_control_enabled(bool enabled)
@@ -2551,6 +2552,11 @@ void MyTCServer::update_rate_setpoints()
 		}
 	}
 
+	if (rcSettling && !quiet && isobus::SystemTiming::time_expired_ms(rcSettlingMs, RC_INFO_SETTLE_MS))
+	{
+		finish_rc_settling(); // a sender that doesn't announce every channel
+	}
+
 	// an Auto element that kept its channel only because it was applying: matched again once its implement has stopped
 	bool stopped = false;
 	for (const auto &client : clients)
@@ -2655,6 +2661,7 @@ void MyTCServer::update_rate_channel_info(std::uint8_t channel, std::uint16_t dd
 	const bool first = !rate.infoReceived;
 	const bool renamed = rate.name != name;
 	rate.infoReceived = true;
+	rate.infoFresh = true;
 	rate.infoDdi = ddi;
 	rate.name = name;
 	if (ddi == 0)
@@ -2689,6 +2696,49 @@ void MyTCServer::update_rate_channel_info(std::uint8_t channel, std::uint16_t dd
 			}
 		}
 	}
+
+	if (rcSettling && std::all_of(rateChannels.begin(), rateChannels.end(), [](const RateChannel &other) { return other.infoFresh; }))
+	{
+		finish_rc_settling();
+	}
+}
+
+void MyTCServer::on_rate_controller_restarted()
+{
+	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
+	start_rc_settling();
+}
+
+// RC's channels don't arrive all at once, and after a restart the old ones are still here: RC first says only "channel 1 not
+// in use", so for a moment another product could look like the only one of its type. Auto would take it, and keep it for the
+// rest of the pass while applying.
+void MyTCServer::start_rc_settling()
+{
+	rcSettling = true;
+	rcSettlingMs = isobus::SystemTiming::get_timestamp_ms();
+	for (auto &rate : rateChannels)
+	{
+		rate.infoFresh = false;
+	}
+}
+
+void MyTCServer::finish_rc_settling()
+{
+	rcSettling = false;
+	const bool anyFresh = std::any_of(rateChannels.begin(), rateChannels.end(), [](const RateChannel &rate) { return rate.infoFresh; });
+	for (std::size_t i = 0; i < rateChannels.size(); i++)
+	{
+		RateChannel &rate = rateChannels[i];
+		if (anyFresh && !rate.infoFresh && rate.infoReceived && rate.infoDdi != 0)
+		{
+			log("Rate") << "Channel " << (i + 1) << " \"" << rate.name << "\": not announced since RateController came back, not in use" << std::endl;
+			rate.infoDdi = 0;
+			rate.name.clear();
+			rate.lastRcMs = 0; // as when RC announces DDI 0
+			rate.lost = false;
+		}
+	}
+	match_rate_elements();
 }
 
 std::vector<std::string> MyTCServer::take_rate_messages()
@@ -2701,12 +2751,20 @@ std::vector<std::string> MyTCServer::take_rate_messages()
 
 void MyTCServer::note_rc_heard()
 {
+	const std::uint32_t now = std::max<std::uint32_t>(isobus::SystemTiming::get_timestamp_ms(), 1);
 	if (!rcHeard)
 	{
 		rcHeard = true;
-		rcHeardMs = std::max<std::uint32_t>(isobus::SystemTiming::get_timestamp_ms(), 1);
+		rcHeardMs = now;
 		log("Rate") << "RateController heard: rate subscriptions start" << std::endl;
+		start_rc_settling();
 	}
+	else if (isobus::SystemTiming::time_expired_ms(rcLastHeardMs, RATE_TIMEOUT_MS))
+	{
+		log("Rate") << "RateController is back: Auto waits for its channels" << std::endl;
+		start_rc_settling();
+	}
+	rcLastHeardMs = now;
 }
 
 void MyTCServer::update_rate_subscriptions(std::shared_ptr<isobus::ControlFunction> client, ClientState &state)
@@ -3247,6 +3305,10 @@ void MyTCServer::match_rate_elements(std::shared_ptr<isobus::ControlFunction> cl
 				logText = elementText + ": channel " + sameType + " already feeds \"" + blocker + "\", assignment needed";
 				messageText = element.designator + ": assignment needed";
 			}
+			else if (block == AutoBlock::Settling)
+			{
+				logText = elementText + ": on Auto, waits for RateController's channels";
+			}
 			else
 			{
 				logText = elementText + ": no RateController product of this type";
@@ -3254,7 +3316,7 @@ void MyTCServer::match_rate_elements(std::shared_ptr<isobus::ControlFunction> cl
 			}
 			log("Rate") << logText << std::endl;
 			// without a channel, shown on AOG only once RC's channels are known: an AOG user without RateController sees nothing
-			if (channel != 0 || (rcHeard && isobus::SystemTiming::time_expired_ms(rcHeardMs, RC_INFO_SETTLE_MS)))
+			if (!messageText.empty() && (channel != 0 || (rcHeard && isobus::SystemTiming::time_expired_ms(rcHeardMs, RC_INFO_SETTLE_MS))))
 			{
 				pendingRateMessages.push_back(messageText);
 			}
@@ -3342,6 +3404,13 @@ std::uint8_t MyTCServer::resolve_rate_source(const ClientState &owner, const Rat
 					}
 				}
 				result = chosenByAnother ? 0 : element.channel;
+			}
+
+			// RC has just started or come back: its channels may still be the old ones or incomplete, so no new source yet
+			if (rcSettling && (result != 0) && (result != element.channel))
+			{
+				result = 0;
+				block = AutoBlock::Settling;
 			}
 			break;
 	}

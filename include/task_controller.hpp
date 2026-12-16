@@ -73,7 +73,8 @@ enum class AutoBlock : std::uint8_t
 	None = 0, ///< Not blocked: resolved, or no in-use source of its type
 	SeveralSources = 1, ///< Two or more in-use sources of its type: the operator chooses
 	SameTypeAuto = 2, ///< Another element of its type, on any implement, is on Auto too: the operator chooses
-	SourceTaken = 3 ///< The only source of its type is the chosen source of another element
+	SourceTaken = 3, ///< The only source of its type is the chosen source of another element
+	Settling = 4 ///< RateController has just started or come back: not matched until its channels are known
 };
 
 /// @brief A rate source a page can offer (today RateController's products)
@@ -457,6 +458,10 @@ public:
 	/// @param name RateController's product name, for the log
 	void update_rate_channel_info(std::uint8_t channel, std::uint16_t ddi, const std::string &name);
 
+	/// @brief RateController has restarted (its messages come from a new port): its channels are learned again before an Auto
+	/// element gets a source. A restart after RATE_TIMEOUT_MS of silence is seen without this.
+	void on_rate_controller_restarted();
+
 	/// @brief Returns (and clears) the element-to-channel changes since the last call, for AOG's hardware message
 	std::vector<std::string> take_rate_messages();
 
@@ -539,6 +544,7 @@ private:
 		bool infoReceived = false; ///< Channel info (PGN 0xF4) has arrived at least once
 		std::uint16_t infoDdi = 0; ///< The channel's type from its info, 0 = not in use
 		std::string name; ///< RateController's product name from the channel info
+		bool infoFresh = false; ///< Channel info has arrived since RC was heard or came back (see rcSettling)
 	};
 
 	/// @brief The channel's type for matching: from its info once that has arrived, else from its setpoints (older senders)
@@ -649,6 +655,9 @@ private:
 	bool rcHeard = false; ///< RateController has sent something (0xF2 / 0xF4): rate subscriptions and messages start
 	std::uint32_t rcHeardMs = 0; ///< When it was first heard
 	static constexpr std::uint32_t RC_INFO_SETTLE_MS = 2500; ///< RC sends every channel's info within 2 s: then each element's match is reported
+	std::uint32_t rcLastHeardMs = 0; ///< When RateController last sent anything
+	bool rcSettling = false; ///< RC was just heard or came back: until every channel's info has come (or RC_INFO_SETTLE_MS), an Auto element gets no new source. Guarded by clientsMutex
+	std::uint32_t rcSettlingMs = 0; ///< When rcSettling started
 	bool desiredSectionControlEnabled = false; ///< Applied to implements when they connect; follows AOG's ISOBUS SC button. Also drives track control (DDI 515). Guarded by clientsMutex
 	bool sectionControlOnConnect = false; ///< Whether desiredSectionControlEnabled is applied on connect at all. Guarded by clientsMutex
 
@@ -670,6 +679,10 @@ private:
 
 	/// @brief Notes that RateController is there (call from each of its messages, quiet or not). Caller must hold clientsMutex.
 	void note_rc_heard();
+	/// @brief RC was just heard or came back: what is known of its channels may be old. Caller must hold clientsMutex.
+	void start_rc_settling();
+	/// @brief RC's channels are known: forgets those it no longer announces and matches again. Caller must hold clientsMutex.
+	void finish_rc_settling();
 	/// @brief Once RateController is heard: sends a client's rate subscriptions, and reports every element's match once RC's
 	/// channels are known. Called at activation and every update. Caller must hold clientsMutex.
 	void update_rate_subscriptions(std::shared_ptr<isobus::ControlFunction> client, ClientState &state);

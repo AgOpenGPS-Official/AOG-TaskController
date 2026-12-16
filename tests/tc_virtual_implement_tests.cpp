@@ -1050,6 +1050,10 @@ protected:
 			tc->update_rate_channel_info(channel, shape.bins[i].ddi, "Product " + std::to_string(channel));
 			rc[channel].ddi = shape.bins[i].ddi;
 		}
+		for (std::size_t channel = shape.bins.size() + 1; channel <= MyTCServer::MAX_RATE_CHANNELS; channel++)
+		{
+			tc->update_rate_channel_info(static_cast<std::uint8_t>(channel), 0, ""); // RC announces every channel
+		}
 		pump(500);
 		take_commands_in_order();
 		tc->take_rate_alerts();
@@ -2806,6 +2810,171 @@ TEST_F(RateAutoApplying, SourceIsTakenWhileApplying)
 	pump(3000);
 	EXPECT_EQ(1, tank().resolved);
 	EXPECT_EQ(RxState::Active, tank().rxState);
+}
+
+// ---- Auto after RC or the TC has restarted ----
+
+// RC's first words after it starts are "channel 1 not in use"; every channel's info follows once it has the implement list.
+class RateAutoRestart : public RateAutoApplying
+{
+protected:
+	// The five channels' types, as RC announces them in one go.
+	void announce(const std::array<std::uint16_t, MyTCServer::MAX_RATE_CHANNELS> &ddis)
+	{
+		for (std::size_t i = 0; i < ddis.size(); i++)
+		{
+			const auto channel = static_cast<std::uint8_t>(i + 1);
+			tc->update_rate_channel_info(channel, ddis[i], ddis[i] != 0 ? "Product " + std::to_string(channel) : "");
+		}
+	}
+
+	// RC closes; nothing from it for 5 s.
+	void rc_closes()
+	{
+		for (auto &channel : rc)
+		{
+			channel.second.silent = true;
+		}
+		pump(5000);
+	}
+
+	void rc_first_words()
+	{
+		tc->update_rate_channel_info(1, 0, "");
+		EXPECT_EQ(0, tank().resolved) << "only channel 1 has been heard";
+		pump(200);
+		EXPECT_EQ(0, tank().resolved);
+	}
+
+	void rc_restart_with_two_sources(bool applying)
+	{
+		start({ .bins = { { .ddi = 6, .own158 = true } }, .boom161 = true });
+		ASSERT_FALSE(HasFatalFailure());
+		announce({ 6, 6, 0, 0, 0 });
+		set_applying(applying);
+		ASSERT_EQ(applying, tank().applying);
+		ASSERT_EQ(0, tank().resolved);
+		rc_closes();
+		settle();
+
+		rc_first_words();
+		announce({ 6, 6, 0, 0, 0 });
+		EXPECT_EQ(0, tank().resolved);
+		pump(4000);
+		EXPECT_EQ(0, tank().resolved);
+		EXPECT_EQ("Bin 1: choose a source", tank().hint);
+		EXPECT_EQ(0u, count_to(take_commands_in_order(), bin(1), DDI_RX_STATE)) << "left on its own rate";
+	}
+
+	// One mass bin on Auto, its section on; RC not heard yet (the TC has just started).
+	void tank_applying_without_rc()
+	{
+		connect(build_rate_pool({ .bins = { { .ddi = 6, .own158 = true } }, .boom161 = true }, clientNAME), 1);
+		ASSERT_FALSE(HasFatalFailure());
+		set_applying(true);
+		ASSERT_TRUE(tank().applying);
+		ASSERT_EQ(0, tank().resolved);
+	}
+};
+
+TEST_F(RateAutoRestart, RcRestartWithTwoSourcesOfTheTypeTakesNeitherWhileApplying)
+{
+	rc_restart_with_two_sources(true);
+}
+
+TEST_F(RateAutoRestart, RcRestartWithTwoSourcesOfTheTypeTakesNeitherWhenStopped)
+{
+	rc_restart_with_two_sources(false);
+}
+
+TEST_F(RateAutoRestart, RcRestartWithOneSourceGetsItBackWhileApplying)
+{
+	tank_applying();
+	ASSERT_FALSE(HasFatalFailure());
+	rc_closes();
+	rc_first_words();
+	announce({ 6, 1, 0, 0, 0 });
+	EXPECT_EQ(1, tank().resolved) << "at once, when the last channel is in";
+	set_rate(1, 1000);
+	pump(3000);
+	EXPECT_EQ(RxState::Active, tank().rxState);
+}
+
+// A type RC had before it closed (or from before its settings were changed) is not a source any more.
+TEST_F(RateAutoRestart, ChannelNotAnnouncedAgainIsForgotten)
+{
+	start({ .bins = { { .ddi = 6, .own158 = true } }, .boom161 = true });
+	ASSERT_FALSE(HasFatalFailure());
+	announce({ 6, 6, 0, 0, 0 });
+	rc_closes();
+	rc_first_words();
+	pump(4000);
+	EXPECT_EQ(0, tank().resolved) << "channel 2 is from before the restart";
+	EXPECT_EQ(0, tank().autoCandidates);
+}
+
+// Too quick to be seen by its silence: the app sees the new port.
+TEST_F(RateAutoRestart, QuickRcRestartWaitsToo)
+{
+	start({ .bins = { { .ddi = 6, .own158 = true } }, .boom161 = true });
+	ASSERT_FALSE(HasFatalFailure());
+	announce({ 6, 6, 0, 0, 0 });
+	ASSERT_EQ(0, tank().resolved);
+	tc->on_rate_controller_restarted();
+	rc_first_words();
+	announce({ 6, 6, 0, 0, 0 });
+	pump(3000);
+	EXPECT_EQ(0, tank().resolved);
+}
+
+TEST_F(RateAutoRestart, TcRestartWithTwoSourcesOfTheTypeTakesNeither)
+{
+	tank_applying_without_rc();
+	ASSERT_FALSE(HasFatalFailure());
+	tc->update_rate_channel_info(1, 6, "Product 1");
+	EXPECT_EQ(0, tank().resolved) << "the other channels aren't known yet";
+	pump(1000); // RC repeats its channels at different times
+	EXPECT_EQ(0, tank().resolved);
+	tc->update_rate_channel_info(2, 6, "Product 2");
+	tc->update_rate_channel_info(3, 0, "");
+	tc->update_rate_channel_info(4, 0, "");
+	tc->update_rate_channel_info(5, 0, "");
+	pump(3000);
+	EXPECT_EQ(0, tank().resolved);
+	EXPECT_EQ("Bin 1: choose a source", tank().hint);
+}
+
+TEST_F(RateAutoRestart, TcRestartWithOneSourceTakesItWhileApplying)
+{
+	tank_applying_without_rc();
+	ASSERT_FALSE(HasFatalFailure());
+	announce({ 6, 1, 1, 0, 0 });
+	EXPECT_EQ(1, tank().resolved);
+}
+
+// A sender that announces only the channels it uses.
+TEST_F(RateAutoRestart, SenderWithoutAllChannelsIsTakenAfterTheWait)
+{
+	tank_applying_without_rc();
+	ASSERT_FALSE(HasFatalFailure());
+	tc->update_rate_channel_info(1, 6, "Product 1");
+	pump(2000);
+	EXPECT_EQ(0, tank().resolved);
+	pump(1000);
+	EXPECT_EQ(1, tank().resolved);
+}
+
+TEST_F(RateAutoRestart, ChosenSourceDoesNotWait)
+{
+	start({ .bins = { { .ddi = 6, .own158 = true } }, .boom161 = true });
+	ASSERT_FALSE(HasFatalFailure());
+	announce({ 6, 6, 0, 0, 0 });
+	ASSERT_EQ(RateAssignResult::Done, assign(bin(1), 6, RateAssignMode::Source, 2));
+	rc_closes();
+	tc->update_rate_channel_info(1, 0, "");
+	EXPECT_EQ(2, tank().resolved);
+	announce({ 6, 6, 0, 0, 0 });
+	EXPECT_EQ(2, tank().resolved);
 }
 
 TEST_F(RateAutoRule, OtherTypeIsNotCounted)
