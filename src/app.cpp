@@ -1614,6 +1614,28 @@ Application::ImplementDetails Application::derive_implement_details(ClientState 
 		details.widthMm = std::max(details.widthMm, boomWidthMillimetres);
 	}
 
+	// Implements that keep their widths as process data (a reversible plough: its sections cover both turn
+	// sides) are only known by request: the device element's actual width (DDI 67) and default width (DDI 68)
+	for (std::uint16_t i = 0; i < pool.size(); i++)
+	{
+		const auto element = std::dynamic_pointer_cast<isobus::task_controller_object::DeviceElementObject>(pool.get_object_by_index(i));
+		if (!element || isobus::task_controller_object::DeviceElementObject::Type::Device != element->get_type())
+		{
+			continue;
+		}
+		const auto actual = state.get_geometry_value(static_cast<std::uint16_t>(isobus::DataDescriptionIndex::ActualWorkingWidth), element->get_element_number());
+		if (0 == details.widthMm && actual && *actual > 0)
+		{
+			details.widthMm = *actual;
+		}
+		const auto defaultWidth = state.get_geometry_value(static_cast<std::uint16_t>(isobus::DataDescriptionIndex::DefaultWorkingWidth), element->get_element_number());
+		if (defaultWidth && *defaultWidth > 0)
+		{
+			details.defaultWidthMm = *defaultWidth;
+		}
+		break;
+	}
+
 	return details;
 }
 
