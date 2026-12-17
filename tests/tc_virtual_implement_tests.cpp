@@ -3567,3 +3567,14 @@ TEST(GeometryRequests, UnansweredOnesAreAskedThreeMoreTimes)
 	}
 	EXPECT_FALSE(state.is_geometry_retry_due(now + 5000));
 }
+
+// The Kverneland plough sends its -2000 mm X offset as 63536
+TEST(GeometryRequests, OffsetSentAsSixteenBitsIsReadWithItsSign)
+{
+	EXPECT_EQ(-2000, read_geometry_value(134, 63536));
+	EXPECT_EQ(-2000, read_geometry_value(135, 63536));
+	EXPECT_EQ(-2000, read_geometry_value(134, -2000));
+	EXPECT_EQ(18000, read_geometry_value(135, 18000));
+	EXPECT_EQ(65536, read_geometry_value(134, 65536));
+	EXPECT_EQ(63536, read_geometry_value(67, 63536));
+}

@@ -1104,6 +1104,13 @@ void MyTCServer::on_process_data_acknowledge(std::shared_ptr<isobus::ControlFunc
 	log() << "Received process data acknowledge from client " << int(partner->get_address()) << " for DDI " << dataDescriptionIndex << " element " << elementNumber << " with error codes " << std::bitset<8>(errorCodesFromClient) << " and command " << static_cast<int>(processDataCommand) << std::endl;
 }
 
+std::int32_t read_geometry_value(std::uint16_t ddi, std::int32_t value)
+{
+	const bool offset = (ddi >= static_cast<std::uint16_t>(isobus::DataDescriptionIndex::DeviceElementOffsetX)) &&
+	  (ddi <= static_cast<std::uint16_t>(isobus::DataDescriptionIndex::DeviceElementOffsetZ));
+	return (offset && value >= 0x8000 && value <= 0xFFFF) ? static_cast<std::int16_t>(value) : value;
+}
+
 // Geometry DDIs that some implements keep as process data instead of a property, so only a request shows them
 static bool is_geometry_ddi(std::uint16_t ddi)
 {
@@ -1183,16 +1190,18 @@ bool MyTCServer::on_value_command(std::shared_ptr<isobus::ControlFunction> partn
 	{
 		auto &state = found->second;
 		const bool asked = state.get_pending_geometry_requests().erase({ dataDescriptionIndex, elementNumber }) > 0;
-		const auto previous = state.set_geometry_value(dataDescriptionIndex, elementNumber, processDataValue);
-		if (asked || (previous && *previous != processDataValue))
+		const std::int32_t value = read_geometry_value(dataDescriptionIndex, processDataValue);
+		const auto previous = state.set_geometry_value(dataDescriptionIndex, elementNumber, value);
+		if (asked || (previous && *previous != value))
 		{
-			const std::string was = (previous && *previous != processDataValue) ? " (was " + std::to_string(*previous) + ")" : "";
-			log("Geometry") << "Client " << static_cast<int>(partner->get_address()) << ", element " << elementNumber << ": DDI " << dataDescriptionIndex << " (" << isobus::DataDictionary::get_entry(dataDescriptionIndex).to_string() << ") = " << processDataValue << was << std::endl;
+			const std::string read = (value != processDataValue) ? " (read as " + std::to_string(value) + ": 16 bits without the sign)" : "";
+			const std::string was = (previous && *previous != value) ? " (was " + std::to_string(*previous) + ")" : "";
+			log("Geometry") << "Client " << static_cast<int>(partner->get_address()) << ", element " << elementNumber << ": DDI " << dataDescriptionIndex << " (" << isobus::DataDictionary::get_entry(dataDescriptionIndex).to_string() << ") = " << processDataValue << read << was << std::endl;
 		}
 		std::uint8_t section = 0;
 		if (dataDescriptionIndex == static_cast<std::uint16_t>(isobus::DataDescriptionIndex::ActualWorkingWidth) && state.try_get_section_for_element(elementNumber, section))
 		{
-			state.apply_requested_section_width(section, processDataValue);
+			state.apply_requested_section_width(section, value);
 		}
 	}
 	switch (dataDescriptionIndex)

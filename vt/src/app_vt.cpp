@@ -55,21 +55,47 @@ namespace
 		return withSections != clients.end() ? withSections : clients.begin();
 	}
 
+	std::shared_ptr<isobus::task_controller_object::DeviceElementObject> first_element(isobus::DeviceDescriptorObjectPool &pool, isobus::task_controller_object::DeviceElementObject::Type type)
+	{
+		for (std::uint16_t i = 0; i < pool.size(); ++i)
+		{
+			const auto element = std::dynamic_pointer_cast<isobus::task_controller_object::DeviceElementObject>(pool.get_object_by_index(i));
+			if (element && type == element->get_type())
+			{
+				return element;
+			}
+		}
+		return nullptr;
+	}
+
+	// The element the sections hang on, as one boom: the top-level element under the device, or the device itself when
+	// the sections hang on it directly (the Kverneland plough)
+	std::shared_ptr<isobus::task_controller_object::DeviceElementObject> boom_element(isobus::DeviceDescriptorObjectPool &pool)
+	{
+		using isobus::task_controller_object::DeviceElementObject;
+		const auto section = first_element(pool, DeviceElementObject::Type::Section);
+		auto current = section;
+		for (int depth = 0; current && depth < 8; depth++)
+		{
+			const auto parent = std::dynamic_pointer_cast<DeviceElementObject>(pool.get_object_by_id(current->get_parent_object()));
+			if (!parent || parent == current)
+			{
+				return nullptr;
+			}
+			if (DeviceElementObject::Type::Device == parent->get_type())
+			{
+				return (current == section) ? parent : current;
+			}
+			current = parent;
+		}
+		return nullptr;
+	}
+
 	std::optional<std::int32_t> connector_x_mm(isobus::DeviceDescriptorObjectPool &pool)
 	{
 		using namespace isobus::task_controller_object;
-		for (std::uint16_t i = 0; i < pool.size(); ++i)
+		if (const auto element = first_element(pool, DeviceElementObject::Type::Connector))
 		{
-			const auto object = pool.get_object_by_index(i);
-			if (!object || ObjectTypes::DeviceElement != object->get_object_type())
-			{
-				continue;
-			}
-			const auto element = std::static_pointer_cast<DeviceElementObject>(object);
-			if (DeviceElementObject::Type::Connector != element->get_type())
-			{
-				continue;
-			}
 			for (std::uint16_t child = 0; child < element->get_number_child_objects(); ++child)
 			{
 				const auto property = pool.get_object_by_id(element->get_child_object_id(child));
@@ -889,7 +915,23 @@ void Application::update_vt_sections(const UiStatus &status, ClientState *implem
 				boomY = boom.yOffset_mm.get();
 			}
 		}
-		offset = offset_text(boomX, boomY, connector_x_mm(pool));
+		// Implements that keep their offsets as process data answered our geometry request instead
+		const auto boom = boom_element(pool);
+		if (!boomX && boom)
+		{
+			boomX = implement->get_geometry_value(static_cast<std::uint16_t>(isobus::DataDescriptionIndex::DeviceElementOffsetX), boom->get_element_number());
+		}
+		if (!boomY && boom)
+		{
+			boomY = implement->get_geometry_value(static_cast<std::uint16_t>(isobus::DataDescriptionIndex::DeviceElementOffsetY), boom->get_element_number());
+		}
+		auto connectorX = connector_x_mm(pool);
+		const auto connector = first_element(pool, isobus::task_controller_object::DeviceElementObject::Type::Connector);
+		if (!connectorX && connector)
+		{
+			connectorX = implement->get_geometry_value(static_cast<std::uint16_t>(isobus::DataDescriptionIndex::DeviceElementOffsetX), connector->get_element_number());
+		}
+		offset = offset_text(boomX, boomY, connectorX);
 		if (sectionCount > 0)
 		{
 			const ImplementDetails details = derive_implement_details(*implement);
