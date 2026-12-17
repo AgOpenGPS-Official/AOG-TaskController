@@ -15,6 +15,7 @@
 #include "AOG_TC.iop.h"
 
 #include "logging_utils.hpp"
+#include "rate_page.hpp"
 
 #include <algorithm>
 #include <array>
@@ -36,6 +37,7 @@ namespace
 	constexpr std::uint32_t BAR_REFRESH_MS = 200;
 	constexpr std::uint8_t FONT_ATTRIBUTE = 4;
 	constexpr std::uint8_t LINE_ATTRIBUTE = 1;
+	constexpr std::uint32_t RATE_REFUSAL_MS = 5000;
 	constexpr const char *VT_VERSIONS[] = { "2", "3", "4", "5", "6" };
 
 	std::string subnet_text(const std::array<std::uint8_t, 3> &subnet)
@@ -304,6 +306,23 @@ void Application::handle_vt_soft_key(std::uint16_t objectID)
 		case KeySettings:
 			vtDataMask = MaskSettings;
 			break;
+		case KeyRate:
+			vtDataMask = MaskRate;
+			break;
+		case RatePrev:
+			if (ratePage > 0)
+			{
+				--ratePage;
+			}
+			ratePressed = RateAssignmentRow();
+			break;
+		case RateNext:
+			++ratePage;
+			ratePressed = RateAssignmentRow();
+			break;
+		case RateAskAgain:
+			tcServer->ask_again_all();
+			break;
 		case KeyAlarmHome:
 		case MaskAlarm:
 			if (alarmShown)
@@ -328,6 +347,18 @@ void Application::handle_vt_soft_key(std::uint16_t objectID)
 					feed_developer_demand();
 					log("VT") << "Developer mode: section " << section + 1 << (developerMode.demand()[section] ? " on" : " off") << std::endl;
 				}
+			}
+			else if (objectID >= RateElementButton0 && objectID < RateElementButton0 + RATE_ROWS_PER_PAGE)
+			{
+				const std::size_t row = objectID - RateElementButton0;
+				if (row < rateShown.size())
+				{
+					ratePressed = rateShown[row];
+				}
+			}
+			else if (objectID >= RateSourceButton0 && objectID < RateSourceButton0 + RATE_ROWS_PER_PAGE)
+			{
+				change_rate_source(objectID - RateSourceButton0);
 			}
 			break;
 	}
@@ -397,6 +428,21 @@ void Application::handle_vt_numeric_value(std::uint16_t objectID, std::uint32_t 
 	}
 }
 
+void Application::change_rate_source(std::size_t row)
+{
+	if (row >= rateShown.size() || 0 == rateShown[row].ddi)
+	{
+		return;
+	}
+	const RateAssignmentRow &shown = rateShown[row];
+	const RateAssignmentSnapshot snapshot = tcServer->get_rate_assignments(vtUnits);
+	const RateAssignmentRow *current = find_rate_row(snapshot, shown);
+	const RateSourceChoice next = next_rate_source(current ? *current : shown, snapshot.sources);
+	const RateAssignResult result = tcServer->set_rate_assignment(shown.clientName, shown.elementNumber, shown.ddi, next.mode, next.source);
+	rateRefusal = MyTCServer::rate_assign_result_text(result);
+	rateRefusedMs = isobus::SystemTiming::get_timestamp_ms();
+}
+
 void Application::try_start_vt_client()
 {
 	const auto vtPartner = vtClient->get_partner_control_function();
@@ -453,6 +499,9 @@ void Application::handle_vt_disconnected()
 		alarmShown = false;
 		alarmRaisedThisLoss = false;
 		vtDataMask = MaskHome;
+		ratePage = 0;
+		rateShown.clear();
+		rateRefusal.clear();
 		{
 			const std::lock_guard<std::mutex> lock(vtEventsMutex);
 			pendingVtKeys.clear();
@@ -668,10 +717,18 @@ void Application::update_vt_pages(bool full)
 	update_vt_alarm(status);
 	// VT commands go one at a time, so after a reconnect the page switch would otherwise wait behind every page's content
 	vtCommands->active_mask(alarmShown ? MaskAlarm : vtDataMask);
+	if (0 != lastRateControllerMs)
+	{
+		for (const std::uint16_t dataMask : { MaskHome, MaskSections, MaskDevices, MaskEvents, MaskSettings, MaskRate })
+		{
+			vtCommands->soft_key_mask(dataMask, SoftKeyMaskRate);
+		}
+	}
 	update_vt_home(status, implement);
 	update_vt_sections(status, implement);
 	update_vt_bars(inputs.sections, full);
 	update_vt_events();
+	update_vt_rate();
 	update_vt_devices(status, clients, implement);
 	update_vt_settings();
 	const bool developer = developerMode.is_on();
@@ -887,6 +944,48 @@ void Application::update_vt_events()
 		vtCommands->string(EventDetail0 + i, row ? to_latin1(row->detail) : "", EventDetail0_LEN);
 		vtCommands->string(EventActive0 + i, row && row->active ? "active" : "", EventActive0_LEN);
 	}
+}
+
+void Application::update_vt_rate()
+{
+	if (!rateRefusal.empty() && isobus::SystemTiming::time_expired_ms(rateRefusedMs, RATE_REFUSAL_MS))
+	{
+		rateRefusal.clear();
+	}
+	const RateAssignmentSnapshot snapshot = tcServer->get_rate_assignments(vtUnits);
+	const RateAssignmentRow *pressed = MaskRate == vtDataMask ? find_rate_row(snapshot, ratePressed) : nullptr;
+	if (!pressed || pressed->hint.empty())
+	{
+		ratePressed = RateAssignmentRow();
+	}
+	const RatePage view = compute_rate_page(snapshot, ratePage, rateRefusal, pressed ? pressed->hint : std::string());
+	ratePage = view.page;
+	rateShown.resize(RATE_ROWS_PER_PAGE);
+	for (std::uint16_t i = 0; i < RATE_ROWS_PER_PAGE; ++i)
+	{
+		if (i >= view.rows.size())
+		{
+			if (vtCommands->shown(RateRow0 + i, false))
+			{
+				rateShown[i] = RateAssignmentRow();
+			}
+			continue;
+		}
+		const RateRowText &row = view.rows[i];
+		bool ok = vtCommands->shown(RateRow0 + i, true);
+		ok &= vtCommands->string(RateElement0 + i, row.element, RateElement0_LEN);
+		ok &= vtCommands->string(RateType0 + i, row.type, RateType0_LEN);
+		ok &= vtCommands->string(RateSource0 + i, row.source, RateSource0_LEN);
+		ok &= vtCommands->string(RateNow0 + i, row.now, RateNow0_LEN);
+		if (ok)
+		{
+			rateShown[i] = snapshot.rows[view.page * RATE_ROWS_PER_PAGE + i];
+		}
+	}
+	vtCommands->string(RateWarning, view.warning, RateWarning_LEN);
+	vtCommands->string(RatePageText, std::to_string(view.page + 1) + " / " + std::to_string(view.pages), RatePageText_LEN);
+	vtCommands->shown(RatePaging, view.pages > 1);
+	vtCommands->shown(RateAskAgainGroup, view.canAskAgain);
 }
 
 void Application::update_vt_devices(const UiStatus &status, ClientMap &clients, const ClientState *implement)

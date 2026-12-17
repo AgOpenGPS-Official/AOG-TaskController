@@ -24,6 +24,31 @@ After installing the desired release of AOG-TaskController, you can run it direc
 
 ![how-to](resources/agopengps-howto.png)
 
+## Supported CAN adapters
+
+AgIO passes the adapter and channel to AOG-TaskController as `--can_adapter=<name> --can_channel=<channel>`. You can also start AOG-TaskController by hand with these options.
+
+| `--can_adapter` | Hardware | `--can_channel` | Platforms |
+| --- | --- | --- | --- |
+| `peak-pcan` | PEAK-System PCAN-USB | Channel number, 1 to 16 | Windows |
+| `innomaker-usb2can` | InnoMaker USB2CAN | Channel number, 1 to 2 | Windows |
+| `rusoku-toucan` | Rusoku TouCAN | Channel number | Windows |
+| `sys-tec-usb2can` | SYS TEC USB-CANmodul | Channel number | Windows |
+| `candlelight` (or `gs_usb`) | candleLight / gs_usb firmware adapters | Adapter number, 1 = the first one found | Windows |
+| `proemion` | Proemion CANlink Wi-Fi CAN devices | The device's IP address or host name, with an optional `:port` | Windows, Linux |
+| `socketcan` | Any SocketCAN interface | Interface name, default `can0` | Linux |
+
+### Proemion CANlink
+
+The `proemion` adapter talks to a Proemion CANlink device over TCP, so it needs no driver on the PC. The PC and the device must be on the same network, for example the device's own Wi-Fi.
+
+- `--can_channel` is the device's IP address or host name, for example `192.168.1.1`. Without a port, port 30000 is used. To use another port, add it after a colon, for example `192.168.1.1:30002`.
+- AOG-TaskController sets the device's CAN bus to 250 kbit/s, the ISOBUS bit rate, when it connects.
+
+```bash
+AOG-TaskController --can_adapter=proemion --can_channel=192.168.1.1
+```
+
 ## Raising tickets
 
 Open %APPDATA% folder in explorer.
@@ -98,6 +123,7 @@ The application logs the detected VT version, screen size, softkey dimensions, a
 - **Maximum Booms:** 1
 - **Maximum Sections:** 64 (supports both individual sections and zone-based control)
 - **Section Control:** Generation 1 (TC-SC) with support for DDI 160/161/290
+- **Track Control:** Level 1 — negotiates the level with the implement (DDI 505/506) and switches its track control on and off (DDI 515) together with AgOpenGPS's Auto command
 
 ### Guidance data sent to implements
 

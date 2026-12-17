@@ -35,6 +35,16 @@ enum SectionState : std::uint8_t
 	NOT_INSTALLED = 3 ///< Section is not installed
 };
 
+/// @brief Track control levels, as the bits an implement sets in DDI 505 for the levels it supports.
+/// Only Level 1 is implemented by the TC.
+enum class TrackControlLevel : std::uint8_t
+{
+	None = 0,
+	Level1 = 1,
+	Level2 = 2,
+	Level3 = 4
+};
+
 /// @brief A rate element's prescription state (see PROTOCOL.md "Channel states, per element")
 enum class RxState : std::uint8_t
 {
@@ -46,6 +56,80 @@ enum class RxState : std::uint8_t
 	Default = 5, ///< RC's OffMap command (0xF2 [158][2], an RC value, not ISO 158 = 2): 158 kept at 1, the live default rate with 287 = 2
 	Blocked = 6, ///< Wants the implement's own rate, but another element holds their shared 158 at 1: its default rate, else the last rate
 	NotReleased = 7 ///< The implement answered 1 or 2 to the 158 = 0 for it: rate as Blocked; ends with a later 0 or 3 from the implement
+};
+
+/// @brief How a rate element picks its rate source (the operator's choice, from a VT page or RateController)
+enum class RateAssignMode : std::uint8_t
+{
+	Auto = 0, ///< The only in-use source of the element's type; none when there are zero or two or more
+	Source = 1, ///< The source the operator chose, while it is in use and of the element's type
+	None = 2 ///< No source: the implement uses its own rate
+};
+
+/// @brief Why an element on Auto has no source although sources are in use (Auto never puts two elements of one type
+/// on one source, on any connected implement), or will lose the one it keeps while its implement is applying
+enum class AutoBlock : std::uint8_t
+{
+	None = 0, ///< Not blocked: resolved, or no in-use source of its type
+	SeveralSources = 1, ///< Two or more in-use sources of its type: the operator chooses
+	SameTypeAuto = 2, ///< Another element of its type, on any implement, is on Auto too: the operator chooses
+	SourceTaken = 3, ///< The only source of its type is the chosen source of another element
+	Settling = 4 ///< RateController has just started or come back: not matched until its channels are known
+};
+
+/// @brief A rate source a page can offer (today RateController's products)
+struct RateSourceInfo
+{
+	std::uint8_t id = 0; ///< 1 to MyTCServer::MAX_RATE_CHANNELS
+	std::string name; ///< As the source names it
+	std::uint16_t ddi = 0; ///< Its rate DDI (1, 6 or 11), 0 = not in use
+	bool hasSetpoint = false; ///< A setpoint is flowing (VR on, not lost)
+	std::int32_t setpoint = 0; ///< Last setpoint, raw in ddi's unit
+};
+
+/// @brief One implement rate element as a rate source page shows it. The texts are for the operator and name no
+/// particular rate source or make, so any page shows the same words.
+struct RateAssignmentRow
+{
+	std::uint64_t clientName = 0; ///< The implement's NAME
+	std::uint8_t clientIndex = 0; ///< 1-based position among connected implements
+	std::uint16_t elementNumber = 0;
+	std::uint16_t ddi = 0;
+	std::string designator;
+	std::string label; ///< The designator, with "(n)" for the implement when more than one is connected
+	RateAssignMode mode = RateAssignMode::Auto;
+	std::uint8_t source = 0; ///< The chosen source when mode is Source
+	std::uint8_t resolved = 0; ///< The source driving it now, 0 = none
+	std::uint8_t autoCandidates = 0; ///< In-use sources of its type (Auto picks one only when this is 1)
+	AutoBlock autoBlock = AutoBlock::None; ///< On Auto with no source: why. With resolved != 0: the source is kept only while applying
+	std::string takenBy; ///< SourceTaken: the label of the element that has the source
+	RxState rxState = RxState::Off;
+	bool noReply = false; ///< Refused because its 158 got no reply
+	bool rxError = false; ///< Refused with 158 = 2 (error) from the implement
+	bool heldRate = false; ///< Blocked or NotReleased without a default rate: the implement holds the last rate
+	bool notInstalled = false; ///< Its 158 reports 3: the product is disabled on the implement
+	bool applying = false; ///< Its implement has a section or its work state on: a change of source is refused
+	bool canAskAgain = false; ///< Refused or no reply, with a rate to ask for: ask_again() acts on it
+	std::string now; ///< What it is on, e.g. "Map 120 kg/ha", "Default 100 kg/ha", "Own rate", "Refused", "--"
+	std::string hint; ///< What happened and what to do, prefixed with the label; also the setup problems "<label>: Source n not available", "<label>: choose a source" and "<label>: Source n already feeds <label>"; empty in normal states
+};
+
+/// @brief Everything a rate source page needs, copied under the clients lock
+struct RateAssignmentSnapshot
+{
+	std::uint32_t generation = 0; ///< Changes whenever a source or row changes: redraw only then
+	std::vector<RateSourceInfo> sources; ///< Every source slot, in use or not
+	std::vector<RateAssignmentRow> rows;
+	std::string warning; ///< The first that applies: a row's hint, "Source n not available", "choose a source", "No implement rate elements"; empty = none
+};
+
+/// @brief Result of an operator's assignment change
+enum class RateAssignResult : std::uint8_t
+{
+	Done = 0,
+	Unchanged = 1,
+	Applying = 2, ///< Refused: the implement is applying (a section or its work state on)
+	NotFound = 3 ///< The implement or element is gone, or the choice is not valid
 };
 
 /// @brief One DDI 158 on the implement, shared by every rate element under it (often one per bin, or one on the boom for
@@ -119,6 +203,8 @@ struct RateElement
 	std::int32_t defaultRate = 0; ///< In the rate DDI's unit
 	std::uint16_t defaultElement = 0; ///< The element of a default rate held as process data (requested), when liveDefault
 	bool liveDefault = false; ///< The default rate is process data the TC asked for (element 0 is a valid element, so not defaultElement != 0)
+	std::uint32_t defaultFirstAskMs = 0; ///< When the TC first asked for the live default, 0 = not yet: asked again until it arrives
+	std::uint32_t defaultAskMs = 0; ///< When the TC last asked for it (every 1 s for 10 s, then every 10 s)
 
 	// how the implement presents its rate (the setpoint's DVP), for RateController's units
 	float dvpScale = 0.0f; ///< Shown value = raw x this; 0 = no DVP
@@ -129,6 +215,11 @@ struct RateElement
 	std::uint8_t rxWanted = 0; ///< What this element wants: 1 the TC's rate, 0 the implement's own rate (its 158 group decides what is sent)
 	bool heldRate = false; ///< Blocked or NotReleased without a default rate: the implement holds the last rate
 	bool no158Last = false; ///< No 158 and no default rate, handed back or RC lost: no setpoint sent, the implement keeps the last rate
+
+	// rate source assignment, stored per implement in <NAME>/rate_assignments.json
+	RateAssignMode assignMode = RateAssignMode::Auto;
+	std::uint8_t assignSource = 0; ///< The chosen source when assignMode is Source
+	bool autoHeld = false; ///< On Auto, keeping its channel only because its implement is applying: matched again once it stops
 };
 
 /// @brief What one rate channel's elements report, for RateController (PGN 0xF5)
@@ -157,7 +248,7 @@ namespace RateChannelState
 	constexpr std::uint8_t NotReleased = 0x02; ///< The implement answered 1 or 2 to its 158 = 0
 	constexpr std::uint8_t HeldRate = 0x04; ///< A Blocked or NotReleased element has no default rate and holds the last rate
 	constexpr std::uint8_t No158LastRate = 0x08; ///< An element without 158 or a default rate keeps the TC's last rate
-	constexpr std::uint8_t ShareKept = 0x10; ///< An element with a share below 100% stays on the TC's rate
+	// 0x10 was ShareKept (shares removed): not sent
 	constexpr std::uint8_t Confirming = 0x20; ///< A 158 command is waiting for its answer
 } // namespace RateChannelState
 
@@ -174,6 +265,8 @@ public:
 	void set_element_number_for_section(std::uint8_t section, std::uint16_t elementNumber);
 	bool try_get_section_for_element(std::uint16_t elementNumber, std::uint8_t &section) const;
 	bool is_any_section_setpoint_on() const;
+	/// @brief A section reports on, or the implement's actual work state is on: a change of rate source is refused
+	bool is_applying() const;
 	bool get_setpoint_work_state() const;
 	void set_setpoint_work_state(bool state);
 	bool get_actual_work_state() const;
@@ -209,8 +302,14 @@ public:
 	std::map<std::uint16_t, RxGroup> &get_rx_groups();
 	/// @brief The implement's DDI 287 groups by the element that has the 287 (cleared with the rate elements)
 	std::map<std::uint16_t, SourceGroup> &get_source_groups();
-	/// @brief Subscriptions found with the rate elements, waiting for RateController: none are sent without it (cleared with the rate elements)
+	/// @brief Subscriptions found with the rate elements, waiting for RateController: none are sent without it (cleared with the rate elements).
+	/// The measurements stay after sending, to be sent again; the one-time requests are removed.
 	std::vector<RateSubscription> &get_rate_subscriptions();
+	/// @brief The section and track control measurements sent to the implement, sent again when the task totals active bit changes
+	std::vector<RateSubscription> &get_measurement_subscriptions();
+	/// @brief Stored rate source choices (JSON text) for elements the pool doesn't have now: written back with every save, so
+	/// a tank removed and added later comes back with its choice, not Auto (cleared with the rate elements)
+	std::vector<std::string> storedAbsentAssignments;
 	/// @brief The rate elements' subscriptions have been sent (RateController was heard)
 	bool rateSubscribed = false;
 	/// @brief Every rate element's match was reported to AOG once RateController's channels were known
@@ -230,6 +329,19 @@ public:
 	/// last one announced to this client, and remembers the new values.
 	/// @returns The sequence number to announce.
 	std::uint32_t update_guidance_track_sequence(std::int32_t trackNumber, std::uint32_t referenceLineId);
+
+	// Track control level negotiation. The implement reports the levels it supports in DDI 505,
+	// the TC answers by writing the level it wants to use to DDI 506, and the implement's echo of
+	// that completes the negotiation.
+	int get_supported_track_control_levels() const;
+	void set_supported_track_control_levels(int levels);
+	/// @brief The level last written to DDI 506, none before the first write.
+	std::optional<std::int32_t> get_written_track_control_level() const;
+	void set_written_track_control_level(std::int32_t level);
+	bool are_track_control_ddis_mapped() const;
+	void mark_track_control_ddis_mapped();
+	bool is_track_negotiation_complete() const;
+	void set_track_negotiation_complete(bool complete);
 
 private:
 	isobus::DeviceDescriptorObjectPool pool; ///< The device descriptor object pool (DDOP) for the TC
@@ -252,10 +364,15 @@ private:
 	std::int32_t lastSentTrackNumber = 0; ///< Last track number announced, for DDI 507 change detection
 	std::uint32_t lastSentReferenceLineId = 0; ///< Last reference line ID announced, for DDI 507 change detection
 	std::uint32_t guidanceTrackSequenceNumber = 0; ///< Per-client DDI 507 sequence number
+	int supportedTrackControlLevels = 0; ///< Raw DDI 505 bitmask from the implement (bit 0 = Level 1, bit 1 = Level 2, bit 2 = Level 3)
+	std::optional<std::int32_t> writtenTrackControlLevel; ///< The level last written to DDI 506; written again when the answer to DDI 505 changes
+	bool trackNegotiationComplete = false; ///< Whether the implement confirmed the level written to DDI 506
+	bool trackControlDdisMapped = false; ///< Whether DDI 505/506/515 were mapped and subscribed to; independent of sections
 	std::vector<RateElement> rateElements; ///< Elements with a settable rate DDI (an element may appear more than once)
 	std::map<std::uint16_t, RxGroup> rxGroups; ///< DDI 158 groups, by the element that has the 158
 	std::map<std::uint16_t, SourceGroup> sourceGroups; ///< DDI 287 groups, by the element that has the 287
 	std::vector<RateSubscription> rateSubscriptions; ///< See get_rate_subscriptions()
+	std::vector<RateSubscription> measurementSubscriptions; ///< See get_measurement_subscriptions()
 	std::vector<std::int32_t> sectionWidthsMm; ///< Each section's DDOP width, mm, 0 = not given
 	double fallbackAreaM2 = 0.0; ///< Width x speed x time since the implement connected (no DDI 116)
 	std::uint32_t fallbackAreaMs = 0; ///< When the fallback area was last counted, 0 = never
@@ -345,6 +462,10 @@ public:
 	/// @param name RateController's product name, for the log
 	void update_rate_channel_info(std::uint8_t channel, std::uint16_t ddi, const std::string &name);
 
+	/// @brief RateController has restarted (its messages come from a new port): its channels are learned again before an Auto
+	/// element gets a source. A restart after RATE_TIMEOUT_MS of silence is seen without this.
+	void on_rate_controller_restarted();
+
 	/// @brief Returns (and clears) the element-to-channel changes since the last call, for AOG's hardware message
 	std::vector<std::string> take_rate_messages();
 
@@ -352,6 +473,31 @@ public:
 	/// that just lost its elements (elements 0, flags 0). Call about once a second; also requests totals that
 	/// the implement only sends on request.
 	std::vector<RateChannelActuals> get_rate_channel_actuals();
+
+	/// @brief The rate sources and every implement's rate elements, for a rate source page and RateController's list
+	/// @param vtUnits The VT's Language Command byte 4 (mass bits 0-1, volume 2-3, area 4-5) for the rates in the
+	/// rows' texts; 0xFF = metric
+	RateAssignmentSnapshot get_rate_assignments(std::uint8_t vtUnits = 0xFF);
+
+	/// @brief The operator's rate source choice for one element. A change is refused while the implement is applying.
+	/// Saved to the implement's rate_assignments.json and re-matched at once.
+	RateAssignResult set_rate_assignment(std::uint64_t clientName, std::uint16_t elementNumber, std::uint16_t ddi, RateAssignMode mode, std::uint8_t source);
+
+	/// @brief The operator's words for a result of set_rate_assignment; empty for Done and Unchanged
+	static std::string rate_assign_result_text(RateAssignResult result);
+
+	/// @brief A fresh request for prescription control (158 = 1) for one element that refused or didn't reply, as
+	/// RateController's "Ask again" (ISO: an implement may leave prescription control by itself, never come back by
+	/// itself). Off the map it goes to its default rate. Returns false when the element can't be asked (see canAskAgain).
+	bool ask_again(std::uint64_t clientName, std::uint16_t elementNumber, std::uint16_t ddi);
+
+	/// @brief ask_again for every element that refused or didn't reply. Returns how many were asked.
+	std::size_t ask_again_all();
+
+	/// @brief A rate for the operator, e.g. "120 kg/ha" or "12.5 gal/ac", in the VT's units
+	/// @param ddi The rate setpoint DDI (1, 6 or 11) the raw value is in (mm3/m2, mg/m2, count/m2)
+	/// @param vtUnits As get_rate_assignments
+	static std::string format_rate(std::uint16_t ddi, std::int32_t value, std::uint8_t vtUnits);
 
 	/// @brief The tractor's ground speed from AOG (PGN 242 DDI 397), mm/s, for the area of implements without DDI 116
 	void set_ground_speed_mm_s(std::int32_t speedMmPerSecond);
@@ -402,6 +548,7 @@ private:
 		bool infoReceived = false; ///< Channel info (PGN 0xF4) has arrived at least once
 		std::uint16_t infoDdi = 0; ///< The channel's type from its info, 0 = not in use
 		std::string name; ///< RateController's product name from the channel info
+		bool infoFresh = false; ///< Channel info has arrived since RC was heard or came back (see rcSettling)
 	};
 
 	/// @brief The channel's type for matching: from its info once that has arrived, else from its setpoints (older senders)
@@ -439,6 +586,13 @@ private:
 	/// @brief Sends the element's own rate value: the channel's setpoint (STARTING / ACTIVE) or its default rate (DEFAULT,
 	/// FALLBACK, BLOCKED / NOT_RELEASED with a default); nothing else
 	void send_element_rate(std::shared_ptr<isobus::ControlFunction> client, const RateElement &element);
+	/// @brief Asks the implement for an element's live default rate (DDI 3 / 8 / 13) and notes when, so update_default_requests
+	/// asks again until it arrives (an implement may not answer just after its pool is activated). Caller must hold clientsMutex.
+	void ask_default_rate(std::shared_ptr<isobus::ControlFunction> client, RateElement &element);
+	/// @brief Asks again, every 1 s for DEFAULT_ASK_FAST_MS and then every 10 s, for each live default asked for and not yet
+	/// arrived, while RC is heard. Caller must hold clientsMutex.
+	void update_default_requests(std::shared_ptr<isobus::ControlFunction> client, ClientState &state, std::uint32_t now);
+	static constexpr std::uint32_t DEFAULT_ASK_FAST_MS = 10000; ///< Live default asked for every 1 s this long, then every 10 s (logged once)
 	/// @brief The 158 group of an element's 158: 158 = 1 while any member wants RC's rate (not REFUSED), 0 once none does,
 	/// sent only on a change (or freshRequest) and then confirmed. Members that want the implement's own rate while it stays
 	/// 1 are BLOCKED (their default rate, else the last rate); when it goes 0 they are OFF. Caller must hold clientsMutex.
@@ -457,12 +611,42 @@ private:
 	void find_rx_ddis(std::shared_ptr<isobus::ControlFunction> client, ClientState &state, RateElement &element);
 	static std::string rate_element_text(const RateElement &element);
 
+	/// @brief The source an element follows under its assignment: Auto = the only in-use source of its type, while no
+	/// other element of its type on any connected implement is on Auto or has chosen that source; Source = the chosen
+	/// one while in use and of its type; None = 0. owner = the element's implement (to skip the element itself);
+	/// block and blocker (the other element's label) say why an Auto element has none. While its implement is applying, an
+	/// Auto element keeps the channel it is on (block then says why it will lose it), unless another element has chosen
+	/// that channel. Caller must hold clientsMutex.
+	std::uint8_t resolve_rate_source(const ClientState &owner, const RateElement &element, std::uint8_t &autoCandidates, std::string &sameType, AutoBlock &block, std::string &blocker) const;
+	/// @brief An element's label as the rate page shows it: the designator, with "(n)" for its implement when more than
+	/// one is connected (n by NAME order). Caller must hold clientsMutex.
+	std::string rate_element_label(const ClientState &owner, const RateElement &element) const;
+	/// @brief Every implement's elements matched again, after an implement came or went (the Auto rule looks at all of them)
+	void match_rate_elements_after_client_change();
+	/// @brief Reads <NAME>/rate_assignments.json into the client's rate elements. A stored choice whose element is gone
+	/// or whose rate DDI changed is dropped (back to Auto), logged, and the file rewritten. Caller must hold clientsMutex.
+	void load_rate_assignments(std::uint64_t clientName, ClientState &state);
+	/// @brief Writes the client's non-Auto choices to <NAME>/rate_assignments.json. Caller must hold clientsMutex.
+	void save_rate_assignments(std::uint64_t clientName, const ClientState &state);
+	/// @brief Whether ask_again can act on the element: refused or no reply, its channel's VR on and a rate to ask for
+	bool can_ask_again(ClientState &state, const RateElement &element) const;
+	/// @brief ask_again for one element; see can_ask_again. Caller must hold clientsMutex.
+	bool ask_again_element(std::shared_ptr<isobus::ControlFunction> client, ClientState &state, RateElement &element);
+	/// @brief A row's "Now" and hint texts. Caller must hold clientsMutex.
+	void rate_row_texts(ClientState &state, const RateElement &element, RateAssignmentRow &row, std::uint8_t vtUnits);
+
 	/// @brief Sends every condensed setpoint block and DDI 289, even when unchanged (ISO 11783-10 F.3.5.3 b)
 	void send_all_section_setpoint_states(std::shared_ptr<isobus::ControlFunction> client);
+	/// @brief Maps DDI 505/506/515 to their elements and subscribes to them. Caller must hold clientsMutex.
+	void map_track_control_ddis(std::shared_ptr<isobus::ControlFunction> client, ClientState &state);
 	void send_section_setpoint_states(std::shared_ptr<isobus::ControlFunction> client, std::uint8_t ddiOffset, bool forceWorkState = false);
 	void send_section_control_state(std::shared_ptr<isobus::ControlFunction> client, bool enabled);
-	/// @brief Sets the local auto/manual flag and commands DDI 160 if the client supports it. Caller must hold clientsMutex.
+	/// @brief Sets the local auto/manual flag and commands DDI 160 if the client supports it, and DDI 515 through
+	/// apply_track_control_state(). Caller must hold clientsMutex.
 	void apply_section_control_state(std::shared_ptr<isobus::ControlFunction> client, ClientState &state, bool enabled);
+	/// @brief Writes the track control state (DDI 515) when the client agreed on a track control level and declares
+	/// that DDI. It follows section control: AOG's Auto drives both. Caller must hold clientsMutex.
+	void apply_track_control_state(std::shared_ptr<isobus::ControlFunction> client, ClientState &state, bool enabled);
 	/// @brief Whether AOG's last section demand is newer than SECTION_DEMAND_TIMEOUT_MS. Caller must hold clientsMutex.
 	bool is_section_demand_current() const;
 	/// @brief Sends the sections that differ from demand (missing entries count as off). Caller must hold clientsMutex.
@@ -472,10 +656,15 @@ private:
 	std::map<std::shared_ptr<isobus::ControlFunction>, ClientState> clients;
 	std::map<std::shared_ptr<isobus::ControlFunction>, std::deque<std::vector<std::uint8_t>>> uploadedPools;
 	bool quiet = false; ///< See set_quiet(). Guarded by clientsMutex
+	bool lastTaskTotalsActive = false; ///< The task totals active bit last seen. Guarded by clientsMutex
+	std::optional<std::uint32_t> statusSentBeforeTotalsChange; ///< The stack's last TC Status time when the bit changed; once a newer one went out, the implements have seen the change. Guarded by clientsMutex
 	bool rcHeard = false; ///< RateController has sent something (0xF2 / 0xF4): rate subscriptions and messages start
 	std::uint32_t rcHeardMs = 0; ///< When it was first heard
 	static constexpr std::uint32_t RC_INFO_SETTLE_MS = 2500; ///< RC sends every channel's info within 2 s: then each element's match is reported
-	bool desiredSectionControlEnabled = false; ///< Applied to implements when they connect; follows AOG's ISOBUS SC button. Guarded by clientsMutex
+	std::uint32_t rcLastHeardMs = 0; ///< When RateController last sent anything
+	bool rcSettling = false; ///< RC was just heard or came back: until every channel's info has come (or RC_INFO_SETTLE_MS), an Auto element gets no new source. Guarded by clientsMutex
+	std::uint32_t rcSettlingMs = 0; ///< When rcSettling started
+	bool desiredSectionControlEnabled = false; ///< Applied to implements when they connect; follows AOG's ISOBUS SC button. Also drives track control (DDI 515). Guarded by clientsMutex
 	bool sectionControlOnConnect = false; ///< Whether desiredSectionControlEnabled is applied on connect at all. Guarded by clientsMutex
 
 	static constexpr std::uint32_t SECTION_DEMAND_TIMEOUT_MS = 2000; ///< AOG sends PGN 229 every frame while a field is open
@@ -491,9 +680,20 @@ private:
 	std::array<std::int32_t, MAX_RATE_CHANNELS> widthLoggedMm{}; ///< Width at the last width / area log line
 	std::array<std::int32_t, MAX_RATE_CHANNELS> areaLoggedM2{}; ///< Area at the last width / area log line
 	std::array<std::uint32_t, MAX_RATE_CHANNELS> widthAreaLoggedMs{}; ///< When the last width / area log line was written
+	std::uint32_t assignmentGeneration = 0; ///< See RateAssignmentSnapshot::generation. Guarded by clientsMutex
+	std::map<std::uint8_t, std::string> assignmentSignatures; ///< The last snapshot's content for each vtUnits, to see a change. Guarded by clientsMutex
 
 	/// @brief Notes that RateController is there (call from each of its messages, quiet or not). Caller must hold clientsMutex.
 	void note_rc_heard();
+	/// @brief RC was just heard or came back: what is known of its channels may be old. Caller must hold clientsMutex.
+	void start_rc_settling();
+	/// @brief RC's channels are known: forgets those it no longer announces and matches again. Caller must hold clientsMutex.
+	void finish_rc_settling();
+	/// @brief Sends every client its measurement commands again once a TC Status with a changed task totals active bit
+	/// went out: clients stop all measurements then (ISO 11783-10 6.8 d). Caller must hold clientsMutex.
+	void resend_measurements_after_totals_change();
+	/// @brief Sends one subscription the way its kind says
+	void send_subscription(std::shared_ptr<isobus::ControlFunction> client, const RateSubscription &subscription);
 	/// @brief Once RateController is heard: sends a client's rate subscriptions, and reports every element's match once RC's
 	/// channels are known. Called at activation and every update. Caller must hold clientsMutex.
 	void update_rate_subscriptions(std::shared_ptr<isobus::ControlFunction> client, ClientState &state);
