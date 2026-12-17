@@ -1131,6 +1131,27 @@ void MyTCServer::on_client_version_received(std::shared_ptr<isobus::ControlFunct
 
 static bool is_geometry_ddi(std::uint16_t ddi);
 
+std::shared_ptr<isobus::task_controller_object::DeviceElementObject> boom_of_section(isobus::DeviceDescriptorObjectPool &pool,
+                                                                                     std::shared_ptr<isobus::task_controller_object::DeviceElementObject> section)
+{
+	using isobus::task_controller_object::DeviceElementObject;
+	auto current = section;
+	for (int depth = 0; current && depth < 8; depth++)
+	{
+		const auto parent = std::dynamic_pointer_cast<DeviceElementObject>(pool.get_object_by_id(current->get_parent_object()));
+		if (!parent || parent == current)
+		{
+			return nullptr;
+		}
+		if (DeviceElementObject::Type::Device == parent->get_type())
+		{
+			return (current == section) ? parent : current;
+		}
+		current = parent;
+	}
+	return nullptr;
+}
+
 void MyTCServer::on_process_data_acknowledge(std::shared_ptr<isobus::ControlFunction> partner,
                                              std::uint16_t dataDescriptionIndex,
                                              std::uint16_t elementNumber,

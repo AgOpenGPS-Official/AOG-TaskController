@@ -444,6 +444,12 @@ private:
 /// @returns The value to use
 std::int32_t read_geometry_value(std::uint16_t ddi, std::int32_t value);
 
+/// @brief The boom a section belongs to: the top-level element under the device, or the device itself when the
+/// section hangs on it directly (the PSD, the Kverneland plough)
+/// @returns nullptr when the section's parents don't lead to a device
+std::shared_ptr<isobus::task_controller_object::DeviceElementObject> boom_of_section(isobus::DeviceDescriptorObjectPool &pool,
+                                                                                     std::shared_ptr<isobus::task_controller_object::DeviceElementObject> section);
+
 class MyTCServer : public isobus::TaskControllerServer
 {
 public:

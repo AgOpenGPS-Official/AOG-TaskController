@@ -3339,3 +3339,23 @@ TEST(GeometryRequests, OffsetSentAsSixteenBitsIsReadWithItsSign)
 	EXPECT_EQ(65536, read_geometry_value(134, 65536));
 	EXPECT_EQ(63536, read_geometry_value(67, 63536));
 }
+
+// Sections on the device itself (the PSD) are one boom: the device. Sections under a sub-boom belong to the
+// top-level boom (the spreader).
+TEST(GeometryRequests, BoomOfSection)
+{
+	using Element = isobus::task_controller_object::DeviceElementObject;
+	isobus::DeviceDescriptorObjectPool pool(3);
+	const std::array<std::uint8_t, 7> localization = { 'e', 'n', 0x50, 0x00, 0x55, 0x55, 0xFF };
+	ASSERT_TRUE(pool.add_device("Test", "1.0", "1", "TEST1", localization, {}, 0));
+	ASSERT_TRUE(pool.add_device_element("Device", 0, 0, Element::Type::Device, 1));
+	ASSERT_TRUE(pool.add_device_element("Section", 1, 1, Element::Type::Section, 2));
+	ASSERT_TRUE(pool.add_device_element("Boom", 2, 1, Element::Type::Function, 3));
+	ASSERT_TRUE(pool.add_device_element("Sub-boom", 3, 3, Element::Type::Function, 4));
+	ASSERT_TRUE(pool.add_device_element("Section", 4, 4, Element::Type::Section, 5));
+	const auto element = [&pool](std::uint16_t id) { return std::dynamic_pointer_cast<Element>(pool.get_object_by_id(id)); };
+	ASSERT_TRUE(boom_of_section(pool, element(2)));
+	EXPECT_EQ(1, boom_of_section(pool, element(2))->get_object_id());
+	ASSERT_TRUE(boom_of_section(pool, element(5)));
+	EXPECT_EQ(3, boom_of_section(pool, element(5))->get_object_id());
+}
