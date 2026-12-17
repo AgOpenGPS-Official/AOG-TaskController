@@ -100,6 +100,9 @@ private:
 	void process_vt_events();
 	void handle_vt_soft_key(std::uint16_t objectID);
 	void handle_vt_numeric_value(std::uint16_t objectID, std::uint32_t value);
+	/// @brief Moves the source of a rate page row to the next choice of the cycle
+	/// @param row the row as the operator saw it, 0 to RATE_ROWS_PER_PAGE - 1
+	void change_rate_source(std::size_t row);
 	void try_start_vt_client();
 	void handle_vt_disconnected();
 	void log_vt_capabilities();
@@ -125,6 +128,8 @@ private:
 	/// @param sections the number of sections to lay out, at most 64
 	void layout_vt_bars(std::uint8_t sections);
 	void update_vt_events();
+	/// @brief Sends the rows, warning and paging of the rate page, and remembers the rows sent
+	void update_vt_rate();
 	void update_vt_devices(const UiStatus &status, ClientState *implement, const std::shared_ptr<isobus::ControlFunction> &implementCF);
 	void update_vt_settings();
 
@@ -261,6 +266,11 @@ private:
 	std::uint32_t lastBarUpdateMs = 0;
 	bool alarmShown = false;
 	bool alarmRaisedThisLoss = false;
+	std::size_t ratePage = 0;
+	std::vector<RateAssignmentRow> rateShown; ///< The rows as last sent, so a press acts on the row the operator saw
+	RateAssignmentRow ratePressed; ///< The row whose hint the operator asked for, ddi 0 when none
+	std::string rateRefusal; ///< Why the last source change was refused, empty when it wasn't
+	std::uint32_t rateRefusedMs = 0;
 	SectionMismatchTracker mismatchTracker;
 	EventList events;
 	bool aogSeen = false;

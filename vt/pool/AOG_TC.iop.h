@@ -117,6 +117,7 @@
 #define KeyAlarmHome 5006
 #define KeyAllOff 5007
 #define SoftKeyMaskMain 4000
+#define SoftKeyMaskRate 4001
 #define SoftKeyMaskAlarm 4100
 #define MaskHome 1000
 #define MaskSettings 1001
@@ -125,6 +126,21 @@
 #define MaskEvents 1004
 #define MaskAlarm 1100
 #define WorkingSet 0
+#define RateElement0 10464
+#define RateType0 10472
+#define RateSource0 10480
+#define RateNow0 10488
+#define RateElementButton0 10496
+#define RateSourceButton0 10504
+#define RateRow0 10512
+#define RatePrev 10521
+#define RateNext 10523
+#define RatePageText 10524
+#define RatePaging 10525
+#define RateAskAgain 10527
+#define RateAskAgainGroup 10528
+#define RateWarning 10529
+#define MaskRate 1005
 
 #define HeaderStatus_LEN 10
 #define ProblemText_LEN 175
@@ -161,12 +177,20 @@
 #define SetAbout2_LEN 56
 #define SetHint_LEN 56
 #define AlarmText_LEN 259
+#define RateElement0_LEN 19
+#define RateType0_LEN 19
+#define RateSource0_LEN 17
+#define RateNow0_LEN 34
+#define RatePageText_LEN 7
+#define RateWarning_LEN 168
 
 #define ProblemText_COLS 35
 #define HomeHint_COLS 56
 #define SectionsOffset_COLS 27
 #define SectionsHint_COLS 56
 #define AlarmText_COLS 37
+#define RateNow0_COLS 17
+#define RateWarning_COLS 56
 
 #define HomeSlot0_COUNT 64
 #define SectionsSlot0_COUNT 64
@@ -177,3 +201,10 @@
 #define EventTitle0_COUNT 8
 #define EventDetail0_COUNT 8
 #define EventActive0_COUNT 8
+#define RateElement0_COUNT 8
+#define RateType0_COUNT 8
+#define RateSource0_COUNT 8
+#define RateNow0_COUNT 8
+#define RateElementButton0_COUNT 8
+#define RateSourceButton0_COUNT 8
+#define RateRow0_COUNT 8
