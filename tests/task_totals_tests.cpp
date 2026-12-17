@@ -271,6 +271,22 @@ TEST_F(TaskTotalsTest, TotalsThatAnswerAreRequestedFirst)
 	EXPECT_FALSE(last_task().periods.back().stop.empty());
 }
 
+TEST_F(TaskTotalsTest, AMissedTotalGetsItsTurnAgain)
+{
+	connect(SPRAYER, { { 1000, false }, { 1001, false }, { 116, false } });
+	implements[SPRAYER].unsupported = { 1000, 1001 };
+	taskTotals.set_open_field("North");
+	run(POLL_MS + 5000);
+	ASSERT_EQ(0, total(SPRAYER, 116));
+
+	implements[SPRAYER].unsupported = { 1000, 1001, 116 };
+	run(POLL_MS);
+	implements[SPRAYER].unsupported = { 1000, 1001 };
+	implements[SPRAYER].totals[116] = 800;
+	run(2 * POLL_MS);
+	EXPECT_EQ(800, total(SPRAYER, 116));
+}
+
 TEST_F(TaskTotalsTest, ALateAnswerIsStillAnAnswer)
 {
 	connect(SPRAYER, { { 1000, false }, { 1001, false }, { 1002, false }, { 1003, false } });
@@ -356,6 +372,69 @@ TEST_F(TaskTotalsTest, AnImplementBackWhilePausingIsAskedAgain)
 	run(2000);
 	EXPECT_EQ(7000, total(SPRAYER, 271));
 	EXPECT_FALSE(last_task().periods.back().stop.empty());
+}
+
+TEST_F(TaskTotalsTest, OnlyTheImplementThatIsBackIsAskedAgain)
+{
+	connect(SPRAYER, { { 116, false }, { 271, false } });
+	connect(SPREADER, { { 119, false } });
+	taskTotals.set_open_field("North");
+	run(5000);
+	taskTotals.set_open_field("");
+	run(TIMEOUT_MS + STEP_MS);
+	ASSERT_EQ(2u, times_sent(119).size());
+
+	connect(SPRAYER, { { 116, false }, { 271, false } });
+	run(2000);
+	EXPECT_EQ(3u, times_sent(116).size());
+	EXPECT_EQ(2u, times_sent(119).size());
+}
+
+TEST_F(TaskTotalsTest, NoFinalRequestGoesOutWhenItsAnswerCouldComeAfterTheClosing)
+{
+	std::vector<Total> totals;
+	for (std::uint16_t ddi = 1000; ddi < 2500; ddi++)
+	{
+		totals.push_back({ ddi, false });
+	}
+	connect(SPRAYER, totals);
+	taskTotals.set_open_field("North");
+	run(1000);
+	const std::uint32_t closedMs = nowMs;
+	taskTotals.set_open_field("");
+	run(TaskTotals::CLOSING_LIMIT_MS + 2000);
+
+	ASSERT_FALSE(sent.empty());
+	for (const Sent &s : sent)
+	{
+		if (s.timeMs >= closedMs)
+		{
+			EXPECT_LT(s.timeMs - closedMs, TaskTotals::CLOSING_LIMIT_MS - TIMEOUT_MS + STEP_MS);
+		}
+	}
+	EXPECT_FALSE(taskTotals.get_store().tasks[0].periods.back().stop.empty());
+}
+
+TEST_F(TaskTotalsTest, AnImplementThatKeepsReconnectingDoesntBlockTheNextField)
+{
+	connect(SPRAYER, { { 116, false } });
+	connect(SPREADER, { { 116, false } });
+	taskTotals.set_open_field("North");
+	run(5000);
+	implements[SPREADER].totals[116] = 300;
+	taskTotals.set_open_field("South");
+	for (std::uint32_t ms = 0; ms < TaskTotals::CLOSING_LIMIT_MS + 1000; ms += 1000)
+	{
+		connect(SPRAYER, { { 116, false } });
+		implements[SPRAYER].silent = true;
+		run(1000);
+	}
+
+	const TaskStore &store = taskTotals.get_store();
+	ASSERT_EQ(2u, store.tasks.size());
+	EXPECT_FALSE(store.tasks[0].periods.back().stop.empty());
+	EXPECT_EQ(300, store.tasks[0].periods.back().values.back().value);
+	EXPECT_TRUE(taskTotals.is_active());
 }
 
 TEST_F(TaskTotalsTest, AFieldClosedRightAwayIsPaused)

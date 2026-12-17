@@ -101,8 +101,11 @@ void TaskTotals::client_connected(std::uint64_t name, isobus::DeviceDescriptorOb
 	}
 	client.device = static_cast<std::size_t>(device - store.devices.begin());
 	device->xml = isoxml::device_xml(pool, name, client.device + 1);
-	clients[name] = std::move(client);
-	pauseQueued = false; // While Pausing, this one's final totals are still to be requested
+	Client &added = clients[name] = std::move(client);
+	if (phase == Phase::Pausing && pauseQueued)
+	{
+		queue_totals(added);
+	}
 }
 
 void TaskTotals::client_left(std::uint64_t name)
@@ -128,11 +131,11 @@ void TaskTotals::on_value(std::uint64_t name, std::uint16_t element, std::uint16
 	{
 		client.open.reset();
 	}
-	if (answer || listed->unanswered) // A late answer also shows that the implement is there
+	if (answer || listed->missed != 0) // A late answer also shows that the implement is there
 	{
 		client.unansweredInARow = 0;
 	}
-	listed->unanswered = false;
+	listed->missed = 0;
 	if (phase != Phase::Running && phase != Phase::Pausing)
 	{
 		return;
@@ -218,11 +221,7 @@ bool TaskTotals::step(std::uint32_t nowMs, std::vector<Message> &messages)
 			if (*wanted != store.tasks[task].field)
 			{
 				active = false;
-				for (auto &[name, client] : clients)
-				{
-					client.queue.clear();
-					client.open.reset();
-				}
+				clear_requests();
 				polling = false;
 				pauseQueued = false;
 				phase = Phase::Pausing;
@@ -242,6 +241,13 @@ bool TaskTotals::step(std::uint32_t nowMs, std::vector<Message> &messages)
 			{
 				queue_all();
 				pauseQueued = true;
+			}
+			if ((nowMs - phaseSinceMs) >= CLOSING_LIMIT_MS - RESPONSE_TIMEOUT_MS)
+			{
+				for (auto &[name, client] : clients)
+				{
+					client.queue.clear();
+				}
 			}
 			send_requests(nowMs, messages);
 			if (!all_idle())
@@ -311,14 +317,28 @@ void TaskTotals::finish_pause()
 	phase = Phase::Idle;
 }
 
+void TaskTotals::clear_requests()
+{
+	for (auto &[name, client] : clients)
+	{
+		client.queue.clear();
+		client.open.reset();
+	}
+}
+
+void TaskTotals::queue_totals(Client &client)
+{
+	client.unansweredInARow = 0;
+	client.queue.resize(client.totals.size());
+	std::iota(client.queue.begin(), client.queue.end(), std::size_t{ 0 });
+	std::stable_sort(client.queue.begin(), client.queue.end(), [&totals = client.totals](std::size_t a, std::size_t b) { return totals[a].missed < totals[b].missed; });
+}
+
 void TaskTotals::queue_all()
 {
 	for (auto &[name, client] : clients)
 	{
-		client.unansweredInARow = 0;
-		client.queue.resize(client.totals.size());
-		std::iota(client.queue.begin(), client.queue.end(), std::size_t{ 0 });
-		std::stable_partition(client.queue.begin(), client.queue.end(), [&totals = client.totals](std::size_t i) { return !totals[i].unanswered; });
+		queue_totals(client);
 	}
 }
 
@@ -328,7 +348,7 @@ void TaskTotals::send_requests(std::uint32_t nowMs, std::vector<Message> &messag
 	{
 		if (client.open && (nowMs - client.openSinceMs) >= RESPONSE_TIMEOUT_MS)
 		{
-			client.totals[*client.open].unanswered = true;
+			client.totals[*client.open].missed = ++client.lastMissed;
 			client.open.reset();
 			if (++client.unansweredInARow >= MAX_UNANSWERED)
 			{

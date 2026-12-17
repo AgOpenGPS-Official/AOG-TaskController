@@ -30,7 +30,8 @@ public:
 	static constexpr std::uint32_t STATUS_SENT_MS = 250; ///< The stack keeps 200 ms between TC Status messages, so a changed one is normally out by then
 	static constexpr std::uint32_t RESPONSE_TIMEOUT_MS = 1250; ///< The standard asks to wait at least this long for an answer
 	static constexpr std::uint8_t MAX_UNANSWERED = 2; ///< Requests in a row, before an implement is left alone until the next round
-	static constexpr std::uint32_t POLL_INTERVAL_MS = 60000; ///< So an unexpected shutdown loses about a minute at most
+	static constexpr std::uint32_t CLOSING_LIMIT_MS = 15000; ///< The next field waits at most this long for the closing. The last final request goes out a response timeout before, so its answer still counts; totals not asked keep their last value
+	static constexpr std::uint32_t POLL_INTERVAL_MS = 60000; ///< So an unexpected shutdown normally loses about a minute
 
 	/// @param localTime Gives the time for the files; empty: the system clock
 	explicit TaskTotals(std::function<std::string()> localTime = {});
@@ -61,7 +62,7 @@ private:
 	{
 		std::uint16_t element;
 		std::uint16_t ddi;
-		bool unanswered = false; ///< Its last request wasn't answered: it is requested after the others
+		std::uint32_t missed = 0; ///< 0: its last request was answered. The others are requested after those, the longest ago missed first
 
 		bool operator==(const Total &other) const
 		{
@@ -77,12 +78,15 @@ private:
 		std::optional<std::size_t> open;
 		std::uint32_t openSinceMs = 0;
 		std::uint8_t unansweredInARow = 0;
+		std::uint32_t lastMissed = 0;
 	};
 
 	bool step(std::uint32_t nowMs, std::vector<Message> &messages);
 	void begin(std::uint32_t nowMs);
 	void poll(std::uint32_t nowMs);
 	void finish_pause();
+	void clear_requests();
+	static void queue_totals(Client &client);
 	void queue_all();
 	void send_requests(std::uint32_t nowMs, std::vector<Message> &messages);
 	bool all_idle() const;
