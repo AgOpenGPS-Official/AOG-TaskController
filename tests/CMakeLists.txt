@@ -147,6 +147,7 @@ aog_tc_add_test(
   ${STACK_LIBS}
   INCLUDES
   ${AOG_TC_ROOT}/vt/include
+  ${AOG_TC_ROOT}/tasks/include
   ${AOG_TC_ROOT}/vt/pool)
 
 aog_tc_add_test(
@@ -181,12 +182,17 @@ aog_tc_add_test(
   ${AOG_TC_ROOT}/src/task_controller.cpp
   ${AOG_TC_ROOT}/src/settings.cpp
   ${AOG_TC_ROOT}/src/config_file.cpp
+  ${AOG_TC_ROOT}/tasks/src/task_store.cpp
+  ${AOG_TC_ROOT}/tasks/src/isoxml_export.cpp
+  ${AOG_TC_ROOT}/tasks/src/task_totals.cpp
   ${AOG_TC_ROOT}/src/async_log.cpp
   LIBRARIES
   ${STACK_LIBS}
   isobus::HardwareIntegration
   Threads::Threads
   nlohmann_json::nlohmann_json
+  INCLUDES
+  ${AOG_TC_ROOT}/tasks/include
   DEFINITIONS
   PROJECT_VERSION="${PROJECT_VERSION}"
   PROJECT_NAME="${PROJECT_NAME}"

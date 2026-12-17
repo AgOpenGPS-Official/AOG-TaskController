@@ -193,6 +193,10 @@ void TaskTotals::on_value(std::uint64_t name, std::uint16_t element, std::uint16
 				refusedRestores.push_back(name);
 			}
 		}
+		else if (listed->notSent >= RESTORE_TRIES)
+		{
+			return; // The implement never got the stored average: keep it for the next time the field opens
+		}
 	}
 	listed->restore.reset();
 
@@ -217,6 +221,27 @@ std::vector<TaskTotals::Message> TaskTotals::update(std::uint32_t nowMs)
 	return messages;
 }
 
+void TaskTotals::set_not_sent(std::uint64_t name, std::uint16_t element, std::uint16_t ddi)
+{
+	const auto found = clients.find(name);
+	if (found == clients.end())
+	{
+		return;
+	}
+	const auto listed = std::find(found->second.totals.begin(), found->second.totals.end(), Total{ element, ddi });
+	if (listed == found->second.totals.end() || listed->tries == 0)
+	{
+		return;
+	}
+	listed->tries--;
+	listed->ask = false;
+	listed->sent = listed->tries != 0;
+	if (++listed->notSent >= RESTORE_TRIES)
+	{
+		listed->tries = RESTORE_TRIES;
+	}
+}
+
 std::vector<std::uint64_t> TaskTotals::take_refused_restores()
 {
 	return std::exchange(refusedRestores, {});
@@ -225,6 +250,30 @@ std::vector<std::uint64_t> TaskTotals::take_refused_restores()
 bool TaskTotals::is_active() const
 {
 	return active;
+}
+
+bool TaskTotals::request_elsewhere(std::uint64_t name, std::uint16_t element, std::uint16_t ddi, std::uint32_t nowMs)
+{
+	const auto found = clients.find(name);
+	if (found == clients.end())
+	{
+		return true;
+	}
+	Client &client = found->second;
+	const auto listed = std::find(client.totals.begin(), client.totals.end(), Total{ element, ddi });
+	if (listed == client.totals.end())
+	{
+		return true;
+	}
+	const auto index = static_cast<std::size_t>(listed - client.totals.begin());
+	const bool restoring = phase == Phase::Running && listed->restore && (client.open == index || std::find(client.queue.begin(), client.queue.end(), index) != client.queue.end());
+	if (phase == Phase::Clearing || phase == Phase::Starting || phase == Phase::Pausing || restoring)
+	{
+		return false;
+	}
+	listed->requestedElsewhereMs = nowMs;
+	lastRequestOrTimeoutMs = nowMs;
+	return true;
 }
 
 const TaskStore &TaskTotals::get_store() const
@@ -270,7 +319,7 @@ bool TaskTotals::step(std::uint32_t nowMs, std::vector<Message> &messages)
 			return true;
 
 		case Phase::Starting:
-			if (!waited)
+			if (!waited || (lastRequestOrTimeoutMs && (nowMs - *lastRequestOrTimeoutMs) < RESPONSE_TIMEOUT_MS))
 			{
 				return false;
 			}
@@ -372,7 +421,7 @@ void TaskTotals::poll(std::uint32_t nowMs)
 	pollDue = false;
 	pollSinceMs = nowMs;
 	queue_all();
-	polling = !all_idle();
+	polling = true;
 }
 
 void TaskTotals::finish_pause()
@@ -419,6 +468,7 @@ void TaskTotals::queue_restores(Client &client)
 		total.ask = false;
 		total.sent = false;
 		total.tries = 0;
+		total.notSent = 0;
 		total.offset = 0;
 		const TotalValue *stored = find_stored(client, total);
 		if (total.settable && stored != nullptr && stored->value != 0)
@@ -434,7 +484,12 @@ void TaskTotals::ask_first(Client &client, const Client &before)
 	for (Total &total : client.totals)
 	{
 		const auto old = std::find(before.totals.begin(), before.totals.end(), total);
-		if (old != before.totals.end() && (!old->restore || old->ask))
+		if (old == before.totals.end())
+		{
+			continue;
+		}
+		total.requestedElsewhereMs = old->requestedElsewhereMs;
+		if (!old->restore || old->ask)
 		{
 			total.ask = true;
 			total.offset = old->offset;
@@ -450,6 +505,7 @@ void TaskTotals::send_requests(std::uint32_t nowMs, std::vector<Message> &messag
 		{
 			Total &unanswered = client.totals[*client.open];
 			unanswered.missed = ++client.lastMissed;
+			lastRequestOrTimeoutMs = nowMs;
 			if (may_set(unanswered) && (!unanswered.sent || ++unanswered.tries < RESTORE_TRIES))
 			{
 				client.queue.push_front(*client.open);
@@ -486,9 +542,14 @@ void TaskTotals::send_requests(std::uint32_t nowMs, std::vector<Message> &messag
 			client.setSentMs = nowMs;
 			continue;
 		}
+		if (next.restore && next.requestedElsewhereMs && (nowMs - *next.requestedElsewhereMs) < RESPONSE_TIMEOUT_MS)
+		{
+			continue;
+		}
 		client.queue.pop_front();
 		client.open = index;
 		client.openSinceMs = nowMs;
+		lastRequestOrTimeoutMs = nowMs;
 		messages.push_back({ name, next.element, next.ddi, std::nullopt });
 	}
 }
