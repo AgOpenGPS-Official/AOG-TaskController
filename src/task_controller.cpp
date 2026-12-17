@@ -515,6 +515,11 @@ std::vector<RateSubscription> &ClientState::get_rate_subscriptions()
 	return rateSubscriptions;
 }
 
+std::vector<RateSubscription> &ClientState::get_measurement_subscriptions()
+{
+	return measurementSubscriptions;
+}
+
 std::map<std::uint16_t, RxGroup> &ClientState::get_rx_groups()
 {
 	return rxGroups;
@@ -1209,7 +1214,7 @@ void MyTCServer::map_track_control_ddis(std::shared_ptr<isobus::ControlFunction>
 		state.set_element_number_for_ddi(static_cast<isobus::DataDescriptionIndex>(ddi), elementNumber);
 		if (processDataObject->has_trigger_method(isobus::task_controller_object::DeviceProcessDataObject::AvailableTriggerMethods::OnChange))
 		{
-			send_change_threshold_measurement_command(client, ddi, elementNumber, 1);
+			send_subscription(client, state.get_measurement_subscriptions().emplace_back(RateSubscription{ ddi, elementNumber, 0 }));
 			log() << "Subscribed (OnChange) to DDI " << ddi << " (" << entry.to_string() << ") for element " << elementNumber << std::endl;
 		}
 		else
@@ -1222,6 +1227,7 @@ void MyTCServer::map_track_control_ddis(std::shared_ptr<isobus::ControlFunction>
 void MyTCServer::request_measurement_commands()
 {
 	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
+	resend_measurements_after_totals_change();
 	for (auto &client : clients)
 	{
 		// Skip clients with 0 sections (e.g. tractors) - sending measurement commands to a tractor ECU can cause unexpected behavior
@@ -1259,13 +1265,13 @@ void MyTCServer::request_measurement_commands()
 
 										if (processDataObject->has_trigger_method(isobus::task_controller_object::DeviceProcessDataObject::AvailableTriggerMethods::OnChange))
 										{
-											send_change_threshold_measurement_command(client.first, processDataObject->get_ddi(), elementObject->get_element_number(), 1);
+											send_subscription(client.first, client.second.get_measurement_subscriptions().emplace_back(RateSubscription{ processDataObject->get_ddi(), elementObject->get_element_number(), 0 }));
 											log() << "Subscribed (OnChange) to DDI " << processDataObject->get_ddi() << " (" << entryB.to_string() << ") for element "
 											      << elementObject->get_element_number() << std::endl;
 										}
 										if (processDataObject->has_trigger_method(isobus::task_controller_object::DeviceProcessDataObject::AvailableTriggerMethods::TimeInterval))
 										{
-											send_time_interval_measurement_command(client.first, processDataObject->get_ddi(), elementObject->get_element_number(), 1000);
+											send_subscription(client.first, client.second.get_measurement_subscriptions().emplace_back(RateSubscription{ processDataObject->get_ddi(), elementObject->get_element_number(), 1 }));
 										}
 									}
 								}
@@ -1304,7 +1310,7 @@ void MyTCServer::request_measurement_commands()
 
 										if (processDataObject->has_trigger_method(isobus::task_controller_object::DeviceProcessDataObject::AvailableTriggerMethods::OnChange))
 										{
-											send_change_threshold_measurement_command(client.first, processDataObject->get_ddi(), elementObject->get_element_number(), 1);
+											send_subscription(client.first, client.second.get_measurement_subscriptions().emplace_back(RateSubscription{ processDataObject->get_ddi(), elementObject->get_element_number(), 0 }));
 											log() << "Subscribed (OnChange) to DDI " << processDataObject->get_ddi() << " (" << entryB.to_string() << ") for element "
 											      << elementObject->get_element_number() << std::endl;
 										}
@@ -2767,6 +2773,51 @@ void MyTCServer::note_rc_heard()
 	rcLastHeardMs = now;
 }
 
+void MyTCServer::resend_measurements_after_totals_change()
+{
+	if (get_task_totals_active() != lastTaskTotalsActive)
+	{
+		lastTaskTotalsActive = get_task_totals_active();
+		statusSentBeforeTotalsChange = lastStatusMessageTimestamp_ms;
+	}
+	if (quiet || !statusSentBeforeTotalsChange || (lastStatusMessageTimestamp_ms == *statusSentBeforeTotalsChange))
+	{
+		return;
+	}
+	statusSentBeforeTotalsChange.reset();
+	for (auto &[client, state] : clients)
+	{
+		for (const auto &subscription : state.get_measurement_subscriptions())
+		{
+			send_subscription(client, subscription);
+		}
+		state.rateSubscribed = false;
+		update_rate_subscriptions(client, state);
+	}
+	if (!clients.empty())
+	{
+		log("TC") << "Measurements sent again: the task totals active bit changed" << std::endl;
+	}
+}
+
+void MyTCServer::send_subscription(std::shared_ptr<isobus::ControlFunction> client, const RateSubscription &subscription)
+{
+	switch (subscription.kind)
+	{
+		case 0:
+			send_change_threshold_measurement_command(client, subscription.ddi, subscription.element, 1);
+			break;
+
+		case 1:
+			send_time_interval_measurement_command(client, subscription.ddi, subscription.element, 1000);
+			break;
+
+		default:
+			send_request_value(client, subscription.ddi, subscription.element);
+			break;
+	}
+}
+
 void MyTCServer::update_rate_subscriptions(std::shared_ptr<isobus::ControlFunction> client, ClientState &state)
 {
 	if (!rcHeard || quiet || !state.are_measurement_commands_sent())
@@ -2779,23 +2830,10 @@ void MyTCServer::update_rate_subscriptions(std::shared_ptr<isobus::ControlFuncti
 		state.rateSubscribed = true;
 		for (const auto &subscription : state.get_rate_subscriptions())
 		{
-			switch (subscription.kind)
-			{
-				case 0:
-					send_change_threshold_measurement_command(client, subscription.ddi, subscription.element, 1);
-					break;
-
-				case 1:
-					send_time_interval_measurement_command(client, subscription.ddi, subscription.element, 1000);
-					break;
-
-				default:
-					send_request_value(client, subscription.ddi, subscription.element);
-					break;
-			}
+			send_subscription(client, subscription);
 		}
 		log("Rate") << state.get_rate_subscriptions().size() << " rate subscriptions / requests sent" << std::endl;
-		state.get_rate_subscriptions().clear();
+		std::erase_if(state.get_rate_subscriptions(), [](const RateSubscription &subscription) { return 2 == subscription.kind; });
 		const std::uint32_t now = std::max<std::uint32_t>(isobus::SystemTiming::get_timestamp_ms(), 1);
 		for (auto &element : state.get_rate_elements_mutable())
 		{

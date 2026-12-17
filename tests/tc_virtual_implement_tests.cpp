@@ -351,6 +351,9 @@ protected:
 		isobus::CANHardwareInterface::assign_can_channel_frame_handler(0, std::make_shared<isobus::VirtualCANPlugin>("tc_virtual_implement"));
 		isobus::CANHardwareInterface::assign_can_channel_frame_handler(1, std::make_shared<isobus::VirtualCANPlugin>("tc_virtual_implement"));
 		isobus::CANHardwareInterface::start(false);
+		isobus::CANHardwareInterface::get_can_frame_received_event_dispatcher().add_listener([this](const isobus::CANMessageFrame &frame) {
+			on_frame(frame);
+		});
 
 		isobus::NAME tcNAME(0);
 		tcNAME.set_arbitrary_address_capable(true);
@@ -432,6 +435,50 @@ protected:
 		::pump(*tc, *client, ms);
 	}
 
+	// An implement stops all its measurements when the TC Status task totals active bit changes;
+	// the stack's client does not, so this follows the frames the TC puts on the bus.
+	void on_frame(const isobus::CANMessageFrame &frame)
+	{
+		constexpr std::uint8_t PF_PROCESS_DATA = 0xCB;
+		constexpr std::uint8_t TC_ADDRESS = 0xF7;
+		constexpr std::uint8_t COMMAND_TC_STATUS = 0x0E;
+		if (1 != frame.channel || !frame.isExtendedFrame || 8 != frame.dataLength || PF_PROCESS_DATA != ((frame.identifier >> 16) & 0xFF) || TC_ADDRESS != (frame.identifier & 0xFF))
+		{
+			return;
+		}
+		const auto command = static_cast<std::uint8_t>(frame.data[0] & 0x0F);
+		std::lock_guard<std::mutex> lock(commandsMutex);
+		if (COMMAND_TC_STATUS == command)
+		{
+			const bool active = 0 != (frame.data[4] & 0x01);
+			if (active != totalsActiveSeen)
+			{
+				totalsActiveSeen = active;
+				runningMeasurements.clear();
+			}
+		}
+		else if (command >= 4 && command <= 8)
+		{
+			std::array<std::uint8_t, 8> bytes{};
+			std::copy(std::begin(frame.data), std::end(frame.data), bytes.begin());
+			runningMeasurements.insert(bytes);
+		}
+	}
+
+	std::set<std::array<std::uint8_t, 8>> running_measurements()
+	{
+		std::lock_guard<std::mutex> lock(commandsMutex);
+		return runningMeasurements;
+	}
+
+	bool totals_active_seen()
+	{
+		std::lock_guard<std::mutex> lock(commandsMutex);
+		return totalsActiveSeen;
+	}
+
+	std::set<std::array<std::uint8_t, 8>> runningMeasurements;
+	bool totalsActiveSeen = false;
 	isobus::NAME clientNAME{ 0 };
 	std::shared_ptr<isobus::InternalControlFunction> tcCF;
 	std::shared_ptr<isobus::InternalControlFunction> clientCF;
@@ -539,6 +586,21 @@ TEST_P(VirtualImplement, ImplementReportingManualStopsCommands)
 	tc->update_section_states(demand);
 	pump(1000);
 	EXPECT_EQ(std::set<Command>{}, take_commands());
+}
+
+TEST_P(VirtualImplement, FieldOpenAndCloseKeepTheMeasurements)
+{
+	const auto measurements = running_measurements();
+	EXPECT_EQ(0 == GetParam().sections, measurements.empty());
+
+	for (const bool active : { true, false })
+	{
+		const char *label = active ? "field open" : "field closed";
+		tc->set_task_totals_active(active);
+		pump(1000);
+		EXPECT_EQ(active, totals_active_seen()) << label;
+		EXPECT_EQ(measurements, running_measurements()) << label;
+	}
 }
 
 // The stack client never re-uploads after a server-side timeout, so the hooks are called the way the stack server would.
@@ -796,6 +858,39 @@ TEST_P(TrackControl, NothingIsSentWhileQuiet)
 	pump(1000);
 
 	EXPECT_EQ(std::set<Command>{}, take_commands());
+}
+
+// DDI 505 is subscribed to like the section feedback, so it is sent again after the task totals active bit changes.
+TEST_P(TrackControl, FieldOpenAndCloseKeepTheTrackControlMeasurements)
+{
+	const auto measurements = running_measurements();
+	ASSERT_TRUE(std::any_of(measurements.begin(), measurements.end(), [](const auto &bytes) { return 0xF9 == bytes[2] && 0x01 == bytes[3]; })) << "DDI 505 is subscribed to";
+
+	for (const bool active : { true, false })
+	{
+		const char *label = active ? "field open" : "field closed";
+		tc->set_task_totals_active(active);
+		pump(1000);
+		EXPECT_EQ(active, totals_active_seen()) << label;
+		EXPECT_EQ(measurements, running_measurements()) << label;
+	}
+}
+
+// A late main loop: the bit changed, but the stack has not sent the status yet when the TC runs again 400 ms later.
+TEST_P(TrackControl, LateLoopSendsTheMeasurementsAfterTheStatus)
+{
+	const auto measurements = running_measurements();
+	ASSERT_FALSE(measurements.empty());
+
+	tc->set_task_totals_active(true);
+	tc->request_measurement_commands();
+	for (int i = 0; i < 40; i++)
+	{
+		step();
+	}
+	pump(1000);
+	EXPECT_TRUE(totals_active_seen());
+	EXPECT_EQ(measurements, running_measurements());
 }
 
 INSTANTIATE_TEST_SUITE_P(TrackShapes, TrackControl, testing::ValuesIn(TRACK_CASES), [](const testing::TestParamInfo<PoolCase> &info) {
@@ -1886,6 +1981,27 @@ TEST_F(RateImplement, DefaultOnElementZeroIsUsed)
 	pump(3000);
 	EXPECT_EQ(RxState::Default, state_of(bin(1))) << "its default is known";
 	EXPECT_EQ(1u, count(take_commands_in_order(), bin(1), 6, 700));
+}
+
+TEST_F(RateImplement, FieldOpenAndCloseKeepTheRateMeasurements)
+{
+	start({ .bins = { { .ddi = 6, .own158 = true, .totalDdi = 352 } } });
+	ASSERT_FALSE(HasFatalFailure());
+	set_rate(1, 1000);
+	pump(4000);
+	ASSERT_EQ(RxState::Active, state_of(bin(1)));
+	const auto measurements = running_measurements();
+	EXPECT_FALSE(measurements.empty());
+
+	for (const bool active : { true, false })
+	{
+		const char *label = active ? "field open" : "field closed";
+		tc->set_task_totals_active(active);
+		pump(1000);
+		EXPECT_EQ(active, totals_active_seen()) << label;
+		EXPECT_EQ(measurements, running_measurements()) << label;
+		EXPECT_EQ(RxState::Active, state_of(bin(1))) << label;
+	}
 }
 
 // ---- Rate sources (part 2): which source drives each element, the page's rows ----
