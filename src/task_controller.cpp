@@ -380,6 +380,11 @@ isobus::DeviceDescriptorObjectPool &ClientState::get_pool()
 	return pool;
 }
 
+std::set<std::pair<std::uint16_t, std::uint16_t>> &ClientState::get_pending_geometry_requests()
+{
+	return pendingGeometryRequests;
+}
+
 bool ClientState::are_measurement_commands_sent() const
 {
 	return areMeasurementCommandsSent;
@@ -1037,6 +1042,53 @@ void MyTCServer::on_process_data_acknowledge(std::shared_ptr<isobus::ControlFunc
 	log() << "Received process data acknowledge from client " << int(partner->get_address()) << " for DDI " << dataDescriptionIndex << " element " << elementNumber << " with error codes " << std::bitset<8>(errorCodesFromClient) << " and command " << static_cast<int>(processDataCommand) << std::endl;
 }
 
+// Geometry DDIs that some implements keep as process data instead of a property, so only a request shows them
+static bool is_geometry_ddi(std::uint16_t ddi)
+{
+	switch (static_cast<isobus::DataDescriptionIndex>(ddi))
+	{
+		case isobus::DataDescriptionIndex::ActualWorkingWidth:
+		case isobus::DataDescriptionIndex::DefaultWorkingWidth:
+		case isobus::DataDescriptionIndex::MinimumWorkingWidth:
+		case isobus::DataDescriptionIndex::MaximumWorkingWidth:
+		case isobus::DataDescriptionIndex::DeviceElementOffsetX:
+		case isobus::DataDescriptionIndex::DeviceElementOffsetY:
+		case isobus::DataDescriptionIndex::DeviceElementOffsetZ:
+			return true;
+		default:
+			return false;
+	}
+}
+
+void MyTCServer::request_geometry_values(std::shared_ptr<isobus::ControlFunction> client, ClientState &state)
+{
+	// Diagnostic: asks every element once for the geometry DDIs its DDOP lists as process data, and logs the
+	// answers in on_value_command(). A process data object can be a child of several elements, so the
+	// elements' child lists are walked rather than looking for one owner per object.
+	auto &pool = state.get_pool();
+	for (std::uint32_t i = 0; i < pool.size(); i++)
+	{
+		auto element = std::dynamic_pointer_cast<isobus::task_controller_object::DeviceElementObject>(pool.get_object_by_index(i));
+		if (!element)
+		{
+			continue;
+		}
+		for (const std::uint16_t childId : element->get_child_object_ids())
+		{
+			auto data = std::dynamic_pointer_cast<isobus::task_controller_object::DeviceProcessDataObject>(pool.get_object_by_id(childId));
+			if (!data || !is_geometry_ddi(data->get_ddi()) || !state.get_pending_geometry_requests().insert({ data->get_ddi(), element->get_element_number() }).second)
+			{
+				continue;
+			}
+			send_request_value(client, data->get_ddi(), element->get_element_number());
+		}
+	}
+	if (!state.get_pending_geometry_requests().empty())
+	{
+		log("Geometry") << "Asked " << state.get_pending_geometry_requests().size() << " geometry values (DDI 67-70, 134-136)" << std::endl;
+	}
+}
+
 bool MyTCServer::on_value_command(std::shared_ptr<isobus::ControlFunction> partner,
                                   std::uint16_t dataDescriptionIndex,
                                   std::uint16_t elementNumber,
@@ -1044,6 +1096,10 @@ bool MyTCServer::on_value_command(std::shared_ptr<isobus::ControlFunction> partn
                                   std::uint8_t &errorCodes)
 {
 	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
+	if (const auto found = clients.find(partner); found != clients.end() && found->second.get_pending_geometry_requests().erase({ dataDescriptionIndex, elementNumber }) > 0)
+	{
+		log("Geometry") << "Element " << elementNumber << ": DDI " << dataDescriptionIndex << " (" << isobus::DataDictionary::get_entry(dataDescriptionIndex).to_string() << ") = " << processDataValue << std::endl;
+	}
 	switch (dataDescriptionIndex)
 	{
 		case static_cast<std::uint16_t>(isobus::DataDescriptionIndex::ActualCondensedWorkState1_16):
@@ -1364,6 +1420,8 @@ void MyTCServer::request_measurement_commands()
 					      << elementNumber << std::endl;
 				}
 			}
+
+			request_geometry_values(client.first, client.second);
 
 			// List the settable rate DDIs (1/6/11); match_rate_elements() puts each on the channel of the same type.
 			// Interim until RateController can assign a channel per element.

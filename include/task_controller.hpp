@@ -24,6 +24,7 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -282,6 +283,8 @@ public:
 	isobus::DeviceDescriptorObjectPool &get_pool();
 	bool are_measurement_commands_sent() const;
 	void mark_measurement_commands_sent();
+	/// @brief The (DDI, element) geometry values asked once after connect whose answer is still to be logged
+	std::set<std::pair<std::uint16_t, std::uint16_t>> &get_pending_geometry_requests();
 	/// @brief Schedules the TC's section control state to be applied to this client at the given time.
 	void schedule_initial_section_control(std::uint32_t dueMs);
 	/// @brief Returns true (once) when the scheduled initial section control state is due.
@@ -348,6 +351,7 @@ public:
 private:
 	isobus::DeviceDescriptorObjectPool pool; ///< The device descriptor object pool (DDOP) for the TC
 	bool areMeasurementCommandsSent = false; ///< Whether or not the measurement commands have been sent
+	std::set<std::pair<std::uint16_t, std::uint16_t>> pendingGeometryRequests; ///< (DDI, element) asked once after connect, see request_geometry_values()
 	std::optional<std::uint32_t> initialSectionControlDueMs; ///< When to apply the TC's section control state after connect
 	std::map<isobus::DataDescriptionIndex, std::uint16_t> ddiToElementNumber; ///< Mapping of DDI to element number // TODO: better way to do this?
 
@@ -412,6 +416,8 @@ public:
 	/// @brief Returns a copy of the client map, so the result stays valid after clientsMutex is released.
 	std::map<std::shared_ptr<isobus::ControlFunction>, ClientState> get_clients();
 	void request_measurement_commands();
+	/// @brief Diagnostic: asks the client once for each geometry DDI (67-70, 134-136) in its DDOP and logs the answers
+	void request_geometry_values(std::shared_ptr<isobus::ControlFunction> client, ClientState &state);
 	void update_section_states(std::vector<bool> &sectionStates);
 	void update_section_control_enabled(bool enabled);
 
