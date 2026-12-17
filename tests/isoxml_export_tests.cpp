@@ -1,5 +1,5 @@
 /**
- * @brief Unit tests for isoxml_export: a device's DVC element and the whole TASKDATA.XML.
+ * @brief Unit tests for isoxml_export: the whole TASKDATA.XML, and that it refers to the stack's DVC element.
  */
 
 #include "isoxml_export.hpp"
@@ -35,7 +35,7 @@ protected:
 		TaskStore store;
 		store.devices.push_back({ SPRAYER_NAME, "31303054534554", "<DVC/>\n" });
 		store.tasks.push_back({ "North 40", false, { { "2026-12-10T08:10:00", "2026-12-10T12:04:23", { { 0, 1, 116, 123400 } } } } });
-		store.tasks.push_back({ "South", true, {} });
+		store.tasks.push_back({ "South", true, { { "2026-12-10T13:00:00", "2026-12-10T15:30:00", {} } } });
 		store.tasks.push_back({ "East", false, { { "2026-12-11T08:00:00", "", {} } } });
 		return store;
 	}
@@ -50,35 +50,32 @@ protected:
 	}
 };
 
-TEST_F(IsoxmlExportTest, DeviceComesFromItsPool)
+TEST_F(IsoxmlExportTest, TotalsPointToTheElementsOfTheStacksDevice)
 {
 	auto pool = make_pool();
-	EXPECT_EQ(
-	  "<DVC A=\"DVC-1\" B=\"Sprayer &amp; Co\" C=\"1.0\" D=\"A00C8400073FFFC7\" E=\"SN1\" F=\"31303054534554\" G=\"FF555500506E65\">\n"
-	  "<DET A=\"DET-10000\" B=\"1\" C=\"1\" D=\"Device\" E=\"0\" F=\"0\"/>\n"
-	  "<DET A=\"DET-10001\" B=\"2\" C=\"2\" D=\"Boom\" E=\"1\" F=\"1\">\n"
-	  "<DOR A=\"1000\"/>\n"
-	  "<DOR A=\"1001\"/>\n"
-	  "</DET>\n"
-	  "<DPD A=\"1000\" B=\"0074\" C=\"2\" D=\"16\" E=\"Area\" F=\"2000\"/>\n"
-	  "<DPT A=\"1001\" B=\"0043\" C=\"24000\" D=\"Width\"/>\n"
-	  "<DVP A=\"2000\" B=\"0\" C=\"0.00024710537\" D=\"2\" E=\"ac\"/>\n"
-	  "</DVC>\n",
-	  isoxml::device_xml(pool, SPRAYER_NAME, 1));
+	std::string first;
+	std::string second;
+	ASSERT_TRUE(pool.generate_device_iso_xml(first, 1));
+	ASSERT_TRUE(pool.generate_device_iso_xml(second, 2));
+	EXPECT_NE(std::string::npos, first.find("<DET A=\"DET-10001\""));
+	EXPECT_NE(std::string::npos, second.find("<DET A=\"DET-20001\""));
+
+	TaskStore store = make_store();
+	store.tasks[0].periods[0].values.push_back({ 1, 1, 116, 5 });
+	const std::string xml = isoxml::task_data_xml(store);
+	EXPECT_NE(std::string::npos, xml.find(" C=\"DET-10001\""));
+	EXPECT_NE(std::string::npos, xml.find(" C=\"DET-20001\""));
+}
+
+TEST_F(IsoxmlExportTest, StructureLabelIsHexWithTheLastByteFirst)
+{
+	auto pool = make_pool();
 	EXPECT_EQ("31303054534554", isoxml::structure_label_hex(pool));
 }
 
-TEST_F(IsoxmlExportTest, UnavailableUnitsFitTheSchema)
-{
-	auto pool = make_pool();
-	std::dynamic_pointer_cast<isobus::task_controller_object::DeviceObject>(pool.get_object_by_id(0))->set_localization_label({ 'd', 'e', 0x4F, 0x00, 0x00, 0xFF, 0xFF });
-	EXPECT_NE(std::string::npos, isoxml::device_xml(pool, SPRAYER_NAME, 1).find(" G=\"FFFE00004F6564\""));
-}
-
-TEST_F(IsoxmlExportTest, PoolWithoutDeviceGivesNothing)
+TEST_F(IsoxmlExportTest, PoolWithoutDeviceHasNoStructureLabel)
 {
 	isobus::DeviceDescriptorObjectPool empty(3);
-	EXPECT_EQ("", isoxml::device_xml(empty, SPRAYER_NAME, 1));
 	EXPECT_EQ("", isoxml::structure_label_hex(empty));
 }
 
@@ -94,6 +91,8 @@ TEST_F(IsoxmlExportTest, TasksHoldTheirPeriodsAndTotals)
 	  "</TIM>\n"
 	  "</TSK>\n"
 	  "<TSK A=\"TSK-2\" B=\"South\" G=\"4\">\n"
+	  "<TIM A=\"2026-12-10T13:00:00\" B=\"2026-12-10T15:30:00\" D=\"4\">\n"
+	  "</TIM>\n"
 	  "</TSK>\n"
 	  "<TSK A=\"TSK-3\" B=\"East\" G=\"2\">\n"
 	  "<TIM A=\"2026-12-11T08:00:00\" D=\"4\">\n"
