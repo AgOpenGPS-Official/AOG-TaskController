@@ -3243,17 +3243,78 @@ INSTANTIATE_TEST_SUITE_P(TrackShapes, TrackControlAutoOnBeforeConnect, testing::
 	return std::string(info.param.name);
 });
 
-// The connect message waits for the geometry answers, but at most 2 s from the first request, however
-// often the unanswered ones are asked again
-TEST(GeometryRequests, ConnectMessageWaitsAtMostTwoSecondsFromTheFirstRequest)
+// ISO 11783-10 6.8 b): the next request goes only after the answer to the previous one
+TEST(GeometryRequests, OneRequestAtATime)
 {
 	ClientState state;
-	state.get_pending_geometry_requests().insert({ 67, 0 });
-	state.mark_geometry_asked(10000);
-	EXPECT_FALSE(state.is_geometry_settled(10999));
-	EXPECT_FALSE(state.is_geometry_retry_due(10999));
-	EXPECT_TRUE(state.is_geometry_retry_due(11000));
-	state.mark_geometry_asked(11000);
+	state.queue_geometry_command({ 67, 0, false });
+	state.queue_geometry_command({ 67, 1, false });
+	const auto first = state.next_geometry_command(10000);
+	ASSERT_TRUE(first.send);
+	EXPECT_EQ((GeometryCommand{ 67, 0, false }), *first.send);
+	EXPECT_FALSE(state.next_geometry_command(10010).send);
+	EXPECT_TRUE(state.on_geometry_answer(67, 0));
+	const auto second = state.next_geometry_command(10011);
+	ASSERT_TRUE(second.send);
+	EXPECT_EQ((GeometryCommand{ 67, 1, false }), *second.send);
+	EXPECT_FALSE(second.retry);
+}
+
+// A refusal (PDACK) answers a request too, so the next one goes without waiting for the timeout
+TEST(GeometryRequests, RefusalLetsTheNextOneGo)
+{
+	ClientState state;
+	state.queue_geometry_command({ 134, 0, false });
+	state.queue_geometry_command({ 135, 0, false });
+	state.next_geometry_command(10000);
+	EXPECT_TRUE(state.on_geometry_answer(134, 0));
+	EXPECT_TRUE(state.next_geometry_command(10001).send);
+}
+
+// ISO 11783-3 5.12.2: asked again after T3 (1.25 s), three times in all, then given up
+TEST(GeometryRequests, UnansweredRequestIsSentThreeTimesThenGivenUp)
+{
+	ClientState state;
+	state.queue_geometry_command({ 67, 0, false });
+	state.queue_geometry_command({ 68, 0, false });
+	state.next_geometry_command(10000);
+	EXPECT_FALSE(state.next_geometry_command(11249).send);
+	const auto second = state.next_geometry_command(11250);
+	ASSERT_TRUE(second.send);
+	EXPECT_TRUE(second.retry);
+	EXPECT_TRUE(state.next_geometry_command(12500).retry);
+	const auto giveUp = state.next_geometry_command(13750);
+	ASSERT_TRUE(giveUp.abandoned);
+	EXPECT_EQ((GeometryCommand{ 67, 0, false }), *giveUp.abandoned);
+	ASSERT_TRUE(giveUp.send);
+	EXPECT_EQ((GeometryCommand{ 68, 0, false }), *giveUp.send);
+	EXPECT_EQ(1u, state.get_unanswered_geometry_requests());
+}
+
+// Version 3 clients acknowledge only a refused measurement command, so silence means it was taken: not repeated
+TEST(GeometryRequests, ChangeThresholdIsNotRepeated)
+{
+	ClientState state;
+	state.queue_geometry_command({ 67, 0, true });
+	state.queue_geometry_command({ 68, 0, true });
+	state.next_geometry_command(10000);
+	const auto next = state.next_geometry_command(11250);
+	EXPECT_FALSE(next.retry);
+	EXPECT_FALSE(next.abandoned);
+	ASSERT_TRUE(next.send);
+	EXPECT_EQ((GeometryCommand{ 68, 0, true }), *next.send);
+	EXPECT_EQ(0u, state.get_unanswered_geometry_requests());
+}
+
+// The connect message waits for the answers, but at most 2 s from the first message
+TEST(GeometryRequests, ConnectMessageWaitsAtMostTwoSeconds)
+{
+	ClientState state;
+	EXPECT_TRUE(state.is_geometry_settled(10000));
+	state.queue_geometry_command({ 67, 0, false });
+	state.queue_geometry_command({ 68, 0, false });
+	EXPECT_FALSE(state.is_geometry_settled(10000));
+	state.next_geometry_command(10000);
 	EXPECT_FALSE(state.is_geometry_settled(11999));
 	EXPECT_TRUE(state.is_geometry_settled(12000));
 }
@@ -3261,26 +3322,11 @@ TEST(GeometryRequests, ConnectMessageWaitsAtMostTwoSecondsFromTheFirstRequest)
 TEST(GeometryRequests, AllAnswersSettleAtOnce)
 {
 	ClientState state;
-	state.get_pending_geometry_requests().insert({ 67, 0 });
-	state.mark_geometry_asked(10000);
-	state.get_pending_geometry_requests().clear();
+	state.queue_geometry_command({ 67, 0, false });
+	state.queue_geometry_command({ 67, 0, true });
+	state.next_geometry_command(10000);
+	state.on_geometry_answer(67, 0);
 	EXPECT_TRUE(state.is_geometry_settled(10001));
-	EXPECT_FALSE(state.is_geometry_retry_due(20000));
-}
-
-TEST(GeometryRequests, UnansweredOnesAreAskedThreeMoreTimes)
-{
-	ClientState state;
-	state.get_pending_geometry_requests().insert({ 67, 0 });
-	std::uint32_t now = 10000;
-	state.mark_geometry_asked(now);
-	for (int retry = 0; retry < 3; retry++)
-	{
-		now += 1000;
-		ASSERT_TRUE(state.is_geometry_retry_due(now));
-		state.mark_geometry_asked(now);
-	}
-	EXPECT_FALSE(state.is_geometry_retry_due(now + 5000));
 }
 
 // The Kverneland plough sends its -2000 mm X offset as 63536
