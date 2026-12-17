@@ -230,13 +230,13 @@ class Pool:
         return i
 
     # An app-written string (text is None) is declared at its capacity; the app truncates to Name_LEN.
-    def out(s, name, w, ht, f, just=0, multi=False, text=None, n=1):
+    def out(s, name, w, ht, f, just=0, multi=False, text=None, n=1, initial=''):
         cw, chh = s.fonts[f]
         assert ht >= chh, (name, ht, chh)
         cols, rows = w // cw, ht // chh
         if text is None:
             cap = cols * rows if multi else cols
-            text = ' ' * cap
+            text = initial.ljust(cap)
             assert name
             s.lens[name] = cap
             if multi: s.cols[name] = cols
@@ -279,9 +279,9 @@ def build():
     HeaderDot = dot('HeaderDot', 16, FillGrey, LineWhite)
     HeaderStatus = out('HeaderStatus', 120, 20, F_HDR)
 
-    PicTractor = new(None, picture, pic_img(56, 56, draw_tractor), 56)
-    PicTc = new(None, picture, pic_img(56, 56, draw_tc), 56)
-    PicVt = new(None, picture, pic_img(56, 56, draw_terminal), 56)
+    PicTractor = new('PicTractor', picture, pic_img(56, 56, draw_tractor), 56)
+    PicTc = new('PicTaskController', picture, pic_img(56, 56, draw_tc), 56)
+    PicVt = new('PicTerminal', picture, pic_img(56, 56, draw_terminal), 56)
     PicSeeder = new('PicSeeder', picture, pic_img(56, 56, draw_seeder), 56)
     PicSprayer = new('PicSprayer', picture, pic_img(56, 56, draw_sprayer), 56)
     PicSpreader = new('PicSpreader', picture, pic_img(56, 56, draw_spreader), 56)
@@ -375,19 +375,27 @@ def build():
                    (ev['Detail'] + n, 112, y + 26), (SEP, 16, y + 43), (ev['Active'] + n, 44, y + 26)]
     events.append((label(448, 28, F_HINT, 'Newest at the top. The list starts empty\nwhen the task controller starts.', 1, True), 16, 418))
 
-    devices = hdr('Devices')
-    DevImplDot = dot('DevImplDot', 20, FillGrey, LineSep)
-    DevImplPicture = new('DevImplPicture', pointer, PicImplement)
-    cards = [(PicTc, dot('DevTcDot', 20, FillGrey, LineSep), label(348, 20, F_VALUE, 'This task controller'), 'DevTc'),
-             (PicTractor, dot('DevTecuDot', 20, FillGrey, LineSep), label(348, 20, F_VALUE, 'Tractor ECU'), 'DevTecu'),
-             (DevImplPicture, DevImplDot, out('DevImplName', 348, 20, F_VALUE), 'DevImpl'),
-             (PicVt, dot(None, 20, FillGreen, LineSep), label(348, 20, F_VALUE, 'Virtual terminal'), 'DevVt')]
-    for n, (pic, d, name, prefix) in enumerate(cards):
-        y = 52 + 80*n
-        devices += [(pic, 16, y + 10), (d, 88, y + 6), (name, 116, y + 8),
-                    (out(prefix + 'Line1', 376, 14, F_LABEL), 88, y + 34), (out(prefix + 'Line2', 376, 14, F_LABEL), 88, y + 52),
-                    (SEP, 16, y + 78)]
-    devices.append((label(448, 40, F_HINT, 'Give these addresses and versions\nwhen you ask for help.', 1, True), 16, 384))
+    # Six device rows, filled by the app from what is on the bus; more devices go on further pages ("Devices 1/2")
+    DEV_ROWS, DEV_ROW_H, DEV_TOP = 6, 64, 50
+    DevicesTitle = out('DevicesTitle', 320, 28, F_TITLE, initial='Devices')
+    devices = [(HEADER_BAR, 0, 0), (DevicesTitle, 12, 10), (HeaderDot, 336, 14), (HeaderStatus, 358, 12)]
+    DevDot0 = P.alloc('DevDot0', DEV_ROWS)
+    for k in range(DEV_ROWS): P.add(DevDot0 + k, ellipse(DevDot0 + k, 20, 20, FillGrey, LineSep))
+    DevPicture0 = P.alloc('DevPicture0', DEV_ROWS)
+    for k in range(DEV_ROWS): ref(PicImplement); P.add(DevPicture0 + k, pointer(DevPicture0 + k, PicImplement))
+    DevName0 = out('DevName0', 348, 20, F_VALUE, n=DEV_ROWS)
+    DevLineA0 = out('DevLineA0', 376, 14, F_LABEL, n=DEV_ROWS)
+    DevLineB0 = out('DevLineB0', 376, 14, F_LABEL, n=DEV_ROWS)
+    # One line per gap, so the app can hide the one under the last row of a page
+    DevSeparator0 = P.alloc('DevSeparator0', DEV_ROWS - 1)
+    for k in range(DEV_ROWS - 1): P.add(DevSeparator0 + k, hline(DevSeparator0 + k, 448, 1, LineSep))
+    for k in range(DEV_ROWS):
+        y = DEV_TOP + k * DEV_ROW_H
+        devices += [(DevPicture0 + k, 16, y + 4), (DevDot0 + k, 88, y), (DevName0 + k, 116, y + 1),
+                    (DevLineA0 + k, 88, y + 24), (DevLineB0 + k, 88, y + 40)]
+        if k < DEV_ROWS - 1:
+            devices.append((DevSeparator0 + k, 16, y + DEV_ROW_H - 2))
+    devices.append((label(448, 40, F_HINT, 'Give these addresses and versions\nwhen you ask for help.', 1, True), 16, DEV_TOP + DEV_ROWS * DEV_ROW_H + 4))
 
     SetScOnConnect = new('SetScOnConnect', boolean, 40, F_VALUE, 0); SetScOnField = new('SetScOnField', boolean, 40, F_VALUE, 0)
     SetTecu = new('SetTecu', boolean, 40, F_VALUE, 0); SetNmea = new('SetNmea', boolean, 40, F_VALUE, 0)
@@ -482,8 +490,8 @@ RowAogDot RowAogValue RowImplementDot RowImplementValue RowSectionControlDot Row
 RowGuidanceDot RowGuidanceValue RowSectionsOnDot RowSectionsOnValue
 HomeSectionsCount HomeSpeed HomeWidth HomeHint HomeSlot0 SectionsName SectionsOffset SectionsWidth SectionsHint SectionsSlot0
 SectionsNumber0 DeveloperTapLayer TapButton0 HeaderBar FillDeveloper SetHint EventDot0 EventTime0 EventTitle0 EventDetail0 EventActive0
-DevTcDot DevTcLine1 DevTcLine2 DevTecuDot DevTecuLine1 DevTecuLine2 DevImplDot DevImplName DevImplLine1 DevImplLine2
-DevImplPicture PicSeeder PicSprayer PicSpreader PicCultivator PicImplement DevVtLine1 DevVtLine2
+DevicesTitle DevDot0 DevPicture0 DevName0 DevLineA0 DevLineB0 DevSeparator0 PicTractor PicTaskController PicTerminal
+PicSeeder PicSprayer PicSpreader PicCultivator PicImplement
 SetScOnConnect SetScOnField SetTecu SetTecuDetail SetNmea SetAbout1 SetAbout2 DeveloperGroup TestSpeed AlarmText
 MaskRate SoftKeyMaskRate RateElement0 RateType0 RateSource0 RateNow0 RateElementButton0 RateSourceButton0 RateRow0 RatePrev RateNext RatePageText RatePaging RateAskAgain RateAskAgainGroup RateWarning'''.split()
 for _p in ('Home', 'Sections'):
@@ -491,6 +499,7 @@ for _p in ('Home', 'Sections'):
     REQUIRED += [_p + 'GlyphShouldOnMark', _p + 'GlyphShouldOffMark']
 ARRAYS = {'HomeSlot0': 64, 'SectionsSlot0': 64, 'SectionsNumber0': 64, 'TapButton0': 64,
           'EventDot0': 8, 'EventTime0': 8, 'EventTitle0': 8, 'EventDetail0': 8, 'EventActive0': 8,
+          'DevDot0': 6, 'DevPicture0': 6, 'DevName0': 6, 'DevLineA0': 6, 'DevLineB0': 6, 'DevSeparator0': 5,
           'RateElement0': 8, 'RateType0': 8, 'RateSource0': 8, 'RateNow0': 8, 'RateElementButton0': 8, 'RateSourceButton0': 8, 'RateRow0': 8}
 MULTILINE = {'ProblemText', 'HomeHint', 'SectionsHint', 'SectionsOffset', 'AlarmText', 'RateNow0', 'RateWarning'}
 

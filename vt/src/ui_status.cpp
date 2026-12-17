@@ -541,3 +541,196 @@ const char *device_class_name(std::uint8_t deviceClass)
 	static constexpr std::array<const char *, 28> NAMES = { "Implement", "Tractor", "Primary tillage", "Secondary tillage", "Seeder", "Spreader", "Sprayer", "Harvester", "Root harvester", "Forage harvester", "Irrigation", "Trailer", "Farmyard", "Auxiliary unit", "Special crops", "Municipal", "Skidder", "Sensor system", "Implement", "Timber harvester", "Forwarder", "Timber loader", "Timber processor", "Mulcher", "Utility vehicle", "Slurry applicator", "Feeder mixer", "Weeder" };
 	return deviceClass < NAMES.size() ? NAMES[deviceClass] : NAMES[0];
 }
+
+namespace
+{
+	// NAME function codes (ISO 11783-1 Annex B). Codes up to 127 mean the same everywhere;
+	// codes above 127 depend on the industry group and device class: 130 and 134 are only
+	// TC and Tractor ECU in industry group 2 (agriculture), device class 0 (non-specific).
+	constexpr std::uint8_t FUNCTION_VT = 29;
+	constexpr std::uint8_t FUNCTION_TC = 130;
+	constexpr std::uint8_t FUNCTION_TECU = 134;
+	constexpr std::uint8_t INDUSTRY_GROUP_AGRICULTURE = 2;
+	constexpr std::uint8_t DEVICE_CLASS_NON_SPECIFIC = 0;
+
+	bool has_class_0_function(const BusDevice &device, std::uint8_t functionCode)
+	{
+		return functionCode == device.functionCode && INDUSTRY_GROUP_AGRICULTURE == device.industryGroup && DEVICE_CLASS_NON_SPECIFIC == device.deviceClass;
+	}
+
+	bool is_task_controller(const BusDevice &device)
+	{
+		return has_class_0_function(device, FUNCTION_TC);
+	}
+
+	bool is_tractor_ecu(const BusDevice &device)
+	{
+		return has_class_0_function(device, FUNCTION_TECU);
+	}
+
+	/// The primary TC (ISO 11783-10) and the primary Tractor ECU (ISO 11783-9) have function instance 0
+	bool is_primary(const BusDevice &device)
+	{
+		return 0 == device.functionInstance;
+	}
+
+	DevicePicture class_picture(std::uint8_t deviceClass)
+	{
+		switch (deviceClass)
+		{
+			case 1:
+				return DevicePicture::Tractor;
+			case 2:
+			case 3:
+				return DevicePicture::Cultivator;
+			case 4:
+				return DevicePicture::Seeder;
+			case 5:
+				return DevicePicture::Spreader;
+			case 6:
+				return DevicePicture::Sprayer;
+			default:
+				return DevicePicture::Implement;
+		}
+	}
+
+	std::string address_text(const BusDevice &device)
+	{
+		return "Address " + std::to_string(device.address) + " · maker " + std::to_string(device.manufacturer);
+	}
+
+	template<typename Is>
+	const BusDevice *primary_of(const std::vector<BusDevice> &devices, Is is)
+	{
+		const auto found = std::find_if(devices.begin(), devices.end(), [&](const BusDevice &device) { return is(device) && is_primary(device); });
+		return found == devices.end() ? nullptr : &*found;
+	}
+} // namespace
+
+std::vector<DeviceRow> device_rows(const DevicesInputs &in)
+{
+	std::vector<DeviceRow> rows;
+	std::vector<BusDevice> others = in.others;
+	std::sort(others.begin(), others.end(), [](const BusDevice &a, const BusDevice &b) { return a.address < b.address; });
+
+	DeviceRow tc{ DevicePicture::TaskController, UiColour::Green, "Task controller", "", "" };
+	tc.lineA = in.tcAddress ? "This program · address " + std::to_string(*in.tcAddress) + " · TC version " + std::to_string(in.tcVersion) : "This program · could not claim an address";
+	const BusDevice *primaryTc = primary_of(others, is_task_controller);
+	if (!in.tcAddress)
+	{
+		tc.colour = UiColour::Red;
+		tc.lineB = "Not primary";
+	}
+	else if (0 == in.tcFunctionInstance)
+	{
+		if (primaryTc)
+		{
+			// Our TC is always number 1, and other TCs come as number 1 from the factory too
+			tc.colour = UiColour::Red;
+			tc.lineB = "TC number 1 is also used by maker " + std::to_string(primaryTc->manufacturer) + " at " + std::to_string(primaryTc->address);
+		}
+		else
+		{
+			tc.lineB = "Primary task controller";
+		}
+	}
+	else
+	{
+		tc.colour = UiColour::Red;
+		tc.lineB = primaryTc ? "Not primary: TC number 1 is maker " + std::to_string(primaryTc->manufacturer) + " at " + std::to_string(primaryTc->address) : "Not primary: it is TC number " + std::to_string(in.tcFunctionInstance + 1);
+	}
+	rows.push_back(tc);
+
+	DeviceRow tecu{ DevicePicture::Tractor, UiColour::Green, "Tractor ECU", "", "" };
+	const BusDevice *primaryTecu = primary_of(others, is_tractor_ecu);
+	switch (in.tecu)
+	{
+		case OwnTecu::Running:
+			tecu.lineA = "This program · address " + std::to_string(PRIMARY_TECU_ADDRESS);
+			break;
+		case OwnTecu::TurnedOff:
+			tecu.colour = UiColour::Grey;
+			tecu.lineA = "This program: turned off in Settings";
+			break;
+		case OwnTecu::ClaimFailed:
+			tecu.colour = UiColour::Red;
+			tecu.lineA = "This program: could not claim address " + std::to_string(PRIMARY_TECU_ADDRESS);
+			break;
+		case OwnTecu::LostAddress:
+			tecu.colour = UiColour::Red;
+			tecu.lineA = "This program: lost address " + std::to_string(PRIMARY_TECU_ADDRESS) + " to another ECU";
+			break;
+	}
+	if (OwnTecu::Running == in.tecu)
+	{
+		tecu.lineB = "Primary Tractor ECU · sends " + in.speedText;
+	}
+	else if (primaryTecu)
+	{
+		tecu.lineB = "Primary: maker " + std::to_string(primaryTecu->manufacturer) + " at address " + std::to_string(primaryTecu->address);
+	}
+	else
+	{
+		tecu.lineB = "No primary Tractor ECU on the bus";
+	}
+	rows.push_back(tecu);
+
+	std::vector<ImplementEntry> implements = in.implements;
+	std::sort(implements.begin(), implements.end(), [](const ImplementEntry &a, const ImplementEntry &b) { return a.address < b.address; });
+	for (const auto &implement : implements)
+	{
+		DeviceRow row{ class_picture(implement.deviceClass), implement.fault.empty() ? UiColour::Green : UiColour::Red, implement.name, "", "" };
+		row.lineA = (implement.fault.empty() ? std::string("Connected to this task controller") : implement.fault) + " · address " + std::to_string(implement.address);
+		row.lineB = std::string(device_class_name(implement.deviceClass)) + " · " + std::to_string(implement.sections) + (1 == implement.sections ? " section" : " sections") + (implement.software.empty() ? "" : " · software " + implement.software);
+		rows.push_back(row);
+	}
+
+	if (in.vtAddress)
+	{
+		rows.push_back({ DevicePicture::Terminal, UiColour::Green, "Virtual terminal", "Address " + std::to_string(*in.vtAddress) + " · VT version " + in.vtVersion, in.vtScreen });
+	}
+
+	const auto isImplement = [&](std::uint8_t address) {
+		return std::any_of(implements.begin(), implements.end(), [&](const ImplementEntry &implement) { return implement.address == address; });
+	};
+	for (const auto &device : others)
+	{
+		if (is_task_controller(device))
+		{
+			const bool primary = is_primary(device);
+			rows.push_back({ DevicePicture::TaskController, primary ? UiColour::Amber : UiColour::Grey, "Other task controller", address_text(device) + " · TC number " + std::to_string(device.functionInstance + 1), primary ? "Primary task controller" : "Not primary" });
+		}
+	}
+	for (const auto &device : others)
+	{
+		if (is_tractor_ecu(device))
+		{
+			rows.push_back({ DevicePicture::Tractor, UiColour::Grey, "Other Tractor ECU", address_text(device) + " · instance " + std::to_string(device.functionInstance), is_primary(device) ? "Primary Tractor ECU" : "Not primary" });
+		}
+	}
+	for (const auto &device : others)
+	{
+		if (FUNCTION_VT == device.functionCode && in.vtAddress != device.address)
+		{
+			rows.push_back({ DevicePicture::Terminal, UiColour::Grey, "Other virtual terminal", address_text(device) + " · VT number " + std::to_string(device.functionInstance + 1), "Not used by this task controller" });
+		}
+	}
+	for (const auto &device : others)
+	{
+		if (!is_task_controller(device) && !is_tractor_ecu(device) && FUNCTION_VT != device.functionCode && !isImplement(device.address))
+		{
+			rows.push_back({ class_picture(device.deviceClass), UiColour::Grey, device_class_name(device.deviceClass), address_text(device) + " · function " + std::to_string(device.functionCode), "Not connected to this task controller" });
+		}
+	}
+	return rows;
+}
+
+std::size_t device_page_count(std::size_t rows)
+{
+	return std::max<std::size_t>(1, (rows + DEVICE_ROWS_PER_PAGE - 1) / DEVICE_ROWS_PER_PAGE);
+}
+
+std::string devices_title(std::size_t page, std::size_t pages)
+{
+	return pages > 1 ? "Devices " + std::to_string(page + 1) + "/" + std::to_string(pages) : "Devices";
+}
