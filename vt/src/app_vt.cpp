@@ -51,21 +51,24 @@ namespace
 		return withSections != clients.end() ? withSections : clients.begin();
 	}
 
+	std::shared_ptr<isobus::task_controller_object::DeviceElementObject> first_element(isobus::DeviceDescriptorObjectPool &pool, isobus::task_controller_object::DeviceElementObject::Type type)
+	{
+		for (std::uint16_t i = 0; i < pool.size(); ++i)
+		{
+			const auto element = std::dynamic_pointer_cast<isobus::task_controller_object::DeviceElementObject>(pool.get_object_by_index(i));
+			if (element && type == element->get_type())
+			{
+				return element;
+			}
+		}
+		return nullptr;
+	}
+
 	std::optional<std::int32_t> connector_x_mm(isobus::DeviceDescriptorObjectPool &pool)
 	{
 		using namespace isobus::task_controller_object;
-		for (std::uint16_t i = 0; i < pool.size(); ++i)
+		if (const auto element = first_element(pool, DeviceElementObject::Type::Connector))
 		{
-			const auto object = pool.get_object_by_index(i);
-			if (!object || ObjectTypes::DeviceElement != object->get_object_type())
-			{
-				continue;
-			}
-			const auto element = std::static_pointer_cast<DeviceElementObject>(object);
-			if (DeviceElementObject::Type::Connector != element->get_type())
-			{
-				continue;
-			}
 			for (std::uint16_t child = 0; child < element->get_number_child_objects(); ++child)
 			{
 				const auto property = pool.get_object_by_id(element->get_child_object_id(child));
@@ -757,9 +760,9 @@ void Application::update_vt_home(const UiStatus &status, ClientState *implement)
 	row(RowGuidanceDot, RowGuidanceValue, RowGuidanceValue_LEN, status.guidance);
 
 	const std::uint8_t sectionCount = implement ? implement->get_number_of_sections() : 0;
-	const std::int32_t widthMm = implement ? derive_implement_details(*implement).widthMm : 0;
+	const ImplementDetails details = implement ? derive_implement_details(*implement) : ImplementDetails{};
 	vtCommands->string(HomeSectionsCount, "Sections " + std::to_string(status.sectionsReportedOn) + "/" + std::to_string(sectionCount), HomeSectionsCount_LEN);
-	vtCommands->string(HomeWidth, widthMm > 0 ? "Working width " + format_metres(widthMm) : "", HomeWidth_LEN);
+	vtCommands->string(HomeWidth, working_width_text(details.widthMm, details.defaultWidthMm), HomeWidth_LEN);
 	const bool aogConnected = (UiColour::Green == status.aog.colour);
 	vtCommands->string(HomeSpeed, (developerMode.is_on() || aogConnected) ? format_speed(lastSpeedValue) : "-- km/h", HomeSpeed_LEN);
 
@@ -823,11 +826,32 @@ void Application::update_vt_sections(const UiStatus &status, ClientState *implem
 				boomY = boom.yOffset_mm.get();
 			}
 		}
-		offset = offset_text(boomX, boomY, connector_x_mm(pool));
+		// Implements that keep their offsets as process data answered our geometry request instead
+		const auto boom = boom_of_section(pool, first_element(pool, isobus::task_controller_object::DeviceElementObject::Type::Section));
+		if (!boomX && boom)
+		{
+			boomX = implement->get_geometry_value(static_cast<std::uint16_t>(isobus::DataDescriptionIndex::DeviceElementOffsetX), boom->get_element_number());
+		}
+		if (!boomY && boom)
+		{
+			boomY = implement->get_geometry_value(static_cast<std::uint16_t>(isobus::DataDescriptionIndex::DeviceElementOffsetY), boom->get_element_number());
+		}
+		auto connectorX = connector_x_mm(pool);
+		const auto connector = first_element(pool, isobus::task_controller_object::DeviceElementObject::Type::Connector);
+		if (!connectorX && connector)
+		{
+			connectorX = implement->get_geometry_value(static_cast<std::uint16_t>(isobus::DataDescriptionIndex::DeviceElementOffsetX), connector->get_element_number());
+		}
+		offset = offset_text(boomX, boomY, connectorX);
 		if (sectionCount > 0)
 		{
-			const std::int32_t widthMm = derive_implement_details(*implement).widthMm;
-			width = widthMm > 0 ? "Working width " + format_metres(widthMm) : "";
+			const ImplementDetails details = derive_implement_details(*implement);
+			std::vector<std::int32_t> sectionWidths;
+			for (std::uint8_t i = 0; i < sectionCount; i++)
+			{
+				sectionWidths.push_back(implement->get_section_width_mm(i));
+			}
+			width = sections_width_text(details.widthMm, sectionWidths, SectionsWidth_LEN);
 		}
 	}
 	vtCommands->string(SectionsName, shorten(status.implement.text, SectionsName_LEN), SectionsName_LEN);

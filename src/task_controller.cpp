@@ -380,6 +380,113 @@ isobus::DeviceDescriptorObjectPool &ClientState::get_pool()
 	return pool;
 }
 
+void ClientState::queue_geometry_command(const GeometryCommand &command)
+{
+	if (!command.changeThreshold)
+	{
+		unansweredGeometryRequests.insert({ command.ddi, command.element });
+	}
+	geometryQueue.push_back(command);
+}
+
+GeometryStep ClientState::next_geometry_command(std::uint32_t nowMs)
+{
+	constexpr std::uint32_t RESPONSE_TIMEOUT_MS = 1250; // T3
+	constexpr std::uint8_t MAX_TRIES = 3;
+	GeometryStep step;
+	nowMs = std::max<std::uint32_t>(nowMs, 1);
+	if (geometryInFlight)
+	{
+		if ((nowMs - geometrySentMs) < RESPONSE_TIMEOUT_MS)
+		{
+			return step;
+		}
+		if (!geometryInFlight->changeThreshold && geometryTries < MAX_TRIES)
+		{
+			geometryTries++;
+			geometrySentMs = nowMs;
+			step.send = geometryInFlight;
+			step.retry = true;
+			return step;
+		}
+		if (!geometryInFlight->changeThreshold)
+		{
+			step.abandoned = geometryInFlight;
+			unansweredGeometryRequests.erase({ geometryInFlight->ddi, geometryInFlight->element });
+		}
+		geometryInFlight.reset();
+	}
+	if (!geometryQueue.empty())
+	{
+		geometryInFlight = geometryQueue.front();
+		geometryQueue.pop_front();
+		geometryTries = 1;
+		geometrySentMs = nowMs;
+		if (0 == geometryFirstAskedMs)
+		{
+			geometryFirstAskedMs = nowMs;
+		}
+		step.send = geometryInFlight;
+	}
+	return step;
+}
+
+bool ClientState::on_geometry_answer(std::uint16_t ddi, std::uint16_t element)
+{
+	if (geometryInFlight && geometryInFlight->ddi == ddi && geometryInFlight->element == element)
+	{
+		geometryInFlight.reset();
+	}
+	return unansweredGeometryRequests.erase({ ddi, element }) > 0;
+}
+
+std::size_t ClientState::get_unanswered_geometry_requests() const
+{
+	return unansweredGeometryRequests.size();
+}
+
+std::optional<std::int32_t> ClientState::set_geometry_value(std::uint16_t ddi, std::uint16_t element, std::int32_t value)
+{
+	std::optional<std::int32_t> previous;
+	const auto key = std::make_pair(ddi, element);
+	if (const auto found = geometryValues.find(key); found != geometryValues.end())
+	{
+		previous = found->second;
+	}
+	geometryValues[key] = value;
+	return previous;
+}
+
+std::optional<std::int32_t> ClientState::get_geometry_value(std::uint16_t ddi, std::uint16_t element) const
+{
+	if (const auto found = geometryValues.find(std::make_pair(ddi, element)); found != geometryValues.end())
+	{
+		return found->second;
+	}
+	return std::nullopt;
+}
+
+bool ClientState::is_geometry_settled(std::uint32_t nowMs) const
+{
+	constexpr std::uint32_t MAX_WAIT_MS = 2000;
+	return unansweredGeometryRequests.empty() || (0 != geometryFirstAskedMs && (nowMs - geometryFirstAskedMs) >= MAX_WAIT_MS);
+}
+
+std::int32_t ClientState::get_section_width_mm(std::uint8_t section) const
+{
+	return section < sectionWidthsMm.size() ? sectionWidthsMm[section] : 0;
+}
+
+void ClientState::apply_requested_section_width(std::uint8_t section, std::int32_t widthMm)
+{
+	const bool givenByDdop = section < sectionWidthsMm.size() && sectionWidthsMm[section] > 0 && 0 == sectionsWithRequestedWidth.count(section);
+	if (section < numberOfSections && !givenByDdop)
+	{
+		set_section_width_mm(section, widthMm);
+		sectionsWithRequestedWidth.insert(section);
+	}
+}
+
 bool ClientState::are_measurement_commands_sent() const
 {
 	return areMeasurementCommandsSent;
@@ -1022,6 +1129,29 @@ void MyTCServer::on_client_version_received(std::shared_ptr<isobus::ControlFunct
 	                 << " reported TC version " << static_cast<int>(version) << std::endl;
 }
 
+static bool is_geometry_ddi(std::uint16_t ddi);
+
+std::shared_ptr<isobus::task_controller_object::DeviceElementObject> boom_of_section(isobus::DeviceDescriptorObjectPool &pool,
+                                                                                     std::shared_ptr<isobus::task_controller_object::DeviceElementObject> section)
+{
+	using isobus::task_controller_object::DeviceElementObject;
+	auto current = section;
+	for (int depth = 0; current && depth < 8; depth++)
+	{
+		const auto parent = std::dynamic_pointer_cast<DeviceElementObject>(pool.get_object_by_id(current->get_parent_object()));
+		if (!parent || parent == current)
+		{
+			return nullptr;
+		}
+		if (DeviceElementObject::Type::Device == parent->get_type())
+		{
+			return (current == section) ? parent : current;
+		}
+		current = parent;
+	}
+	return nullptr;
+}
+
 void MyTCServer::on_process_data_acknowledge(std::shared_ptr<isobus::ControlFunction> partner,
                                              std::uint16_t dataDescriptionIndex,
                                              std::uint16_t elementNumber,
@@ -1030,6 +1160,131 @@ void MyTCServer::on_process_data_acknowledge(std::shared_ptr<isobus::ControlFunc
 {
 	// This callback lets you know when a client sends a process data acknowledge (PDACK) message to you
 	log() << "Received process data acknowledge from client " << int(partner->get_address()) << " for DDI " << dataDescriptionIndex << " element " << elementNumber << " with error codes " << std::bitset<8>(errorCodesFromClient) << " and command " << static_cast<int>(processDataCommand) << std::endl;
+	if (is_geometry_ddi(dataDescriptionIndex))
+	{
+		// A refused request, or a measurement command taken or refused: either way the next one may go
+		std::lock_guard<std::recursive_mutex> lock(clientsMutex);
+		if (const auto found = clients.find(partner); found != clients.end())
+		{
+			found->second.on_geometry_answer(dataDescriptionIndex, elementNumber);
+		}
+	}
+}
+
+std::int32_t read_geometry_value(std::uint16_t ddi, std::int32_t value)
+{
+	const bool offset = (ddi >= static_cast<std::uint16_t>(isobus::DataDescriptionIndex::DeviceElementOffsetX)) &&
+	  (ddi <= static_cast<std::uint16_t>(isobus::DataDescriptionIndex::DeviceElementOffsetZ));
+	return (offset && value >= 0x8000 && value <= 0xFFFF) ? static_cast<std::int16_t>(value) : value;
+}
+
+// Geometry DDIs that some implements keep as process data instead of a property, so only a request shows them
+static bool is_geometry_ddi(std::uint16_t ddi)
+{
+	switch (static_cast<isobus::DataDescriptionIndex>(ddi))
+	{
+		case isobus::DataDescriptionIndex::ActualWorkingWidth:
+		case isobus::DataDescriptionIndex::DefaultWorkingWidth:
+		case isobus::DataDescriptionIndex::MinimumWorkingWidth:
+		case isobus::DataDescriptionIndex::MaximumWorkingWidth:
+		case isobus::DataDescriptionIndex::DeviceElementOffsetX:
+		case isobus::DataDescriptionIndex::DeviceElementOffsetY:
+		case isobus::DataDescriptionIndex::DeviceElementOffsetZ:
+			return true;
+		default:
+			return false;
+	}
+}
+
+void MyTCServer::request_geometry_values(std::shared_ptr<isobus::ControlFunction> client, ClientState &state)
+{
+	// Asks every element once for the geometry DDIs its DDOP lists as process data; on_value_command() logs and
+	// keeps the answers. A process data object can be a child of several elements, so the elements' child lists
+	// are walked rather than looking for one owner per object. The values come first, the change thresholds after.
+	auto &pool = state.get_pool();
+	std::set<std::pair<std::uint16_t, std::uint16_t>> asked;
+	std::vector<GeometryCommand> requests;
+	std::vector<GeometryCommand> changeThresholds;
+	for (std::uint32_t i = 0; i < pool.size(); i++)
+	{
+		auto element = std::dynamic_pointer_cast<isobus::task_controller_object::DeviceElementObject>(pool.get_object_by_index(i));
+		if (!element)
+		{
+			continue;
+		}
+		for (const std::uint16_t childId : element->get_child_object_ids())
+		{
+			auto data = std::dynamic_pointer_cast<isobus::task_controller_object::DeviceProcessDataObject>(pool.get_object_by_id(childId));
+			if (!data || !is_geometry_ddi(data->get_ddi()) || !asked.insert({ data->get_ddi(), element->get_element_number() }).second)
+			{
+				continue;
+			}
+			requests.push_back({ data->get_ddi(), element->get_element_number(), false });
+			// Follow the values that can change while working, e.g. the actual width of a plough with adjustable furrows
+			if (data->has_trigger_method(isobus::task_controller_object::DeviceProcessDataObject::AvailableTriggerMethods::OnChange))
+			{
+				changeThresholds.push_back({ data->get_ddi(), element->get_element_number(), true });
+			}
+		}
+	}
+	// The widths first: the connect message waits at most 2 s, and a spreader's 62 answers can take longer
+	const auto rank = [](std::uint16_t ddi) {
+		switch (static_cast<isobus::DataDescriptionIndex>(ddi))
+		{
+			case isobus::DataDescriptionIndex::ActualWorkingWidth:
+			case isobus::DataDescriptionIndex::DefaultWorkingWidth:
+				return 0;
+			case isobus::DataDescriptionIndex::MinimumWorkingWidth:
+			case isobus::DataDescriptionIndex::MaximumWorkingWidth:
+				return 1;
+			default:
+				return 2;
+		}
+	};
+	std::stable_sort(requests.begin(), requests.end(), [&rank](const GeometryCommand &a, const GeometryCommand &b) { return rank(a.ddi) < rank(b.ddi); });
+	for (const auto &command : requests)
+	{
+		state.queue_geometry_command(command);
+	}
+	for (const auto &command : changeThresholds)
+	{
+		state.queue_geometry_command(command);
+	}
+	if (!asked.empty())
+	{
+		log("Geometry") << "Client " << static_cast<int>(client->get_address()) << ": asking for " << asked.size() << " geometry values (DDI 67-70, 134-136) one at a time, "
+		                << changeThresholds.size() << " of them on change" << std::endl;
+	}
+	send_geometry_values(client, state);
+}
+
+void MyTCServer::send_geometry_values(std::shared_ptr<isobus::ControlFunction> client, ClientState &state)
+{
+	if (!client)
+	{
+		return;
+	}
+	const GeometryStep step = state.next_geometry_command(isobus::SystemTiming::get_timestamp_ms());
+	if (step.abandoned)
+	{
+		log("Geometry") << "Client " << static_cast<int>(client->get_address()) << ", element " << step.abandoned->element << ": no answer for DDI " << step.abandoned->ddi << " after 3 tries" << std::endl;
+	}
+	if (!step.send)
+	{
+		return;
+	}
+	if (step.retry)
+	{
+		log("Geometry") << "Client " << static_cast<int>(client->get_address()) << ", element " << step.send->element << ": no answer for DDI " << step.send->ddi << " in 1.25 s, asking again" << std::endl;
+	}
+	if (step.send->changeThreshold)
+	{
+		send_change_threshold_measurement_command(client, step.send->ddi, step.send->element, 1);
+	}
+	else
+	{
+		send_request_value(client, step.send->ddi, step.send->element);
+	}
 }
 
 bool MyTCServer::on_value_command(std::shared_ptr<isobus::ControlFunction> partner,
@@ -1039,6 +1294,24 @@ bool MyTCServer::on_value_command(std::shared_ptr<isobus::ControlFunction> partn
                                   std::uint8_t &errorCodes)
 {
 	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
+	if (const auto found = clients.find(partner); found != clients.end() && is_geometry_ddi(dataDescriptionIndex))
+	{
+		auto &state = found->second;
+		const bool asked = state.on_geometry_answer(dataDescriptionIndex, elementNumber);
+		const std::int32_t value = read_geometry_value(dataDescriptionIndex, processDataValue);
+		const auto previous = state.set_geometry_value(dataDescriptionIndex, elementNumber, value);
+		if (asked || (previous && *previous != value))
+		{
+			const std::string read = (value != processDataValue) ? " (read as " + std::to_string(value) + ": 16 bits without the sign)" : "";
+			const std::string was = (previous && *previous != value) ? " (was " + std::to_string(*previous) + ")" : "";
+			log("Geometry") << "Client " << static_cast<int>(partner->get_address()) << ", element " << elementNumber << ": DDI " << dataDescriptionIndex << " (" << isobus::DataDictionary::get_entry(dataDescriptionIndex).to_string() << ") = " << processDataValue << read << was << std::endl;
+		}
+		std::uint8_t section = 0;
+		if (dataDescriptionIndex == static_cast<std::uint16_t>(isobus::DataDescriptionIndex::ActualWorkingWidth) && state.try_get_section_for_element(elementNumber, section))
+		{
+			state.apply_requested_section_width(section, value);
+		}
+	}
 	switch (dataDescriptionIndex)
 	{
 		case static_cast<std::uint16_t>(isobus::DataDescriptionIndex::ActualCondensedWorkState1_16):
@@ -1230,6 +1503,10 @@ void MyTCServer::request_measurement_commands()
 	resend_measurements_after_totals_change();
 	for (auto &client : clients)
 	{
+		send_geometry_values(client.first, client.second);
+	}
+	for (auto &client : clients)
+	{
 		// Skip clients with 0 sections (e.g. tractors) - sending measurement commands to a tractor ECU can cause unexpected behavior
 		if (!client.second.are_measurement_commands_sent() && client.second.get_number_of_sections() > 0)
 		{
@@ -1357,6 +1634,8 @@ void MyTCServer::request_measurement_commands()
 					      << elementNumber << std::endl;
 				}
 			}
+
+			request_geometry_values(client.first, client.second);
 
 			// List the settable rate DDIs (1/6/11); match_rate_elements() puts each on the channel of the same type.
 			// Interim until RateController can assign a channel per element.
