@@ -109,7 +109,7 @@ namespace
 bool TaskStore::load(const std::filesystem::path &path)
 {
 	std::error_code error;
-	if (!std::filesystem::exists(path, error))
+	if (std::filesystem::status(path, error).type() == std::filesystem::file_type::not_found)
 	{
 		return true;
 	}

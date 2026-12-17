@@ -17,7 +17,7 @@ namespace isoxml
 	/// them as DET-<device number * 10000 + element number>, where the device number is its position in the store, plus one.
 	std::string task_data_xml(const TaskStore &store);
 
-	/// @brief The structure label as hex, last byte first
+	/// @brief The structure label with its version 4 extension, which together identify a configuration: hex, last byte first
 	/// @returns Empty when the pool has no device object
 	std::string structure_label_hex(isobus::DeviceDescriptorObjectPool &pool);
 }

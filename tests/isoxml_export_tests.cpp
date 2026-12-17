@@ -73,6 +73,16 @@ TEST_F(IsoxmlExportTest, StructureLabelIsHexWithTheLastByteFirst)
 	EXPECT_EQ("31303054534554", isoxml::structure_label_hex(pool));
 }
 
+TEST_F(IsoxmlExportTest, ExtendedLabelIsOnlyInTheFullLabel)
+{
+	auto pool = make_pool();
+	std::dynamic_pointer_cast<isobus::task_controller_object::DeviceObject>(pool.get_object_by_id(0))->set_extended_structure_label({ 'A', 'B' });
+	EXPECT_EQ("424131303054534554", isoxml::structure_label_hex(pool));
+	std::string device;
+	ASSERT_TRUE(pool.generate_device_iso_xml(device, 1));
+	EXPECT_NE(std::string::npos, device.find(" F=\"31303054534554\""));
+}
+
 TEST_F(IsoxmlExportTest, PoolWithoutDeviceHasNoStructureLabel)
 {
 	isobus::DeviceDescriptorObjectPool empty(3);

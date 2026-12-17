@@ -133,6 +133,14 @@ TEST_F(TaskStoreTest, AFileThatCantBeMovedAsideIsReported)
 	EXPECT_EQ("{ not json", read_file(path));
 }
 
+#ifndef _WIN32
+TEST_F(TaskStoreTest, AFileThatCantBeReachedIsNotMissing)
+{
+	TaskStore store;
+	EXPECT_FALSE(store.load(directory / std::string(300, 'a')));
+}
+#endif
+
 TEST_F(TaskStoreTest, NamesThatArentUtf8DontStopSaving)
 {
 	TaskStore store;

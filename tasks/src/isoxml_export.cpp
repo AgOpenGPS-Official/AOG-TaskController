@@ -205,6 +205,8 @@ namespace isoxml
 		}
 		std::string label = device->get_structure_label().substr(0, LABEL_BYTES);
 		label.resize(LABEL_BYTES, '\0');
+		const auto extension = device->get_extended_structure_label();
+		label.append(extension.begin(), extension.end());
 		return reversed_hex(label);
 	}
 }
