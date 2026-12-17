@@ -7,11 +7,8 @@
 
 #include "isobus/isobus/can_constants.hpp"
 
-#include <algorithm>
 #include <array>
-#include <charconv>
 #include <cstdio>
-#include <iterator>
 #include <memory>
 
 namespace
@@ -21,9 +18,6 @@ namespace
 	constexpr std::size_t MAX_TEXT_CHARACTERS = 32;
 	constexpr std::size_t LABEL_BYTES = 7;
 	constexpr std::uint32_t DEVICE_ELEMENT_STRIDE = 10000;
-	constexpr std::uint16_t PROPERTIES_VERSION_3_MASK = 0x03;
-	constexpr std::uint8_t NOT_AVAILABLE = 0xFF;
-	constexpr std::uint8_t LARGEST_LABEL_BYTE = 0xFE;
 
 	std::string escape(const std::string &text)
 	{
@@ -130,25 +124,6 @@ namespace
 		return out;
 	}
 
-	std::string scale_text(float scale)
-	{
-		std::array<char, 64> buffer{};
-		const auto result = std::to_chars(buffer.data(), buffer.data() + buffer.size(), scale, std::chars_format::fixed);
-		return std::string(buffer.data(), result.ptr);
-	}
-
-	template<typename T, typename Function>
-	void for_each_object(isobus::DeviceDescriptorObjectPool &pool, Function function)
-	{
-		for (std::uint16_t i = 0; i < pool.size(); i++)
-		{
-			if (auto object = std::dynamic_pointer_cast<T>(pool.get_object_by_index(i)))
-			{
-				function(*object);
-			}
-		}
-	}
-
 	std::shared_ptr<DeviceObject> find_device(isobus::DeviceDescriptorObjectPool &pool)
 	{
 		std::shared_ptr<DeviceObject> device;
@@ -167,29 +142,6 @@ namespace
 			out += hex(static_cast<std::uint8_t>(*it), 2);
 		}
 		return out;
-	}
-
-	std::string element_xml(isobus::DeviceDescriptorObjectPool &pool, const DeviceElementObject &element, std::size_t deviceNumber)
-	{
-		std::string children;
-		for (const std::uint16_t childId : element.get_child_object_ids())
-		{
-			const auto child = pool.get_object_by_id(childId);
-			if (std::dynamic_pointer_cast<DeviceProcessDataObject>(child) || std::dynamic_pointer_cast<DevicePropertyObject>(child))
-			{
-				children += "<DOR" + attribute("A", childId) + "/>\n";
-			}
-		}
-		std::string out = "<DET" + attribute("A", element_reference(deviceNumber, element.get_element_number())) +
-		  attribute("B", element.get_object_id()) + attribute("C", static_cast<std::uint8_t>(element.get_type())) +
-		  attribute("D", limited(element.get_designator())) + attribute("E", element.get_element_number()) +
-		  attribute("F", element.get_parent_object());
-		return children.empty() ? out + "/>\n" : out + ">\n" + children + "</DET>\n";
-	}
-
-	std::string presentation_attribute(const char *name, std::uint16_t objectId)
-	{
-		return objectId == isobus::NULL_OBJECT_ID ? std::string() : attribute(name, objectId);
 	}
 
 	std::string period_xml(const TaskPeriod &period)
@@ -220,41 +172,6 @@ namespace
 
 namespace isoxml
 {
-	std::string device_xml(isobus::DeviceDescriptorObjectPool &pool, std::uint64_t clientName, std::size_t deviceNumber)
-	{
-		const auto device = find_device(pool);
-		if (!device)
-		{
-			return {};
-		}
-		auto localization = device->get_localization_label();
-		// Implements send FF for units they don't have, but the schema only takes FF in the last byte
-		std::replace(localization.begin(), std::prev(localization.end()), NOT_AVAILABLE, LARGEST_LABEL_BYTE);
-		const std::string label = structure_label_hex(pool);
-		std::string out = "<DVC" + attribute("A", "DVC-" + std::to_string(deviceNumber)) + attribute("B", limited(device->get_designator())) +
-		  attribute("C", limited(device->get_software_version())) + attribute("D", hex(clientName, 16)) +
-		  attribute("E", limited(device->get_serial_number())) + attribute("F", label.substr(label.size() - 2 * LABEL_BYTES)) +
-		  attribute("G", reversed_hex(std::string(localization.begin(), localization.end()))) + ">\n";
-
-		for_each_object<DeviceElementObject>(pool, [&](const DeviceElementObject &element) { out += element_xml(pool, element, deviceNumber); });
-		for_each_object<DeviceProcessDataObject>(pool, [&](const DeviceProcessDataObject &data) {
-			out += "<DPD" + attribute("A", data.get_object_id()) + attribute("B", hex(data.get_ddi(), 4)) +
-			  attribute("C", data.get_properties_bitfield() & PROPERTIES_VERSION_3_MASK) + attribute("D", data.get_trigger_methods_bitfield()) +
-			  attribute("E", limited(data.get_designator())) + presentation_attribute("F", data.get_device_value_presentation_object_id()) + "/>\n";
-		});
-		for_each_object<DevicePropertyObject>(pool, [&](const DevicePropertyObject &property) {
-			out += "<DPT" + attribute("A", property.get_object_id()) + attribute("B", hex(property.get_ddi(), 4)) +
-			  attribute("C", std::to_string(property.get_value())) + attribute("D", limited(property.get_designator())) +
-			  presentation_attribute("E", property.get_device_value_presentation_object_id()) + "/>\n";
-		});
-		for_each_object<DeviceValuePresentationObject>(pool, [&](const DeviceValuePresentationObject &presentation) {
-			out += "<DVP" + attribute("A", presentation.get_object_id()) + attribute("B", std::to_string(presentation.get_offset())) +
-			  attribute("C", scale_text(presentation.get_scale())) + attribute("D", presentation.get_number_of_decimals()) +
-			  attribute("E", limited(presentation.get_designator())) + "/>\n";
-		});
-		return out + "</DVC>\n";
-	}
-
 	std::string task_data_xml(const TaskStore &store)
 	{
 		const std::string version = PROJECT_VERSION;

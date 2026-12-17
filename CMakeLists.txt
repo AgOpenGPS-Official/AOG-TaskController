@@ -74,7 +74,7 @@ FetchContent_MakeAvailable(Boost)
 FetchContent_Declare(
   isobus
   GIT_REPOSITORY https://github.com/Open-Agriculture/AgIsoStack-plus-plus.git
-  GIT_TAG d1ef9dbd85a971fe5955dfd71064bff98428a7fc
+  GIT_TAG 66ee0aa03fcf343225727934606a234c4e7003c3
   DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
 FetchContent_MakeAvailable(isobus)
 

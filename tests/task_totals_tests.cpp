@@ -527,3 +527,21 @@ TEST_F(TaskTotalsTest, TimersSurviveTheClockWrapping)
 	run(1000 + POLL_MS + 2000);
 	EXPECT_EQ(2u, times_sent(116).size()) << "a request in each poll";
 }
+
+TEST_F(TaskTotalsTest, AnImplementTheFileCantDescribeIsNotCollected)
+{
+	isobus::DeviceDescriptorObjectPool pool(3);
+	bool ok = pool.add_device("Implement", "1.0", "SN1", "TEST001", { 'e', 'n', 0x50, 0x00, 0x55, 0x55, 0xFF }, {}, SPRAYER);
+	ok = ok && pool.add_device_element("Device", 0, 0, Element::Type::Device, 1);
+	ok = ok && pool.add_device_element("Boom", 1, 1, Element::Type::Function, 2);
+	ok = ok && pool.add_device_element("Boom again", 1, 1, Element::Type::Function, 3);
+	ok = ok && pool.add_device_process_data("Area", 116, isobus::NULL_OBJECT_ID, 0, static_cast<std::uint8_t>(ProcessData::AvailableTriggerMethods::Total), 1000);
+	ASSERT_TRUE(ok) << "pool builds";
+	std::dynamic_pointer_cast<Element>(pool.get_object_by_id(2))->add_reference_to_child_object(1000);
+
+	taskTotals.client_connected(SPRAYER, pool);
+	taskTotals.set_open_field("North");
+	run(POLL_MS + 2000);
+	EXPECT_TRUE(sent.empty());
+	EXPECT_TRUE(taskTotals.get_store().devices.empty());
+}

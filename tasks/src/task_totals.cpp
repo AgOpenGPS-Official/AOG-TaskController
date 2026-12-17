@@ -94,13 +94,19 @@ void TaskTotals::client_connected(std::uint64_t name, isobus::DeviceDescriptorOb
 	}
 
 	auto device = std::find_if(store.devices.begin(), store.devices.end(), [&](const TaskDevice &d) { return d.name == name && d.structureLabel == label; });
+	client.device = static_cast<std::size_t>(device - store.devices.begin());
+	std::string xml;
+	// The file can't hold totals of a device it has no valid DVC for, like a pool that uses an element number twice
+	if (!pool.generate_device_iso_xml(xml, static_cast<std::uint16_t>(client.device + 1)))
+	{
+		return;
+	}
 	if (device == store.devices.end())
 	{
 		store.devices.push_back({ name, label, {} });
 		device = std::prev(store.devices.end());
 	}
-	client.device = static_cast<std::size_t>(device - store.devices.begin());
-	device->xml = isoxml::device_xml(pool, name, client.device + 1);
+	device->xml = std::move(xml);
 	Client &added = clients[name] = std::move(client);
 	if (phase == Phase::Pausing && pauseQueued)
 	{
