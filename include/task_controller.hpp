@@ -405,6 +405,14 @@ private:
 };
 
 // Create the task controller server object, this will handle all the ISOBUS communication for us
+/// @brief Reads a geometry value as the implement meant it. Some send a negative offset (DDI 134-136) as 16 bits
+/// without the sign: the Kverneland plough gives -2000 mm as 63536. No part of an implement is 32.8 to 65.5 m away
+/// from its reference point, so offsets in that range are read as 16-bit values.
+/// @param[in] ddi The geometry DDI
+/// @param[in] value The value as received
+/// @returns The value to use
+std::int32_t read_geometry_value(std::uint16_t ddi, std::int32_t value);
+
 class MyTCServer : public isobus::TaskControllerServer
 {
 public:
