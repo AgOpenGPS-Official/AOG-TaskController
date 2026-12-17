@@ -1187,6 +1187,7 @@ void MyTCServer::request_geometry_values(std::shared_ptr<isobus::ControlFunction
 	// are walked rather than looking for one owner per object. The values come first, the change thresholds after.
 	auto &pool = state.get_pool();
 	std::set<std::pair<std::uint16_t, std::uint16_t>> asked;
+	std::vector<GeometryCommand> requests;
 	std::vector<GeometryCommand> changeThresholds;
 	for (std::uint32_t i = 0; i < pool.size(); i++)
 	{
@@ -1202,13 +1203,32 @@ void MyTCServer::request_geometry_values(std::shared_ptr<isobus::ControlFunction
 			{
 				continue;
 			}
-			state.queue_geometry_command({ data->get_ddi(), element->get_element_number(), false });
+			requests.push_back({ data->get_ddi(), element->get_element_number(), false });
 			// Follow the values that can change while working, e.g. the actual width of a plough with adjustable furrows
 			if (data->has_trigger_method(isobus::task_controller_object::DeviceProcessDataObject::AvailableTriggerMethods::OnChange))
 			{
 				changeThresholds.push_back({ data->get_ddi(), element->get_element_number(), true });
 			}
 		}
+	}
+	// The widths first: the connect message waits at most 2 s, and a spreader's 62 answers can take longer
+	const auto rank = [](std::uint16_t ddi) {
+		switch (static_cast<isobus::DataDescriptionIndex>(ddi))
+		{
+			case isobus::DataDescriptionIndex::ActualWorkingWidth:
+			case isobus::DataDescriptionIndex::DefaultWorkingWidth:
+				return 0;
+			case isobus::DataDescriptionIndex::MinimumWorkingWidth:
+			case isobus::DataDescriptionIndex::MaximumWorkingWidth:
+				return 1;
+			default:
+				return 2;
+		}
+	};
+	std::stable_sort(requests.begin(), requests.end(), [&rank](const GeometryCommand &a, const GeometryCommand &b) { return rank(a.ddi) < rank(b.ddi); });
+	for (const auto &command : requests)
+	{
+		state.queue_geometry_command(command);
 	}
 	for (const auto &command : changeThresholds)
 	{
