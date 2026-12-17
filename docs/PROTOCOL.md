@@ -93,7 +93,7 @@ All PGNs sent **by AgIO/AgValonia to the TC** use source `0x7F`, except `0xD6` (
 | `0xE5` (229) | Section states (64 sections) | 8 | Bitfield: bit `8·j + i` of byte `j` is section `(8j + i)` ON/OFF |
 | `0xF1` (241) | Section control mode | 1 | `[mode]` where `1` = enabled, `0` = disabled |
 | `0xF2` (242) | Process data | 6 or 7 | `[DDI_lo, DDI_hi, val0, val1, val2, val3]` — DDI is little-endian `uint16`; value is little-endian `int32`. Rate setpoints add `[channel]` (see below) |
-| `0xF3` (243) | Field name | variable | The open field's name as raw UTF-8; empty = field closed. |
+| `0xF3` (243) | Field name | variable | The open field's name as raw UTF-8; empty = field closed. Starts, resumes or pauses the field's task. |
 | `0xF4` (244) | Guidance track context (from AgIO, source `0x7F`) | 12 | Real-time AB-line/track guidance state, announced to implements as DDI 507-513 — see §5.4.1. |
 | `0xF4` (244) | Rate channel info | 3 + name | `[channel, DDI_lo, DDI_hi, name...]` — from RateController (source `0x70`); see "Rate channel info" below |
 | `0xF7` (247) | Rate source choice | 14 (15 accepted) | `[NAME u64, element u16, DDI u16, mode, source]` — from RateController (source `0x70`); see "Rate source choice" below |
@@ -179,6 +179,10 @@ A new field name also switches section control on, as if AOG's SC button was pre
 
 The TC maps each field name to a persistent 16-bit index, stored one `index,name` line per field in `field_registry.csv` next to `settings.json`. The index is folded into the upper 16 bits of DDI 508 (see `0xF4`), so a track's reference line ID stays unique across fields.
 
+**Task totals.** A new field name starts a task for that field, or resumes the one it already has. An empty payload pauses it. The TC Status task totals active bit is 1 while a task runs. When it goes to 1, implements set their settable totals to 0 (ISO 11783-10 6.8.3.1); on a resume the TC then sets each one back to its stored value. If an implement doesn't take that value, the TC adds it to what the implement reports from then on.
+
+While the field is open the TC requests every total with the Total trigger method once a minute, and once more after it closes, for at most 15 s. They are stored per field in `tasks.json` (see §3). An implement whose DDOP can't be exported as valid ISOXML, for example one that uses an element number twice, is left out. From a sender without `0xF3` the bit stays 1 and no totals are stored.
+
 #### `0xF4` — Guidance track context
 
 Sent by AgIO from source `0x7F`. A `0xF4` from RateController (source `0x70`) is rate channel info, below.
@@ -262,7 +266,7 @@ What the implement reports for each RateController rate channel (see `0xF4`), so
 | 1–2 | Actual rate DDI | `2` volume, `7` mass, `12` count per area (the setpoint DDI + 1) |
 | 3–6 | Rate | `int32`, raw in that DDI's unit, from the channel's elements that reported in the last 3 s, or at any time while connected for one reporting on change only (see "Several elements on one channel") |
 | 7–8 | Total DDI | `351` (mL), `352` (g) or `82` (count); `0` = no total |
-| 9–12 | Total | `int32`: sum of the elements' application totals in that unit (a total on a shared parent element counted once; DDI 80 (L) and 81 (kg) are converted to mL and g) |
+| 9–12 | Total | `int32`: sum of the elements' application totals in that unit (a total on a shared parent element counted once; DDI 80 (L) and 81 (kg) are converted to mL and g). Drops to 0 when a field's task starts; when one resumes it drops to 0, then jumps to the restored value (see `0xF3`), or stays at the implement's own count when it doesn't take that value |
 | 13 | Elements | Elements matched to the channel |
 | 14 | Flags | bit 0 rate valid, bit 1 total valid, bits 2–3 DDI 158 as reported (0 off, 1 on, 2 error, 3 not installed; with several elements, 1 only if every element with 158 reports 1, else the lowest other value), bit 4 channel has 158, bit 5 no reply to 158 (any element), bit 6 width valid, bit 7 area valid |
 | 15 | Prescription mode | DDI 288 as the first element with it reports it (1 TC rate, 2 manual, 3 peer, 4/5 max/min override); `0` = unknown or not present |
@@ -407,6 +411,17 @@ The TC reads `settings.json` from a per-user config directory:
 
 Unknown keys are ignored. Settings updates are written to a temporary file and atomically renamed over `settings.json`; the previous file is preserved if writing fails.
 
+### Task files
+
+The totals the TC collects per field (see `0xF3`) are kept next to `settings.json`:
+
+| File | Contents |
+|---|---|
+| `tasks.json` | One task per field, with a period for each time the field was open: start, stop and the implements' totals. Read at start-up. |
+| `TASKDATA/TASKDATA.XML` | The same tasks, implements and totals as ISOXML (ISO 11783-10, version 3.3), for farm management software. The TC only writes it. |
+
+Both are saved once a minute while a field is open and when it closes. A `tasks.json` that can't be read is renamed to `tasks.json.<Unix time>.bad` and the TC starts with an empty one.
+
 ---
 
 ## 4. Command-line reference
@@ -455,6 +470,7 @@ Common NAME fields: Industry Group `2` (Agricultural), Device Class `0`, Manufac
 | GNSS Quality (DDI 514, via `0xCB00` Process Data) | 250 ms | TC | GPS fix quality from AgIO (PGN `0xD6`, see §2.5), sent to each client whose DDOP declares DDI 514 as settable. Falls back to `1` if `0xD6` has never arrived, and to `0` once it stops arriving (see §2.5). |
 | Guidance track data (DDI 507-513, via `0xCB00` Process Data) | 250 ms, while AOG has a valid track | TC | Track number, adjacent tracks, reference line, swath width and line deviation from AOG's PGN `0xF4`/`0xF2`, sent to each client whose DDOP declares them as settable. See §5.4.1. |
 | Track control level and state (DDI 506, 515, via `0xCB00` Process Data) | Level whenever the implement's DDI 505 changes the answer; state together with DDI 160 | TC | The track control level the TC picked, then the on/off state — only to clients that completed the negotiation. See §5.4.2. |
+| Task totals (via `0xCB00` Process Data) | While a field is open: once a minute, at its start and after its end | TC | Requests each total with the Total trigger method, and on a resume sets the settable ones to their stored values. See `0xF3`. |
 
 The TC also receives all ISOBUS Process Data (PGN 0xCB00) and Section Control commands from connected implements.
 
@@ -472,7 +488,7 @@ The TC also receives all ISOBUS Process Data (PGN 0xCB00) and Section Control co
 | Capability | Value |
 |---|---|
 | ISO 11783-10 version | 2 (Second Edition) |
-| Generation | 1 (TC-SC), plus TRACK (Track Control) Level 1 |
+| Functionalities | TC-BAS generation 1 (totals per field, see `0xF3`; also the documentation bit in the Version message), TC-SC generation 1, plus TRACK (Track Control) Level 1 |
 | Max booms | 1 |
 | Max sections | 64 |
 | Supported DDIs | 160 / 161 / 290 (condensed section setpoint and actual states); 505 / 506 / 515 (track control, see §5.4.2); 507-511 / 513 / 514 (guidance data, see §5.4.1); plus speed/distance/guidance DDIs from the tractor side |
