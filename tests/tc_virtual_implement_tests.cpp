@@ -3242,3 +3242,43 @@ INSTANTIATE_TEST_SUITE_P(Condensed18, SectionOverrides, testing::Values(CASES[0]
 INSTANTIATE_TEST_SUITE_P(TrackShapes, TrackControlAutoOnBeforeConnect, testing::ValuesIn(TRACK_CASES), [](const testing::TestParamInfo<PoolCase> &info) {
 	return std::string(info.param.name);
 });
+
+// The connect message waits for the geometry answers, but at most 2 s from the first request, however
+// often the unanswered ones are asked again
+TEST(GeometryRequests, ConnectMessageWaitsAtMostTwoSecondsFromTheFirstRequest)
+{
+	ClientState state;
+	state.get_pending_geometry_requests().insert({ 67, 0 });
+	state.mark_geometry_asked(10000);
+	EXPECT_FALSE(state.is_geometry_settled(10999));
+	EXPECT_FALSE(state.is_geometry_retry_due(10999));
+	EXPECT_TRUE(state.is_geometry_retry_due(11000));
+	state.mark_geometry_asked(11000);
+	EXPECT_FALSE(state.is_geometry_settled(11999));
+	EXPECT_TRUE(state.is_geometry_settled(12000));
+}
+
+TEST(GeometryRequests, AllAnswersSettleAtOnce)
+{
+	ClientState state;
+	state.get_pending_geometry_requests().insert({ 67, 0 });
+	state.mark_geometry_asked(10000);
+	state.get_pending_geometry_requests().clear();
+	EXPECT_TRUE(state.is_geometry_settled(10001));
+	EXPECT_FALSE(state.is_geometry_retry_due(20000));
+}
+
+TEST(GeometryRequests, UnansweredOnesAreAskedThreeMoreTimes)
+{
+	ClientState state;
+	state.get_pending_geometry_requests().insert({ 67, 0 });
+	std::uint32_t now = 10000;
+	state.mark_geometry_asked(now);
+	for (int retry = 0; retry < 3; retry++)
+	{
+		now += 1000;
+		ASSERT_TRUE(state.is_geometry_retry_due(now));
+		state.mark_geometry_asked(now);
+	}
+	EXPECT_FALSE(state.is_geometry_retry_due(now + 5000));
+}

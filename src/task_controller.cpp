@@ -412,18 +412,22 @@ void ClientState::mark_geometry_asked(std::uint32_t nowMs)
 	{
 		geometryRetries++;
 	}
+	else
+	{
+		geometryFirstAskedMs = std::max<std::uint32_t>(nowMs, 1);
+	}
 	geometryAskedMs = std::max<std::uint32_t>(nowMs, 1);
 }
 
 bool ClientState::is_geometry_settled(std::uint32_t nowMs) const
 {
-	constexpr std::uint32_t SETTLE_MS = 1000;
-	return pendingGeometryRequests.empty() || (0 != geometryAskedMs && (nowMs - geometryAskedMs) >= SETTLE_MS);
+	constexpr std::uint32_t MAX_WAIT_MS = 2000;
+	return pendingGeometryRequests.empty() || (0 != geometryFirstAskedMs && (nowMs - geometryFirstAskedMs) >= MAX_WAIT_MS);
 }
 
 bool ClientState::is_geometry_retry_due(std::uint32_t nowMs) const
 {
-	constexpr std::uint32_t RETRY_AFTER_MS = 2000;
+	constexpr std::uint32_t RETRY_AFTER_MS = 1000; // so the first retry can still answer before the connect message
 	constexpr std::uint8_t MAX_RETRIES = 3;
 	return !pendingGeometryRequests.empty() && 0 != geometryAskedMs && geometryRetries < MAX_RETRIES && (nowMs - geometryAskedMs) >= RETRY_AFTER_MS;
 }
