@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <limits>
 #include <set>
+#include <utility>
 
 constexpr std::uint32_t STEP_MS = 10;
 constexpr std::uint32_t POLL_MS = TaskTotals::POLL_INTERVAL_MS;
@@ -33,7 +34,8 @@ protected:
 	{
 		std::map<std::uint16_t, std::int32_t> totals; ///< By DDI, on element 1
 		std::set<std::uint16_t> settable;
-		bool silent = false;
+		bool silent = false; ///< Takes sets but doesn't answer
+		bool ignoresSets = false;
 		std::set<std::uint16_t> unsupported; ///< Not answered
 	};
 
@@ -102,13 +104,43 @@ protected:
 			for (const TaskTotals::Message &message : messages)
 			{
 				sent.push_back({ nowMs, message });
-				const Implement &implement = implements[message.client];
-				if (!implement.silent && implement.unsupported.count(message.ddi) == 0)
+				if (holding)
 				{
-					taskTotals.on_value(message.client, message.element, message.ddi, implement.totals.at(message.ddi));
+					held.push_back(message);
+				}
+				else
+				{
+					deliver(message);
 				}
 			}
 			nowMs += STEP_MS;
+		}
+	}
+
+	void deliver(const TaskTotals::Message &message)
+	{
+		Implement &implement = implements[message.client];
+		if (message.setValue)
+		{
+			if (!implement.ignoresSets && implement.settable.count(message.ddi))
+			{
+				implement.totals[message.ddi] = *message.setValue;
+			}
+		}
+		else if (!implement.silent && implement.unsupported.count(message.ddi) == 0)
+		{
+			taskTotals.on_value(message.client, message.element, message.ddi, implement.totals.at(message.ddi));
+		}
+	}
+
+	/// Hands the held messages over in one update, requests first, as AgIsoStack's client does
+	void release_held()
+	{
+		holding = false;
+		std::stable_partition(held.begin(), held.end(), [](const TaskTotals::Message &m) { return !m.setValue; });
+		for (const TaskTotals::Message &message : std::exchange(held, {}))
+		{
+			deliver(message);
 		}
 	}
 
@@ -143,6 +175,49 @@ protected:
 		return times;
 	}
 
+	std::vector<std::int32_t> sets(std::uint16_t ddi) const
+	{
+		std::vector<std::int32_t> values;
+		for (const Sent &s : sent)
+		{
+			if (s.message.ddi == ddi && s.message.setValue)
+			{
+				values.push_back(*s.message.setValue);
+			}
+		}
+		return values;
+	}
+
+	std::optional<std::int32_t> period_total(std::size_t period, std::uint16_t ddi) const
+	{
+		for (const TotalValue &value : last_task().periods.at(period).values)
+		{
+			if (value.ddi == ddi)
+			{
+				return value.value;
+			}
+		}
+		return std::nullopt;
+	}
+
+	/// Opens "North", lets the implement count to `value` and closes it again
+	void close_field_at(std::uint16_t ddi, std::int32_t value)
+	{
+		taskTotals.set_open_field("North");
+		run(2000);
+		implements[SPRAYER].totals[ddi] = value;
+		taskTotals.set_open_field("");
+		run(2000);
+	}
+
+	/// Opens "North" again and, once the implement has reset its totals, leaves it at `value`
+	void reopen_with_implement_at(std::uint16_t ddi, std::int32_t value)
+	{
+		taskTotals.set_open_field("North");
+		run(STEP_MS);
+		implements[SPRAYER].totals[ddi] = value;
+	}
+
 	const Task &last_task() const
 	{
 		return taskTotals.get_store().tasks.back();
@@ -159,6 +234,8 @@ protected:
 	std::uint32_t nowMs = 0;
 	std::uint32_t clockCalls = 0;
 	bool wasActive = true;
+	bool holding = false; ///< Messages wait in held, as for an implement whose update loop runs late
+	std::vector<TaskTotals::Message> held;
 	std::vector<std::pair<std::uint32_t, bool>> edges;
 	std::vector<Sent> sent;
 	std::map<std::uint64_t, Implement> implements;
@@ -544,4 +621,401 @@ TEST_F(TaskTotalsTest, AnImplementTheFileCantDescribeIsNotCollected)
 	run(POLL_MS + 2000);
 	EXPECT_TRUE(sent.empty());
 	EXPECT_TRUE(taskTotals.get_store().devices.empty());
+}
+
+TEST_F(TaskTotalsTest, ResumingRestoresTheTotals)
+{
+	connect(SPRAYER, { { 116, true } });
+	close_field_at(116, 500);
+
+	reopen_with_implement_at(116, 0);
+	run(2000);
+	ASSERT_EQ(1u, sets(116).size());
+	EXPECT_EQ(500, sets(116).front());
+	const auto set = std::find_if(sent.begin(), sent.end(), [](const Sent &s) { return s.message.setValue.has_value(); });
+	ASSERT_NE(sent.end(), set);
+	EXPECT_GE(set->timeMs, edges.back().first + TaskTotals::STATUS_SENT_MS);
+	ASSERT_NE(sent.end(), set + 1);
+	EXPECT_FALSE((set + 1)->message.setValue.has_value());
+	EXPECT_GE((set + 1)->timeMs - set->timeMs, TaskTotals::SET_APPLIED_MS);
+	EXPECT_EQ(116, (set + 1)->message.ddi);
+
+	implements[SPRAYER].totals[116] += 120;
+	taskTotals.set_open_field("");
+	run(2000);
+	ASSERT_EQ(2u, last_task().periods.size());
+	EXPECT_EQ(500, period_total(0, 116));
+	EXPECT_EQ(620, period_total(1, 116));
+}
+
+TEST_F(TaskTotalsTest, ALifetimeTotalIsStoredButNeverSet)
+{
+	connect(SPRAYER, { { 116, true }, { 271, false } });
+	taskTotals.set_open_field("North");
+	run(2000);
+	implements[SPRAYER].totals = { { 116, 500 }, { 271, 7000 } };
+	taskTotals.set_open_field("");
+	run(2000);
+	ASSERT_EQ(7000, total(SPRAYER, 271));
+
+	reopen_with_implement_at(271, 3);
+	run(2000);
+	EXPECT_EQ(std::vector<std::int32_t>{ 500 }, sets(116));
+	EXPECT_EQ(3, total(SPRAYER, 271));
+
+	connect(SPRAYER, { { 116, true }, { 271, false } });
+	implements[SPRAYER].totals[271] = 2;
+	run(POLL_MS);
+	EXPECT_EQ(2, total(SPRAYER, 271));
+	EXPECT_TRUE(sets(271).empty());
+}
+
+TEST_F(TaskTotalsTest, AllRestoresAreSentBeforeAnyIsChecked)
+{
+	connect(SPRAYER, { { 116, true }, { 117, true } });
+	taskTotals.set_open_field("North");
+	run(2000);
+	implements[SPRAYER].totals[116] = 500;
+	implements[SPRAYER].totals[117] = 700;
+	taskTotals.set_open_field("");
+	run(2000);
+
+	reopen_with_implement_at(116, 0);
+	run(TaskTotals::STATUS_SENT_MS);
+	ASSERT_EQ(std::vector<std::int32_t>{ 700 }, sets(117)) << "sent with the first";
+	implements[SPRAYER].totals[117] += 7;
+	run(2000);
+	EXPECT_EQ(std::vector<std::int32_t>{ 500 }, sets(116));
+	EXPECT_EQ(std::vector<std::int32_t>{ 700 }, sets(117));
+	EXPECT_EQ(500, total(SPRAYER, 116));
+	EXPECT_EQ(707, total(SPRAYER, 117));
+	EXPECT_TRUE(taskTotals.take_refused_restores().empty());
+}
+
+TEST_F(TaskTotalsTest, AnAbsentImplementKeepsItsTotals)
+{
+	connect(SPRAYER, { { 116, true } });
+	close_field_at(116, 500);
+
+	taskTotals.client_left(SPRAYER);
+	const std::size_t sentBefore = sent.size();
+	taskTotals.set_open_field("North");
+	run(2000);
+	EXPECT_EQ(sentBefore, sent.size());
+	EXPECT_EQ(500, total(SPRAYER, 116));
+}
+
+TEST_F(TaskTotalsTest, AReconnectDoesntLoseTheTotal)
+{
+	connect(SPRAYER, { { 116, true } });
+	taskTotals.set_open_field("North");
+	run(2000);
+	implements[SPRAYER].totals[116] = 500;
+	run(POLL_MS);
+	ASSERT_EQ(500, total(SPRAYER, 116));
+
+	taskTotals.client_left(SPRAYER);
+	connect(SPRAYER, { { 116, true } });
+	taskTotals.on_value(SPRAYER, 1, 116, 0);
+	EXPECT_EQ(500, total(SPRAYER, 116));
+	run(500);
+	EXPECT_EQ(std::vector<std::int32_t>{ 500 }, sets(116));
+	EXPECT_EQ(500, total(SPRAYER, 116));
+}
+
+TEST_F(TaskTotalsTest, AReconnectKeepsTheImplementsOwnCount)
+{
+	connect(SPRAYER, { { 116, true } });
+	taskTotals.set_open_field("North");
+	run(2000);
+	implements[SPRAYER].totals[116] = 500;
+	run(POLL_MS);
+	ASSERT_EQ(500, total(SPRAYER, 116));
+
+	taskTotals.client_left(SPRAYER);
+	connect(SPRAYER, { { 116, true } });
+	implements[SPRAYER].totals[116] = 560;
+	run(500);
+	EXPECT_TRUE(sets(116).empty());
+	EXPECT_EQ(560, total(SPRAYER, 116));
+}
+
+TEST_F(TaskTotalsTest, AnImplementBackAtZeroWhilePausingKeepsItsTotal)
+{
+	connect(SPRAYER, { { 116, true }, { 271, false } });
+	taskTotals.set_open_field("North");
+	run(5000);
+	implements[SPRAYER].totals[116] = 500;
+	taskTotals.set_open_field("");
+	run(TIMEOUT_MS + STEP_MS);
+	ASSERT_EQ(500, total(SPRAYER, 116));
+	ASSERT_TRUE(last_task().periods.back().stop.empty());
+
+	connect(SPRAYER, { { 116, true }, { 271, false } });
+	run(2000);
+	EXPECT_EQ(500, total(SPRAYER, 116));
+	EXPECT_TRUE(sets(116).empty());
+	EXPECT_FALSE(last_task().periods.back().stop.empty());
+}
+
+TEST_F(TaskTotalsTest, ARefusedRestoreBecomesAnOffset)
+{
+	connect(SPRAYER, { { 116, true } });
+	close_field_at(116, 500);
+
+	implements[SPRAYER].ignoresSets = true;
+	reopen_with_implement_at(116, 20);
+	run(2000);
+	EXPECT_EQ((std::vector<std::int32_t>{ 500 }), sets(116));
+	EXPECT_EQ(520, total(SPRAYER, 116));
+	EXPECT_EQ(std::vector<std::uint64_t>{ SPRAYER }, taskTotals.take_refused_restores());
+	EXPECT_TRUE(taskTotals.take_refused_restores().empty());
+
+	taskTotals.set_open_field("");
+	run(2000);
+	EXPECT_EQ(520, total(SPRAYER, 116));
+
+	reopen_with_implement_at(116, 5);
+	run(2000);
+	EXPECT_EQ((std::vector<std::int32_t>{ 500, 520 }), sets(116));
+	EXPECT_EQ(525, total(SPRAYER, 116));
+	EXPECT_EQ(std::vector<std::uint64_t>{ SPRAYER }, taskTotals.take_refused_restores());
+}
+
+TEST_F(TaskTotalsTest, AReconnectKeepsTheOffset)
+{
+	connect(SPRAYER, { { 116, true } });
+	close_field_at(116, 500);
+	implements[SPRAYER].ignoresSets = true;
+	reopen_with_implement_at(116, 20);
+	run(2000);
+	ASSERT_EQ(520, total(SPRAYER, 116));
+	taskTotals.take_refused_restores();
+
+	taskTotals.client_left(SPRAYER);
+	connect(SPRAYER, { { 116, true } });
+	implements[SPRAYER].ignoresSets = true;
+	implements[SPRAYER].totals[116] = 30;
+	run(2000);
+	EXPECT_EQ(1u, sets(116).size());
+	EXPECT_EQ(530, total(SPRAYER, 116));
+	EXPECT_TRUE(taskTotals.take_refused_restores().empty());
+}
+
+TEST_F(TaskTotalsTest, NoAnswerLeavesTheRestoreForTheNextPoll)
+{
+	connect(SPRAYER, { { 116, true } });
+	close_field_at(116, 500);
+
+	implements[SPRAYER].silent = true;
+	reopen_with_implement_at(116, 0);
+	run(5000);
+	EXPECT_EQ(std::vector<std::int32_t>{ 500 }, sets(116));
+	EXPECT_EQ(500, total(SPRAYER, 116));
+
+	implements[SPRAYER].silent = false;
+	implements[SPRAYER].totals[116] = 510;
+	run(POLL_MS);
+	EXPECT_EQ(1u, sets(116).size());
+	EXPECT_EQ(510, total(SPRAYER, 116));
+}
+
+TEST_F(TaskTotalsTest, ARestoreThatIsntAnsweredDoesntBlockTheOthers)
+{
+	TaskStore stored;
+	stored.devices.push_back({ SPRAYER, "31303054534554", "<DVC/>" });
+	stored.tasks.push_back({ "North", false, { { "T1", "T2", { { 0, 1, 1000, 800 }, { 0, 1, 1001, 800 }, { 0, 1, 1002, 800 } } } } });
+	ASSERT_TRUE(stored.save(directory / "tasks.json", "T2"));
+	taskTotals.load(directory);
+	connect(SPRAYER, { { 1000, true }, { 1001, true }, { 1002, true }, { 116, true } });
+	implements[SPRAYER].unsupported = { 1000, 1001, 1002 };
+
+	taskTotals.set_open_field("North");
+	run(400);
+	implements[SPRAYER].totals[116] = 300;
+	run(2 * POLL_MS + 10000);
+	EXPECT_EQ(300, total(SPRAYER, 116));
+	EXPECT_EQ(800, total(SPRAYER, 1000));
+}
+
+TEST_F(TaskTotalsTest, NoAnswerThenALowReportBecomesAnOffset)
+{
+	connect(SPRAYER, { { 116, true } });
+	close_field_at(116, 500);
+
+	implements[SPRAYER].silent = true;
+	implements[SPRAYER].ignoresSets = true;
+	reopen_with_implement_at(116, 0);
+	run(5000);
+	EXPECT_EQ(1u, sets(116).size());
+
+	implements[SPRAYER].silent = false;
+	implements[SPRAYER].totals[116] = 30;
+	run(POLL_MS);
+	EXPECT_EQ(1u, sets(116).size());
+	EXPECT_EQ(530, total(SPRAYER, 116));
+}
+
+TEST_F(TaskTotalsTest, AnAverageIsNeverAddedUp)
+{
+	connect(SPRAYER, { { 262, true } });
+	close_field_at(262, 150);
+
+	implements[SPRAYER].ignoresSets = true;
+	reopen_with_implement_at(262, 140);
+	run(2000);
+	EXPECT_EQ(std::vector<std::int32_t>{ 150 }, sets(262));
+	EXPECT_EQ(140, total(SPRAYER, 262));
+	EXPECT_TRUE(taskTotals.take_refused_restores().empty());
+}
+
+TEST_F(TaskTotalsTest, AReconnectKeepsTheImplementsAverage)
+{
+	connect(SPRAYER, { { 262, true } });
+	taskTotals.set_open_field("North");
+	run(2000);
+	implements[SPRAYER].totals[262] = 150;
+	run(POLL_MS);
+	ASSERT_EQ(150, total(SPRAYER, 262));
+
+	taskTotals.client_left(SPRAYER);
+	connect(SPRAYER, { { 262, true } });
+	implements[SPRAYER].totals[262] = 170;
+	run(500);
+	EXPECT_TRUE(sets(262).empty());
+	EXPECT_EQ(170, total(SPRAYER, 262));
+}
+
+TEST_F(TaskTotalsTest, AnImplementBackWithoutItsAverageGetsItBack)
+{
+	connect(SPRAYER, { { 262, true } });
+	taskTotals.set_open_field("North");
+	run(2000);
+	implements[SPRAYER].totals[262] = 150;
+	run(POLL_MS);
+	ASSERT_EQ(150, total(SPRAYER, 262));
+
+	taskTotals.client_left(SPRAYER);
+	connect(SPRAYER, { { 262, true } });
+	run(500);
+	EXPECT_EQ(std::vector<std::int32_t>{ 150 }, sets(262));
+	EXPECT_EQ(150, total(SPRAYER, 262));
+}
+
+TEST_F(TaskTotalsTest, AnAverageThatIsntTakenIsNotAnOffset)
+{
+	connect(SPRAYER, { { 262, true } });
+	close_field_at(262, 150);
+
+	implements[SPRAYER].ignoresSets = true;
+	reopen_with_implement_at(262, 0);
+	run(3000);
+	EXPECT_EQ(0, total(SPRAYER, 262));
+	EXPECT_TRUE(taskTotals.take_refused_restores().empty());
+}
+
+TEST_F(TaskTotalsTest, ClosedBeforeTheRestoreWasAnswered)
+{
+	connect(SPRAYER, { { 116, true } });
+	close_field_at(116, 500);
+
+	implements[SPRAYER].silent = true;
+	implements[SPRAYER].ignoresSets = true;
+	reopen_with_implement_at(116, 20);
+	run(TaskTotals::STATUS_SENT_MS + 60);
+	ASSERT_EQ(1u, sets(116).size());
+	taskTotals.set_open_field("");
+	implements[SPRAYER].silent = false;
+	run(2000);
+	EXPECT_EQ(520, total(SPRAYER, 116));
+	EXPECT_TRUE(taskTotals.take_refused_restores().empty());
+}
+
+TEST_F(TaskTotalsTest, ALateImplementIsSetOnlyOnce)
+{
+	connect(SPRAYER, { { 116, true } });
+	close_field_at(116, 500);
+	holding = true;
+	reopen_with_implement_at(116, 0);
+	run(1000);
+	ASSERT_EQ(std::vector<std::int32_t>{ 500 }, sets(116));
+	release_held();
+	ASSERT_EQ(500, implements[SPRAYER].totals[116]);
+
+	implements[SPRAYER].totals[116] += 10;
+	run(2000);
+	EXPECT_EQ(std::vector<std::int32_t>{ 500 }, sets(116));
+	EXPECT_EQ(510, implements[SPRAYER].totals[116]);
+	EXPECT_EQ(510, total(SPRAYER, 116));
+	EXPECT_TRUE(taskTotals.take_refused_restores().empty());
+}
+
+TEST_F(TaskTotalsTest, ALostAnswerAfterAReconnectIsNotSet)
+{
+	connect(SPRAYER, { { 116, true } });
+	taskTotals.set_open_field("North");
+	run(2000);
+	implements[SPRAYER].totals[116] = 500;
+	run(POLL_MS);
+	ASSERT_EQ(500, total(SPRAYER, 116));
+
+	taskTotals.client_left(SPRAYER);
+	connect(SPRAYER, { { 116, true } });
+	implements[SPRAYER].totals[116] = 560;
+	implements[SPRAYER].silent = true;
+	run(3 * TIMEOUT_MS);
+	EXPECT_TRUE(sets(116).empty());
+	implements[SPRAYER].silent = false;
+	run(POLL_MS);
+	EXPECT_TRUE(sets(116).empty());
+	EXPECT_EQ(560, total(SPRAYER, 116));
+}
+
+TEST_F(TaskTotalsTest, ALostRequestAfterAReconnectDoesntCountTheTotalTwice)
+{
+	connect(SPRAYER, { { 116, true } });
+	taskTotals.set_open_field("North");
+	run(2000);
+	implements[SPRAYER].totals[116] = 500;
+	run(POLL_MS);
+	ASSERT_EQ(500, total(SPRAYER, 116));
+
+	taskTotals.client_left(SPRAYER);
+	connect(SPRAYER, { { 116, true } });
+	implements[SPRAYER].silent = true;
+	run(TIMEOUT_MS);
+	implements[SPRAYER].silent = false;
+	holding = true;
+	run(STEP_MS);
+	release_held();
+	holding = true;
+	run(STEP_MS);
+	run(TaskTotals::SET_APPLIED_MS + STEP_MS);
+	release_held();
+	run(3000);
+	implements[SPRAYER].totals[116] += 5;
+	run(POLL_MS);
+	EXPECT_EQ(505, total(SPRAYER, 116));
+	EXPECT_TRUE(taskTotals.take_refused_restores().empty());
+}
+
+TEST_F(TaskTotalsTest, LeavingAgainBeforeTheAnswerStillAsksFirst)
+{
+	connect(SPRAYER, { { 116, true } });
+	taskTotals.set_open_field("North");
+	run(2000);
+	implements[SPRAYER].totals[116] = 500;
+	run(POLL_MS);
+	ASSERT_EQ(500, total(SPRAYER, 116));
+
+	taskTotals.client_left(SPRAYER);
+	connect(SPRAYER, { { 116, true } });
+	implements[SPRAYER].silent = true;
+	run(100);
+	taskTotals.client_left(SPRAYER);
+	connect(SPRAYER, { { 116, true } });
+	implements[SPRAYER].totals[116] = 560;
+	run(500);
+	EXPECT_TRUE(sets(116).empty());
+	EXPECT_EQ(560, total(SPRAYER, 116));
 }
