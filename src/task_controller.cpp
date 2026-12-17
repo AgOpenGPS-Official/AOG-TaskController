@@ -406,6 +406,33 @@ std::optional<std::int32_t> ClientState::get_geometry_value(std::uint16_t ddi, s
 	return std::nullopt;
 }
 
+void ClientState::mark_geometry_asked(std::uint32_t nowMs)
+{
+	if (0 != geometryAskedMs)
+	{
+		geometryRetries++;
+	}
+	geometryAskedMs = std::max<std::uint32_t>(nowMs, 1);
+}
+
+bool ClientState::is_geometry_settled(std::uint32_t nowMs) const
+{
+	constexpr std::uint32_t SETTLE_MS = 1000;
+	return pendingGeometryRequests.empty() || (0 != geometryAskedMs && (nowMs - geometryAskedMs) >= SETTLE_MS);
+}
+
+bool ClientState::is_geometry_retry_due(std::uint32_t nowMs) const
+{
+	constexpr std::uint32_t RETRY_AFTER_MS = 2000;
+	constexpr std::uint8_t MAX_RETRIES = 3;
+	return !pendingGeometryRequests.empty() && 0 != geometryAskedMs && geometryRetries < MAX_RETRIES && (nowMs - geometryAskedMs) >= RETRY_AFTER_MS;
+}
+
+std::int32_t ClientState::get_section_width_mm(std::uint8_t section) const
+{
+	return section < sectionWidthsMm.size() ? sectionWidthsMm[section] : 0;
+}
+
 void ClientState::apply_requested_section_width(std::uint8_t section, std::int32_t widthMm)
 {
 	const bool givenByDdop = section < sectionWidthsMm.size() && sectionWidthsMm[section] > 0 && 0 == sectionsWithRequestedWidth.count(section);
@@ -1121,8 +1148,24 @@ void MyTCServer::request_geometry_values(std::shared_ptr<isobus::ControlFunction
 	}
 	if (!state.get_pending_geometry_requests().empty())
 	{
-		log("Geometry") << "Asked " << state.get_pending_geometry_requests().size() << " geometry values (DDI 67-70, 134-136)" << std::endl;
+		state.mark_geometry_asked(isobus::SystemTiming::get_timestamp_ms());
+		log("Geometry") << "Client " << static_cast<int>(client->get_address()) << ": asked " << state.get_pending_geometry_requests().size() << " geometry values (DDI 67-70, 134-136)" << std::endl;
 	}
+}
+
+void MyTCServer::retry_geometry_values(std::shared_ptr<isobus::ControlFunction> client, ClientState &state)
+{
+	const std::uint32_t nowMs = isobus::SystemTiming::get_timestamp_ms();
+	if (!client || !state.is_geometry_retry_due(nowMs))
+	{
+		return;
+	}
+	for (const auto &[ddi, element] : state.get_pending_geometry_requests())
+	{
+		send_request_value(client, ddi, element);
+	}
+	state.mark_geometry_asked(nowMs);
+	log("Geometry") << "Client " << static_cast<int>(client->get_address()) << ": asked again for " << state.get_pending_geometry_requests().size() << " unanswered geometry values" << std::endl;
 }
 
 bool MyTCServer::on_value_command(std::shared_ptr<isobus::ControlFunction> partner,
@@ -1140,7 +1183,7 @@ bool MyTCServer::on_value_command(std::shared_ptr<isobus::ControlFunction> partn
 		if (asked || (previous && *previous != processDataValue))
 		{
 			const std::string was = (previous && *previous != processDataValue) ? " (was " + std::to_string(*previous) + ")" : "";
-			log("Geometry") << "Element " << elementNumber << ": DDI " << dataDescriptionIndex << " (" << isobus::DataDictionary::get_entry(dataDescriptionIndex).to_string() << ") = " << processDataValue << was << std::endl;
+			log("Geometry") << "Client " << static_cast<int>(partner->get_address()) << ", element " << elementNumber << ": DDI " << dataDescriptionIndex << " (" << isobus::DataDictionary::get_entry(dataDescriptionIndex).to_string() << ") = " << processDataValue << was << std::endl;
 		}
 		std::uint8_t section = 0;
 		if (dataDescriptionIndex == static_cast<std::uint16_t>(isobus::DataDescriptionIndex::ActualWorkingWidth) && state.try_get_section_for_element(elementNumber, section))
@@ -1339,6 +1382,10 @@ void MyTCServer::request_measurement_commands()
 {
 	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
 	resend_measurements_after_totals_change();
+	for (auto &client : clients)
+	{
+		retry_geometry_values(client.first, client.second);
+	}
 	for (auto &client : clients)
 	{
 		// Skip clients with 0 sections (e.g. tractors) - sending measurement commands to a tractor ECU can cause unexpected behavior
