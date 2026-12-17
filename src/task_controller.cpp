@@ -380,9 +380,69 @@ isobus::DeviceDescriptorObjectPool &ClientState::get_pool()
 	return pool;
 }
 
-std::set<std::pair<std::uint16_t, std::uint16_t>> &ClientState::get_pending_geometry_requests()
+void ClientState::queue_geometry_command(const GeometryCommand &command)
 {
-	return pendingGeometryRequests;
+	if (!command.changeThreshold)
+	{
+		unansweredGeometryRequests.insert({ command.ddi, command.element });
+	}
+	geometryQueue.push_back(command);
+}
+
+GeometryStep ClientState::next_geometry_command(std::uint32_t nowMs)
+{
+	constexpr std::uint32_t RESPONSE_TIMEOUT_MS = 1250; // T3
+	constexpr std::uint8_t MAX_TRIES = 3;
+	GeometryStep step;
+	nowMs = std::max<std::uint32_t>(nowMs, 1);
+	if (geometryInFlight)
+	{
+		if ((nowMs - geometrySentMs) < RESPONSE_TIMEOUT_MS)
+		{
+			return step;
+		}
+		if (!geometryInFlight->changeThreshold && geometryTries < MAX_TRIES)
+		{
+			geometryTries++;
+			geometrySentMs = nowMs;
+			step.send = geometryInFlight;
+			step.retry = true;
+			return step;
+		}
+		if (!geometryInFlight->changeThreshold)
+		{
+			step.abandoned = geometryInFlight;
+			unansweredGeometryRequests.erase({ geometryInFlight->ddi, geometryInFlight->element });
+		}
+		geometryInFlight.reset();
+	}
+	if (!geometryQueue.empty())
+	{
+		geometryInFlight = geometryQueue.front();
+		geometryQueue.pop_front();
+		geometryTries = 1;
+		geometrySentMs = nowMs;
+		if (0 == geometryFirstAskedMs)
+		{
+			geometryFirstAskedMs = nowMs;
+		}
+		step.send = geometryInFlight;
+	}
+	return step;
+}
+
+bool ClientState::on_geometry_answer(std::uint16_t ddi, std::uint16_t element)
+{
+	if (geometryInFlight && geometryInFlight->ddi == ddi && geometryInFlight->element == element)
+	{
+		geometryInFlight.reset();
+	}
+	return unansweredGeometryRequests.erase({ ddi, element }) > 0;
+}
+
+std::size_t ClientState::get_unanswered_geometry_requests() const
+{
+	return unansweredGeometryRequests.size();
 }
 
 std::optional<std::int32_t> ClientState::set_geometry_value(std::uint16_t ddi, std::uint16_t element, std::int32_t value)
@@ -406,30 +466,10 @@ std::optional<std::int32_t> ClientState::get_geometry_value(std::uint16_t ddi, s
 	return std::nullopt;
 }
 
-void ClientState::mark_geometry_asked(std::uint32_t nowMs)
-{
-	if (0 != geometryAskedMs)
-	{
-		geometryRetries++;
-	}
-	else
-	{
-		geometryFirstAskedMs = std::max<std::uint32_t>(nowMs, 1);
-	}
-	geometryAskedMs = std::max<std::uint32_t>(nowMs, 1);
-}
-
 bool ClientState::is_geometry_settled(std::uint32_t nowMs) const
 {
 	constexpr std::uint32_t MAX_WAIT_MS = 2000;
-	return pendingGeometryRequests.empty() || (0 != geometryFirstAskedMs && (nowMs - geometryFirstAskedMs) >= MAX_WAIT_MS);
-}
-
-bool ClientState::is_geometry_retry_due(std::uint32_t nowMs) const
-{
-	constexpr std::uint32_t RETRY_AFTER_MS = 1000; // so the first retry can still answer before the connect message
-	constexpr std::uint8_t MAX_RETRIES = 3;
-	return !pendingGeometryRequests.empty() && 0 != geometryAskedMs && geometryRetries < MAX_RETRIES && (nowMs - geometryAskedMs) >= RETRY_AFTER_MS;
+	return unansweredGeometryRequests.empty() || (0 != geometryFirstAskedMs && (nowMs - geometryFirstAskedMs) >= MAX_WAIT_MS);
 }
 
 std::int32_t ClientState::get_section_width_mm(std::uint8_t section) const
@@ -1094,6 +1134,8 @@ void MyTCServer::on_client_version_received(std::shared_ptr<isobus::ControlFunct
 	                 << " reported TC version " << static_cast<int>(version) << std::endl;
 }
 
+static bool is_geometry_ddi(std::uint16_t ddi);
+
 void MyTCServer::on_process_data_acknowledge(std::shared_ptr<isobus::ControlFunction> partner,
                                              std::uint16_t dataDescriptionIndex,
                                              std::uint16_t elementNumber,
@@ -1102,6 +1144,15 @@ void MyTCServer::on_process_data_acknowledge(std::shared_ptr<isobus::ControlFunc
 {
 	// This callback lets you know when a client sends a process data acknowledge (PDACK) message to you
 	log() << "Received process data acknowledge from client " << int(partner->get_address()) << " for DDI " << dataDescriptionIndex << " element " << elementNumber << " with error codes " << std::bitset<8>(errorCodesFromClient) << " and command " << static_cast<int>(processDataCommand) << std::endl;
+	if (is_geometry_ddi(dataDescriptionIndex))
+	{
+		// A refused request, or a measurement command taken or refused: either way the next one may go
+		std::lock_guard<std::recursive_mutex> lock(clientsMutex);
+		if (const auto found = clients.find(partner); found != clients.end())
+		{
+			found->second.on_geometry_answer(dataDescriptionIndex, elementNumber);
+		}
+	}
 }
 
 std::int32_t read_geometry_value(std::uint16_t ddi, std::int32_t value)
@@ -1131,10 +1182,12 @@ static bool is_geometry_ddi(std::uint16_t ddi)
 
 void MyTCServer::request_geometry_values(std::shared_ptr<isobus::ControlFunction> client, ClientState &state)
 {
-	// Diagnostic: asks every element once for the geometry DDIs its DDOP lists as process data, and logs the
-	// answers in on_value_command(). A process data object can be a child of several elements, so the
-	// elements' child lists are walked rather than looking for one owner per object.
+	// Asks every element once for the geometry DDIs its DDOP lists as process data; on_value_command() logs and
+	// keeps the answers. A process data object can be a child of several elements, so the elements' child lists
+	// are walked rather than looking for one owner per object. The values come first, the change thresholds after.
 	auto &pool = state.get_pool();
+	std::set<std::pair<std::uint16_t, std::uint16_t>> asked;
+	std::vector<GeometryCommand> changeThresholds;
 	for (std::uint32_t i = 0; i < pool.size(); i++)
 	{
 		auto element = std::dynamic_pointer_cast<isobus::task_controller_object::DeviceElementObject>(pool.get_object_by_index(i));
@@ -1145,38 +1198,57 @@ void MyTCServer::request_geometry_values(std::shared_ptr<isobus::ControlFunction
 		for (const std::uint16_t childId : element->get_child_object_ids())
 		{
 			auto data = std::dynamic_pointer_cast<isobus::task_controller_object::DeviceProcessDataObject>(pool.get_object_by_id(childId));
-			if (!data || !is_geometry_ddi(data->get_ddi()) || !state.get_pending_geometry_requests().insert({ data->get_ddi(), element->get_element_number() }).second)
+			if (!data || !is_geometry_ddi(data->get_ddi()) || !asked.insert({ data->get_ddi(), element->get_element_number() }).second)
 			{
 				continue;
 			}
-			send_request_value(client, data->get_ddi(), element->get_element_number());
+			state.queue_geometry_command({ data->get_ddi(), element->get_element_number(), false });
 			// Follow the values that can change while working, e.g. the actual width of a plough with adjustable furrows
 			if (data->has_trigger_method(isobus::task_controller_object::DeviceProcessDataObject::AvailableTriggerMethods::OnChange))
 			{
-				send_change_threshold_measurement_command(client, data->get_ddi(), element->get_element_number(), 1);
+				changeThresholds.push_back({ data->get_ddi(), element->get_element_number(), true });
 			}
 		}
 	}
-	if (!state.get_pending_geometry_requests().empty())
+	for (const auto &command : changeThresholds)
 	{
-		state.mark_geometry_asked(isobus::SystemTiming::get_timestamp_ms());
-		log("Geometry") << "Client " << static_cast<int>(client->get_address()) << ": asked " << state.get_pending_geometry_requests().size() << " geometry values (DDI 67-70, 134-136)" << std::endl;
+		state.queue_geometry_command(command);
 	}
+	if (!asked.empty())
+	{
+		log("Geometry") << "Client " << static_cast<int>(client->get_address()) << ": asking for " << asked.size() << " geometry values (DDI 67-70, 134-136) one at a time, "
+		                << changeThresholds.size() << " of them on change" << std::endl;
+	}
+	send_geometry_values(client, state);
 }
 
-void MyTCServer::retry_geometry_values(std::shared_ptr<isobus::ControlFunction> client, ClientState &state)
+void MyTCServer::send_geometry_values(std::shared_ptr<isobus::ControlFunction> client, ClientState &state)
 {
-	const std::uint32_t nowMs = isobus::SystemTiming::get_timestamp_ms();
-	if (!client || !state.is_geometry_retry_due(nowMs))
+	if (!client)
 	{
 		return;
 	}
-	for (const auto &[ddi, element] : state.get_pending_geometry_requests())
+	const GeometryStep step = state.next_geometry_command(isobus::SystemTiming::get_timestamp_ms());
+	if (step.abandoned)
 	{
-		send_request_value(client, ddi, element);
+		log("Geometry") << "Client " << static_cast<int>(client->get_address()) << ", element " << step.abandoned->element << ": no answer for DDI " << step.abandoned->ddi << " after 3 tries" << std::endl;
 	}
-	state.mark_geometry_asked(nowMs);
-	log("Geometry") << "Client " << static_cast<int>(client->get_address()) << ": asked again for " << state.get_pending_geometry_requests().size() << " unanswered geometry values" << std::endl;
+	if (!step.send)
+	{
+		return;
+	}
+	if (step.retry)
+	{
+		log("Geometry") << "Client " << static_cast<int>(client->get_address()) << ", element " << step.send->element << ": no answer for DDI " << step.send->ddi << " in 1.25 s, asking again" << std::endl;
+	}
+	if (step.send->changeThreshold)
+	{
+		send_change_threshold_measurement_command(client, step.send->ddi, step.send->element, 1);
+	}
+	else
+	{
+		send_request_value(client, step.send->ddi, step.send->element);
+	}
 }
 
 bool MyTCServer::on_value_command(std::shared_ptr<isobus::ControlFunction> partner,
@@ -1189,7 +1261,7 @@ bool MyTCServer::on_value_command(std::shared_ptr<isobus::ControlFunction> partn
 	if (const auto found = clients.find(partner); found != clients.end() && is_geometry_ddi(dataDescriptionIndex))
 	{
 		auto &state = found->second;
-		const bool asked = state.get_pending_geometry_requests().erase({ dataDescriptionIndex, elementNumber }) > 0;
+		const bool asked = state.on_geometry_answer(dataDescriptionIndex, elementNumber);
 		const std::int32_t value = read_geometry_value(dataDescriptionIndex, processDataValue);
 		const auto previous = state.set_geometry_value(dataDescriptionIndex, elementNumber, value);
 		if (asked || (previous && *previous != value))
@@ -1397,7 +1469,7 @@ void MyTCServer::request_measurement_commands()
 	resend_measurements_after_totals_change();
 	for (auto &client : clients)
 	{
-		retry_geometry_values(client.first, client.second);
+		send_geometry_values(client.first, client.second);
 	}
 	for (auto &client : clients)
 	{
