@@ -290,13 +290,13 @@ public:
 	std::optional<std::int32_t> set_geometry_value(std::uint16_t ddi, std::uint16_t element, std::int32_t value);
 	std::optional<std::int32_t> get_geometry_value(std::uint16_t ddi, std::uint16_t element) const;
 
-	/// @brief Whether the geometry values asked after connect have all come, or have had a second to come
+	/// @brief Whether the geometry values asked after connect have all come, or have had 2 seconds to come
 	/// @param[in] nowMs The current time
 	/// @returns True when the widths known now are the ones to report
 	bool is_geometry_settled(std::uint32_t nowMs) const;
 	/// @brief Records that the geometry values were asked (again) now
 	void mark_geometry_asked(std::uint32_t nowMs);
-	/// @returns True when unanswered geometry values should be asked again: 2 s after the last time, at most 3 more times
+	/// @returns True when unanswered geometry values should be asked again: 1 s after the last time, at most 3 more times
 	bool is_geometry_retry_due(std::uint32_t nowMs) const;
 	/// @brief Sets a section's width from its requested DDI 67, unless the DDOP gave it one
 	void apply_requested_section_width(std::uint8_t section, std::int32_t widthMm);
@@ -372,6 +372,7 @@ private:
 	std::map<std::pair<std::uint16_t, std::uint16_t>, std::int32_t> geometryValues; ///< (DDI, element) -> the implement's last answer or report
 	std::set<std::uint8_t> sectionsWithRequestedWidth; ///< Sections whose width came from a request rather than the DDOP
 	std::uint32_t geometryAskedMs = 0; ///< When the geometry values were last asked
+	std::uint32_t geometryFirstAskedMs = 0; ///< When they were first asked: a new implement's connect message waits at most 2 s from here
 	std::uint8_t geometryRetries = 0; ///< How often the unanswered ones were asked again
 	std::optional<std::uint32_t> initialSectionControlDueMs; ///< When to apply the TC's section control state after connect
 	std::map<isobus::DataDescriptionIndex, std::uint16_t> ddiToElementNumber; ///< Mapping of DDI to element number // TODO: better way to do this?
