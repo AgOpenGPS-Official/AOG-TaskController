@@ -88,12 +88,14 @@ aog_tc_add_test(
   task_store_tests
   SOURCES
   task_store_tests.cpp
-  ${AOG_TC_ROOT}/src/task_store.cpp
+  ${AOG_TC_ROOT}/tasks/src/task_store.cpp
   ${AOG_TC_ROOT}/src/config_file.cpp
   ${AOG_TC_ROOT}/src/async_log.cpp
   LIBRARIES
   Threads::Threads
-  nlohmann_json::nlohmann_json)
+  nlohmann_json::nlohmann_json
+  INCLUDES
+  ${AOG_TC_ROOT}/tasks/include)
 
 aog_tc_add_test(element_hierarchy_tests SOURCES element_hierarchy_tests.cpp
                 LIBRARIES ${STACK_LIBS})
@@ -190,3 +192,15 @@ aog_tc_add_test(
   DEFINITIONS
   AOG_TC_IOP_PATH="${AOG_TC_IOP_SOURCE}"
   MALFORMED_IOP_PATH="${CMAKE_CURRENT_LIST_DIR}/testdata/malformed_pool.iop")
+
+aog_tc_add_test(
+  isoxml_export_tests
+  SOURCES
+  isoxml_export_tests.cpp
+  ${AOG_TC_ROOT}/tasks/src/isoxml_export.cpp
+  LIBRARIES
+  ${STACK_LIBS}
+  INCLUDES
+  ${AOG_TC_ROOT}/tasks/include
+  DEFINITIONS
+  PROJECT_VERSION="1.2.3")
