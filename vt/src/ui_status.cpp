@@ -578,7 +578,16 @@ std::vector<DeviceRow> device_rows(const DevicesInputs &in)
 	}
 	else if (0 == in.tcFunctionInstance)
 	{
-		tc.lineB = "Primary task controller";
+		if (primaryTc)
+		{
+			// Our TC is always number 1, and other TCs come as number 1 from the factory too
+			tc.colour = UiColour::Red;
+			tc.lineB = "TC number 1 is also used by maker " + std::to_string(primaryTc->manufacturer) + " at " + std::to_string(primaryTc->address);
+		}
+		else
+		{
+			tc.lineB = "Primary task controller";
+		}
 	}
 	else
 	{

@@ -873,6 +873,24 @@ TEST(DeviceRows, PrimaryGoesByFunctionInstance)
 	EXPECT_EQ("Not primary", rows.back().lineB);
 }
 
+TEST(DeviceRows, AnotherTaskControllerNumber1MakesOursRed)
+{
+	DevicesInputs in = one_implement_bus();
+	in.tcAddress = 128; // both are TC number 1, the other one holds 247
+	in.others.push_back({ 247, 130, 0, 0, 33 });
+	auto rows = device_rows(in);
+	EXPECT_EQ(UiColour::Red, rows[0].colour);
+	EXPECT_EQ("TC number 1 is also used by maker 33 at 247", rows[0].lineB);
+	ASSERT_EQ("Other task controller", rows.back().name);
+	EXPECT_EQ("Primary task controller", rows.back().lineB);
+	EXPECT_EQ(UiColour::Amber, rows.back().colour);
+
+	// The longest maker code and address still fit line 2
+	in.others.back() = { 253, 130, 0, 0, 2047 };
+	const std::string longest = device_rows(in)[0].lineB;
+	EXPECT_LE(to_latin1(longest).size(), static_cast<std::size_t>(DevLineB0_LEN)) << longest;
+}
+
 TEST(DeviceRows, LostTractorEcuAddressIsNotPrimary)
 {
 	DevicesInputs in = one_implement_bus();

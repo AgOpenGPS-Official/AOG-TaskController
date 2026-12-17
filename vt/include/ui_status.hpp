@@ -216,7 +216,7 @@ struct DeviceRow
 
 /// @brief One row per device: this task controller, its Tractor ECU, the implements and the VT first, then the
 /// other task controllers, Tractor ECUs, VTs and ECUs on the bus. The primary task controller and Tractor ECU
-/// are the ones at their preferred addresses, 247 and 240.
+/// are the ones with function instance 0. When another task controller is number 1 as well, our row is red.
 std::vector<DeviceRow> device_rows(const DevicesInputs &in);
 /// @returns at least 1
 std::size_t device_page_count(std::size_t rows);
