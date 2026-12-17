@@ -1094,7 +1094,9 @@ bool Application::update()
 		for (auto &client : tcServer->get_clients())
 		{
 			auto &state = client.second;
-			if (state.get_number_of_sections() > 0)
+			const bool announced = implementSnapshots.find(client.first->get_NAME().get_full_name()) != implementSnapshots.end();
+			// A new implement waits for its geometry answers, so its connect message can name its width
+			if (state.get_number_of_sections() > 0 && (announced || state.is_geometry_settled(isobus::SystemTiming::get_timestamp_ms())))
 			{
 				const ImplementDetails details = derive_implement_details(state);
 				currentImplementSnapshots[client.first->get_NAME().get_full_name()] = { details, client.first->get_NAME().get_device_class(), client.first->get_address() };
@@ -1634,6 +1636,41 @@ Application::ImplementDetails Application::derive_implement_details(ClientState 
 			details.defaultWidthMm = *defaultWidth;
 		}
 		break;
+	}
+
+	// Others answer only for their sections (a sprayer's boom reports 0): add up the requested section widths
+	// per top-level boom, sub-booms included, like the DDOP widths above
+	if (0 == details.widthMm)
+	{
+		std::map<std::uint16_t, std::int32_t> boomWidths;
+		for (std::uint16_t i = 0; i < pool.size(); i++)
+		{
+			const auto section = std::dynamic_pointer_cast<isobus::task_controller_object::DeviceElementObject>(pool.get_object_by_index(i));
+			if (!section || isobus::task_controller_object::DeviceElementObject::Type::Section != section->get_type())
+			{
+				continue;
+			}
+			const auto width = state.get_geometry_value(static_cast<std::uint16_t>(isobus::DataDescriptionIndex::ActualWorkingWidth), section->get_element_number());
+			if (!width || *width <= 0)
+			{
+				continue;
+			}
+			auto boom = section;
+			for (int depth = 0; depth < 8; depth++)
+			{
+				const auto parent = std::dynamic_pointer_cast<isobus::task_controller_object::DeviceElementObject>(pool.get_object_by_id(boom->get_parent_object()));
+				if (!parent || isobus::task_controller_object::DeviceElementObject::Type::Device == parent->get_type())
+				{
+					break;
+				}
+				boom = parent;
+			}
+			boomWidths[boom->get_object_id()] += *width;
+		}
+		for (const auto &boom : boomWidths)
+		{
+			details.widthMm = std::max(details.widthMm, boom.second);
+		}
 	}
 
 	return details;

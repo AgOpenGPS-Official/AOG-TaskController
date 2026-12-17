@@ -476,6 +476,42 @@ std::string working_width_text(std::int32_t widthMm, std::int32_t defaultWidthMm
 	return defaultWidthMm > 0 ? "Default width " + format_metres(defaultWidthMm) : "";
 }
 
+std::string section_widths_text(const std::vector<std::int32_t> &widthsMm)
+{
+	if (widthsMm.empty() || std::any_of(widthsMm.begin(), widthsMm.end(), [](std::int32_t width) { return width <= 0; }))
+	{
+		return "";
+	}
+	auto number = [](std::int32_t mm) {
+		std::string text = format_metres(mm);
+		return text.substr(0, text.size() - 2); // without " m"
+	};
+	std::string text;
+	for (std::size_t i = 0; i < widthsMm.size();)
+	{
+		std::size_t count = 1;
+		while (i + count < widthsMm.size() && widthsMm[i + count] == widthsMm[i])
+		{
+			count++;
+		}
+		text += (text.empty() ? "" : ", ") + (count > 1 ? std::to_string(count) + " x " : std::string()) + number(widthsMm[i]);
+		i += count;
+	}
+	return text + " m";
+}
+
+std::string sections_width_text(std::int32_t widthMm, const std::vector<std::int32_t> &widthsMm, std::size_t maxLength)
+{
+	const std::string total = working_width_text(widthMm, 0);
+	const std::string each = section_widths_text(widthsMm);
+	if (each.empty())
+	{
+		return total;
+	}
+	const std::string combined = total.empty() ? "Sections " + each : total + ": " + each;
+	return combined.size() <= maxLength ? combined : total;
+}
+
 std::string offset_text(std::optional<std::int32_t> boomX, std::optional<std::int32_t> boomY, std::optional<std::int32_t> connectorX)
 {
 	if (!boomX)

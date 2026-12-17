@@ -287,6 +287,15 @@ public:
 	/// @returns The value it had before, if any
 	std::optional<std::int32_t> set_geometry_value(std::uint16_t ddi, std::uint16_t element, std::int32_t value);
 	std::optional<std::int32_t> get_geometry_value(std::uint16_t ddi, std::uint16_t element) const;
+
+	/// @brief Whether the geometry values asked after connect have all come, or have had a second to come
+	/// @param[in] nowMs The current time
+	/// @returns True when the widths known now are the ones to report
+	bool is_geometry_settled(std::uint32_t nowMs) const;
+	/// @brief Records that the geometry values were asked (again) now
+	void mark_geometry_asked(std::uint32_t nowMs);
+	/// @returns True when unanswered geometry values should be asked again: 2 s after the last time, at most 3 more times
+	bool is_geometry_retry_due(std::uint32_t nowMs) const;
 	/// @brief Sets a section's width from its requested DDI 67, unless the DDOP gave it one
 	void apply_requested_section_width(std::uint8_t section, std::int32_t widthMm);
 	/// @brief Schedules the TC's section control state to be applied to this client at the given time.
@@ -329,6 +338,8 @@ public:
 	void set_section_width_mm(std::uint8_t section, std::int32_t widthMm);
 	/// @brief The width of the sections reporting on, from the DDOP widths: the width when the implement has no DDI 67
 	std::int32_t get_active_section_width_mm() const;
+	/// @returns The section's width in mm from the DDOP or a request, 0 = not known
+	std::int32_t get_section_width_mm(std::uint8_t section) const;
 	/// @brief Adds width x speed x time to the implement's own area count (used when it has no DDI 116)
 	void add_fallback_area(std::int32_t widthMm, std::int32_t speedMmPerSecond, std::uint32_t nowMs);
 	/// @brief The area counted by add_fallback_area since the implement connected, m2
@@ -358,6 +369,8 @@ private:
 	std::set<std::pair<std::uint16_t, std::uint16_t>> pendingGeometryRequests; ///< (DDI, element) asked once after connect, see request_geometry_values()
 	std::map<std::pair<std::uint16_t, std::uint16_t>, std::int32_t> geometryValues; ///< (DDI, element) -> the implement's last answer or report
 	std::set<std::uint8_t> sectionsWithRequestedWidth; ///< Sections whose width came from a request rather than the DDOP
+	std::uint32_t geometryAskedMs = 0; ///< When the geometry values were last asked
+	std::uint8_t geometryRetries = 0; ///< How often the unanswered ones were asked again
 	std::optional<std::uint32_t> initialSectionControlDueMs; ///< When to apply the TC's section control state after connect
 	std::map<isobus::DataDescriptionIndex, std::uint16_t> ddiToElementNumber; ///< Mapping of DDI to element number // TODO: better way to do this?
 
@@ -424,6 +437,8 @@ public:
 	void request_measurement_commands();
 	/// @brief Diagnostic: asks the client once for each geometry DDI (67-70, 134-136) in its DDOP and logs the answers
 	void request_geometry_values(std::shared_ptr<isobus::ControlFunction> client, ClientState &state);
+	/// @brief Asks again for the geometry values a client did not answer (it may have been busy right after connecting)
+	void retry_geometry_values(std::shared_ptr<isobus::ControlFunction> client, ClientState &state);
 	void update_section_states(std::vector<bool> &sectionStates);
 	void update_section_control_enabled(bool enabled);
 

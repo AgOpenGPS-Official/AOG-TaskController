@@ -566,6 +566,18 @@ TEST_F(UiStatusTest, TextHelpers)
 	EXPECT_EQ("Default width 2.40 m", working_width_text(0, 2400));
 	EXPECT_EQ("", working_width_text(0, 0));
 
+	const std::vector<std::int32_t> plough = { 128, 128, 128, 128, 128, 128, 128, 2104, 2104, 128, 128, 128, 128, 128, 128, 128 };
+	EXPECT_EQ("7 x 0.13, 2 x 2.10, 7 x 0.13 m", section_widths_text(plough));
+	EXPECT_EQ("12 x 0.50 m", section_widths_text(std::vector<std::int32_t>(12, 500)));
+	EXPECT_EQ("3.00 m", section_widths_text({ 3000 }));
+	EXPECT_EQ("", section_widths_text({ 500, 0, 500 })) << "a width that is not known";
+	EXPECT_EQ("", section_widths_text({}));
+	EXPECT_EQ("Working width 2.51 m: 7 x 0.13, 2 x 2.10, 7 x 0.13 m", sections_width_text(2508, plough, 56));
+	EXPECT_EQ("Working width 6.00 m: 12 x 0.50 m", sections_width_text(6000, std::vector<std::int32_t>(12, 500), 56));
+	EXPECT_EQ("Sections 12 x 0.50 m", sections_width_text(0, std::vector<std::int32_t>(12, 500), 56));
+	EXPECT_EQ("Working width 2.51 m", sections_width_text(2508, plough, 30)) << "too long: the working width alone";
+	EXPECT_EQ("Working width 2.51 m", sections_width_text(2508, {}, 56));
+
 	EXPECT_EQ("1.20 m behind hitch\ncentred", offset_text(-1500, 0, -300)) << "behind the hitch";
 	EXPECT_EQ("0.40 m ahead of reference point\n0.30 m right", offset_text(400, 300, std::nullopt)) << "ahead of the reference point";
 	EXPECT_EQ("0.30 m ahead of hitch\n0.30 m left", offset_text(400, -300, 100)) << "left of the hitch";

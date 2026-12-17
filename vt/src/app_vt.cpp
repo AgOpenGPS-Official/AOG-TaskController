@@ -799,7 +799,12 @@ void Application::update_vt_sections(const UiStatus &status, ClientState *implem
 		if (sectionCount > 0)
 		{
 			const ImplementDetails details = derive_implement_details(*implement);
-			width = working_width_text(details.widthMm, details.defaultWidthMm);
+			std::vector<std::int32_t> sectionWidths;
+			for (std::uint8_t i = 0; i < sectionCount; i++)
+			{
+				sectionWidths.push_back(implement->get_section_width_mm(i));
+			}
+			width = sections_width_text(details.widthMm, sectionWidths, SectionsWidth_LEN);
 		}
 	}
 	vtCommands->string(SectionsName, shorten(status.implement.text, SectionsName_LEN), SectionsName_LEN);
