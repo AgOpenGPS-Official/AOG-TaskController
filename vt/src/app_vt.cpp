@@ -68,29 +68,6 @@ namespace
 		return nullptr;
 	}
 
-	// The element the sections hang on, as one boom: the top-level element under the device, or the device itself when
-	// the sections hang on it directly (the Kverneland plough)
-	std::shared_ptr<isobus::task_controller_object::DeviceElementObject> boom_element(isobus::DeviceDescriptorObjectPool &pool)
-	{
-		using isobus::task_controller_object::DeviceElementObject;
-		const auto section = first_element(pool, DeviceElementObject::Type::Section);
-		auto current = section;
-		for (int depth = 0; current && depth < 8; depth++)
-		{
-			const auto parent = std::dynamic_pointer_cast<DeviceElementObject>(pool.get_object_by_id(current->get_parent_object()));
-			if (!parent || parent == current)
-			{
-				return nullptr;
-			}
-			if (DeviceElementObject::Type::Device == parent->get_type())
-			{
-				return (current == section) ? parent : current;
-			}
-			current = parent;
-		}
-		return nullptr;
-	}
-
 	std::optional<std::int32_t> connector_x_mm(isobus::DeviceDescriptorObjectPool &pool)
 	{
 		using namespace isobus::task_controller_object;
@@ -916,7 +893,7 @@ void Application::update_vt_sections(const UiStatus &status, ClientState *implem
 			}
 		}
 		// Implements that keep their offsets as process data answered our geometry request instead
-		const auto boom = boom_element(pool);
+		const auto boom = boom_of_section(pool, first_element(pool, isobus::task_controller_object::DeviceElementObject::Type::Section));
 		if (!boomX && boom)
 		{
 			boomX = implement->get_geometry_value(static_cast<std::uint16_t>(isobus::DataDescriptionIndex::DeviceElementOffsetX), boom->get_element_number());

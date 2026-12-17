@@ -1676,17 +1676,10 @@ Application::ImplementDetails Application::derive_implement_details(ClientState 
 			{
 				continue;
 			}
-			auto boom = section;
-			for (int depth = 0; depth < 8; depth++)
+			if (const auto boom = boom_of_section(pool, section))
 			{
-				const auto parent = std::dynamic_pointer_cast<isobus::task_controller_object::DeviceElementObject>(pool.get_object_by_id(boom->get_parent_object()));
-				if (!parent || isobus::task_controller_object::DeviceElementObject::Type::Device == parent->get_type())
-				{
-					break;
-				}
-				boom = parent;
+				boomWidths[boom->get_object_id()] += *width;
 			}
-			boomWidths[boom->get_object_id()] += *width;
 		}
 		for (const auto &boom : boomWidths)
 		{
