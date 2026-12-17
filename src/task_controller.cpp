@@ -385,6 +385,37 @@ std::set<std::pair<std::uint16_t, std::uint16_t>> &ClientState::get_pending_geom
 	return pendingGeometryRequests;
 }
 
+std::optional<std::int32_t> ClientState::set_geometry_value(std::uint16_t ddi, std::uint16_t element, std::int32_t value)
+{
+	std::optional<std::int32_t> previous;
+	const auto key = std::make_pair(ddi, element);
+	if (const auto found = geometryValues.find(key); found != geometryValues.end())
+	{
+		previous = found->second;
+	}
+	geometryValues[key] = value;
+	return previous;
+}
+
+std::optional<std::int32_t> ClientState::get_geometry_value(std::uint16_t ddi, std::uint16_t element) const
+{
+	if (const auto found = geometryValues.find(std::make_pair(ddi, element)); found != geometryValues.end())
+	{
+		return found->second;
+	}
+	return std::nullopt;
+}
+
+void ClientState::apply_requested_section_width(std::uint8_t section, std::int32_t widthMm)
+{
+	const bool givenByDdop = section < sectionWidthsMm.size() && sectionWidthsMm[section] > 0 && 0 == sectionsWithRequestedWidth.count(section);
+	if (section < numberOfSections && !givenByDdop)
+	{
+		set_section_width_mm(section, widthMm);
+		sectionsWithRequestedWidth.insert(section);
+	}
+}
+
 bool ClientState::are_measurement_commands_sent() const
 {
 	return areMeasurementCommandsSent;
@@ -1081,6 +1112,11 @@ void MyTCServer::request_geometry_values(std::shared_ptr<isobus::ControlFunction
 				continue;
 			}
 			send_request_value(client, data->get_ddi(), element->get_element_number());
+			// Follow the values that can change while working, e.g. the actual width of a plough with adjustable furrows
+			if (data->has_trigger_method(isobus::task_controller_object::DeviceProcessDataObject::AvailableTriggerMethods::OnChange))
+			{
+				send_change_threshold_measurement_command(client, data->get_ddi(), element->get_element_number(), 1);
+			}
 		}
 	}
 	if (!state.get_pending_geometry_requests().empty())
@@ -1096,9 +1132,21 @@ bool MyTCServer::on_value_command(std::shared_ptr<isobus::ControlFunction> partn
                                   std::uint8_t &errorCodes)
 {
 	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
-	if (const auto found = clients.find(partner); found != clients.end() && found->second.get_pending_geometry_requests().erase({ dataDescriptionIndex, elementNumber }) > 0)
+	if (const auto found = clients.find(partner); found != clients.end() && is_geometry_ddi(dataDescriptionIndex))
 	{
-		log("Geometry") << "Element " << elementNumber << ": DDI " << dataDescriptionIndex << " (" << isobus::DataDictionary::get_entry(dataDescriptionIndex).to_string() << ") = " << processDataValue << std::endl;
+		auto &state = found->second;
+		const bool asked = state.get_pending_geometry_requests().erase({ dataDescriptionIndex, elementNumber }) > 0;
+		const auto previous = state.set_geometry_value(dataDescriptionIndex, elementNumber, processDataValue);
+		if (asked || (previous && *previous != processDataValue))
+		{
+			const std::string was = (previous && *previous != processDataValue) ? " (was " + std::to_string(*previous) + ")" : "";
+			log("Geometry") << "Element " << elementNumber << ": DDI " << dataDescriptionIndex << " (" << isobus::DataDictionary::get_entry(dataDescriptionIndex).to_string() << ") = " << processDataValue << was << std::endl;
+		}
+		std::uint8_t section = 0;
+		if (dataDescriptionIndex == static_cast<std::uint16_t>(isobus::DataDescriptionIndex::ActualWorkingWidth) && state.try_get_section_for_element(elementNumber, section))
+		{
+			state.apply_requested_section_width(section, processDataValue);
+		}
 	}
 	switch (dataDescriptionIndex)
 	{

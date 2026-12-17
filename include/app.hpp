@@ -62,6 +62,7 @@ private:
 		std::string displayName = "No implement";
 		std::uint8_t sections = 0;
 		std::int32_t widthMm = 0;
+		std::int32_t defaultWidthMm = 0; ///< DDI 68 of the device element, 0 = not known
 	};
 
 	struct ImplementSnapshot : ImplementDetails

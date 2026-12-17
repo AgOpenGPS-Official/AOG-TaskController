@@ -823,9 +823,9 @@ void Application::update_vt_home(const UiStatus &status, ClientState *implement)
 	row(RowGuidanceDot, RowGuidanceValue, RowGuidanceValue_LEN, status.guidance);
 
 	const std::uint8_t sectionCount = implement ? implement->get_number_of_sections() : 0;
-	const std::int32_t widthMm = implement ? derive_implement_details(*implement).widthMm : 0;
+	const ImplementDetails details = implement ? derive_implement_details(*implement) : ImplementDetails{};
 	vtCommands->string(HomeSectionsCount, "Sections " + std::to_string(status.sectionsReportedOn) + "/" + std::to_string(sectionCount), HomeSectionsCount_LEN);
-	vtCommands->string(HomeWidth, widthMm > 0 ? "Working width " + format_metres(widthMm) : "", HomeWidth_LEN);
+	vtCommands->string(HomeWidth, working_width_text(details.widthMm, details.defaultWidthMm), HomeWidth_LEN);
 	const bool aogConnected = (UiColour::Green == status.aog.colour);
 	vtCommands->string(HomeSpeed, (developerMode.is_on() || aogConnected) ? format_speed(lastSpeedValue) : "-- km/h", HomeSpeed_LEN);
 
@@ -892,8 +892,8 @@ void Application::update_vt_sections(const UiStatus &status, ClientState *implem
 		offset = offset_text(boomX, boomY, connector_x_mm(pool));
 		if (sectionCount > 0)
 		{
-			const std::int32_t widthMm = derive_implement_details(*implement).widthMm;
-			width = widthMm > 0 ? "Working width " + format_metres(widthMm) : "";
+			const ImplementDetails details = derive_implement_details(*implement);
+			width = working_width_text(details.widthMm, details.defaultWidthMm);
 		}
 	}
 	vtCommands->string(SectionsName, shorten(status.implement.text, SectionsName_LEN), SectionsName_LEN);

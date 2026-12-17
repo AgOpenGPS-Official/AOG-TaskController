@@ -285,6 +285,12 @@ public:
 	void mark_measurement_commands_sent();
 	/// @brief The (DDI, element) geometry values asked once after connect whose answer is still to be logged
 	std::set<std::pair<std::uint16_t, std::uint16_t>> &get_pending_geometry_requests();
+	/// @brief Stores a geometry value (DDI 67-70, 134-136) the implement answered or reported
+	/// @returns The value it had before, if any
+	std::optional<std::int32_t> set_geometry_value(std::uint16_t ddi, std::uint16_t element, std::int32_t value);
+	std::optional<std::int32_t> get_geometry_value(std::uint16_t ddi, std::uint16_t element) const;
+	/// @brief Sets a section's width from its requested DDI 67, unless the DDOP gave it one
+	void apply_requested_section_width(std::uint8_t section, std::int32_t widthMm);
 	/// @brief Schedules the TC's section control state to be applied to this client at the given time.
 	void schedule_initial_section_control(std::uint32_t dueMs);
 	/// @brief Returns true (once) when the scheduled initial section control state is due.
@@ -352,6 +358,8 @@ private:
 	isobus::DeviceDescriptorObjectPool pool; ///< The device descriptor object pool (DDOP) for the TC
 	bool areMeasurementCommandsSent = false; ///< Whether or not the measurement commands have been sent
 	std::set<std::pair<std::uint16_t, std::uint16_t>> pendingGeometryRequests; ///< (DDI, element) asked once after connect, see request_geometry_values()
+	std::map<std::pair<std::uint16_t, std::uint16_t>, std::int32_t> geometryValues; ///< (DDI, element) -> the implement's last answer or report
+	std::set<std::uint8_t> sectionsWithRequestedWidth; ///< Sections whose width came from a request rather than the DDOP
 	std::optional<std::uint32_t> initialSectionControlDueMs; ///< When to apply the TC's section control state after connect
 	std::map<isobus::DataDescriptionIndex, std::uint16_t> ddiToElementNumber; ///< Mapping of DDI to element number // TODO: better way to do this?
 

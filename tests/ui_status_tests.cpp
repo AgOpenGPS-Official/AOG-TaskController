@@ -627,6 +627,10 @@ TEST_F(UiStatusTest, TextHelpers)
 	EXPECT_EQ("0.2 km/h", format_speed(49)) << "rounds up";
 	EXPECT_EQ("9.14 m", format_metres(9144)) << "9.14 m";
 	EXPECT_EQ("0.01 m", format_metres(5)) << "rounds to the nearest centimetre";
+	EXPECT_EQ("Working width 2.51 m, default 2.40 m", working_width_text(2508, 2400));
+	EXPECT_EQ("Working width 2.51 m", working_width_text(2508, 0));
+	EXPECT_EQ("Default width 2.40 m", working_width_text(0, 2400));
+	EXPECT_EQ("", working_width_text(0, 0));
 
 	EXPECT_EQ("1.20 m behind hitch\ncentred", offset_text(-1500, 0, -300)) << "behind the hitch";
 	EXPECT_EQ("0.40 m ahead of reference point\n0.30 m right", offset_text(400, 300, std::nullopt)) << "ahead of the reference point";

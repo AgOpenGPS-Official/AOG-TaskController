@@ -500,6 +500,15 @@ std::string format_metres(std::int32_t mm)
 	return text;
 }
 
+std::string working_width_text(std::int32_t widthMm, std::int32_t defaultWidthMm)
+{
+	if (widthMm > 0)
+	{
+		return "Working width " + format_metres(widthMm) + (defaultWidthMm > 0 ? ", default " + format_metres(defaultWidthMm) : "");
+	}
+	return defaultWidthMm > 0 ? "Default width " + format_metres(defaultWidthMm) : "";
+}
+
 std::string offset_text(std::optional<std::int32_t> boomX, std::optional<std::int32_t> boomY, std::optional<std::int32_t> connectorX)
 {
 	if (!boomX)
