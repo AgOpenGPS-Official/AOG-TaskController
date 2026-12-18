@@ -5,6 +5,9 @@
  * Usage:
  *   aog_virtual_implement --can_adapter=<driver> --can_channel=<channel> [--section_delay_ms=<ms>] (--ddop=<file> | --preset=<name>)...
  *
+ * --first_identity=<n> sets the identity number of the first implement (default 0x1A0000, the next ones count up).
+ * Give each process its own range when running several on one bus.
+ *
  * Every --ddop or --preset adds one implement with its own control function, so a seeder and a front tank can be on
  * the bus together. A --ddop file is a binary DDOP, e.g. one the TC saved under received/. Its NAME gets a new
  * identity number so it does not clash with the machine it came from.
@@ -62,7 +65,7 @@ namespace
 
 	constexpr std::uint16_t MANUFACTURER_AGOPENGPS = 1407;
 	constexpr std::int32_t FAN_REVOLUTIONS_PER_SECOND = 70; ///< 4200 1/min
-	constexpr std::uint32_t FIRST_IDENTITY = 0x1A0000; ///< identity numbers of the virtual implements count up from here
+	std::uint32_t firstIdentity = 0x1A0000; ///< identity numbers of the virtual implements count up from here (--first_identity)
 	std::chrono::milliseconds sectionDelay{ 500 }; ///< How long sections and the work state take to follow a setpoint
 
 	// One whole line at a time: the stack's thread and the main loop both print
@@ -559,6 +562,11 @@ int main(int argc, char **argv)
 		{
 			channel = value;
 		}
+		else if ("--first_identity" == key)
+		{
+			// Several processes on one bus need different NAMEs
+			firstIdentity = static_cast<std::uint32_t>(std::stoul(value, nullptr, 0));
+		}
 		else if ("--section_delay_ms" == key)
 		{
 			sectionDelay = std::chrono::milliseconds(std::stoi(value));
@@ -569,7 +577,7 @@ int main(int argc, char **argv)
 		}
 		else
 		{
-			std::cout << "Usage: aog_virtual_implement --can_adapter=<driver> --can_channel=<channel> [--section_delay_ms=<ms>] (--ddop=<file> | --preset=amazone|artemis|fronttank|seeder)..." << std::endl;
+			std::cout << "Usage: aog_virtual_implement --can_adapter=<driver> --can_channel=<channel> [--section_delay_ms=<ms>] [--first_identity=<n>] (--ddop=<file> | --preset=amazone|artemis|fronttank|seeder)..." << std::endl;
 			return 3;
 		}
 	}
@@ -583,7 +591,7 @@ int main(int argc, char **argv)
 	for (std::size_t i = 0; i < sources.size(); i++)
 	{
 		auto implement = std::make_unique<Implement>();
-		const auto identity = static_cast<std::uint32_t>(FIRST_IDENTITY + i);
+		const auto identity = static_cast<std::uint32_t>(firstIdentity + i);
 		implement->label = sources[i].second;
 		const bool ok = ("preset" == sources[i].first) ? build_preset(sources[i].second, *implement, identity) : load_ddop(sources[i].second, *implement, identity);
 		if (!ok)
