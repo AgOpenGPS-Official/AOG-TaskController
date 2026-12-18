@@ -9,10 +9,13 @@
 #include "element_hierarchy.hpp"
 #include "isobus/isobus/isobus_device_descriptor_object_pool.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <map>
 #include <optional>
+#include <string>
+#include <utility>
 #include <vector>
 
 namespace section_layout
@@ -131,9 +134,15 @@ namespace section_layout
 	/// @brief Result of grouping sections that cover the same strip of ground
 	struct AogSectionMap
 	{
-		std::vector<std::uint8_t> aogSectionForSection; ///< Implement section -> AOG section
+		std::vector<std::uint8_t> aogSectionForSection; ///< Implement section -> its first AOG section
+		/// Implement section -> every AOG section it follows: on while any of them is demanded. One for an ordinary
+		/// or grouped section, several for a section that covers narrower ones (#136).
+		std::vector<std::vector<std::uint8_t>> aogSectionsForSection;
+		/// Implement section -> whether its state feeds AOG's bits. Only the narrowest sections over a strip do, so a
+		/// wide section that is on doesn't make a narrower one look as if it were working, and the reverse.
+		std::vector<bool> reportsToAog;
 		std::uint8_t numberOfAogSections = 0;
-		bool grouped = false; ///< true when at least two sections share an AOG section
+		bool grouped = false; ///< true when at least two sections share an AOG section, or one covers several
 	};
 
 	/// @brief Identity mapping: implement section i is AOG section i
@@ -143,6 +152,8 @@ namespace section_layout
 		for (std::uint8_t i = 0; i < numberOfSections; i++)
 		{
 			map.aogSectionForSection.push_back(i);
+			map.aogSectionsForSection.push_back({ i });
+			map.reportsToAog.push_back(true);
 		}
 		map.numberOfAogSections = numberOfSections;
 		return map;
@@ -186,9 +197,148 @@ namespace section_layout
 				representative.push_back(i);
 			}
 			map.aogSectionForSection.push_back(*aogSection);
+			map.aogSectionsForSection.push_back({ *aogSection });
+			map.reportsToAog.push_back(true);
 		}
 		map.numberOfAogSections = static_cast<std::uint8_t>(representative.size());
 		map.grouped = (map.numberOfAogSections < count);
 		return map;
+	}
+
+	/// @brief One implement's sections for fold_into_strips()
+	struct StripInput
+	{
+		std::vector<SectionGeometry> sections;
+		std::int32_t lateralShift_mm = 0; ///< Added to every section's Y offset: minus the connector's Y offset, so all implements share the hitch line
+	};
+
+	/// @brief The strips that the sections of all implements cut the working width into
+	struct StripLayout
+	{
+		bool ok = false; ///< false: some section's position is unknown, or there are too many strips (see reason)
+		std::string reason;
+		std::vector<std::pair<std::int32_t, std::int32_t>> strips; ///< Left and right edge of each strip, mm right of the hitch line
+		std::vector<AogSectionMap> maps; ///< One per input implement, AOG section = strip
+	};
+
+	/// @brief Cuts the working width into strips at every section edge of every implement (#136).
+	/// @details Each strip becomes an AOG section. A section follows every strip it covers (on while any of them
+	/// is demanded), so a 3 m section over four 0.75 m rows follows the OR of those rows, and sections on the same
+	/// strip share it. Only the narrowest sections over a strip report it to AOG. Fore/aft (X) offset is ignored.
+	/// Edges closer than toleranceMm are one edge, and strips no section covers (a gap between booms) are left out.
+	inline StripLayout fold_into_strips(const std::vector<StripInput> &implements, std::int32_t toleranceMm = 10, std::size_t maxStrips = 64)
+	{
+		StripLayout layout;
+		// Doubled millimetres keep the half widths whole; 64 bits because int32 offsets can be far apart
+		struct Span
+		{
+			std::int64_t left;
+			std::int64_t right;
+		};
+		std::vector<std::vector<Span>> spans(implements.size());
+		std::vector<std::int64_t> edges;
+		for (std::size_t k = 0; k < implements.size(); k++)
+		{
+			for (std::size_t i = 0; i < implements[k].sections.size(); i++)
+			{
+				const auto &section = implements[k].sections[i];
+				if (!section.yOffset_mm || !section.width_mm || (*section.width_mm <= 0))
+				{
+					layout.reason = "implement " + std::to_string(k + 1) + " section " + std::to_string(i + 1) + " has no known offset and width";
+					return layout;
+				}
+				const std::int64_t middle = 2 * (static_cast<std::int64_t>(*section.yOffset_mm) + implements[k].lateralShift_mm);
+				spans[k].push_back({ middle - *section.width_mm, middle + *section.width_mm });
+				edges.push_back(spans[k].back().left);
+				edges.push_back(spans[k].back().right);
+			}
+		}
+		const std::int64_t tolerance = 2 * static_cast<std::int64_t>(toleranceMm);
+		std::sort(edges.begin(), edges.end());
+		std::vector<std::int64_t> merged;
+		for (const auto edge : edges)
+		{
+			if (merged.empty() || (edge > merged.back() + tolerance))
+			{
+				merged.push_back(edge);
+			}
+		}
+		auto covers = [tolerance](const Span &span, std::int64_t left, std::int64_t right) {
+			return (span.left - tolerance <= left) && (right <= span.right + tolerance);
+		};
+		std::vector<std::pair<std::int64_t, std::int64_t>> strips;
+		for (std::size_t e = 1; e < merged.size(); e++)
+		{
+			bool covered = false;
+			for (const auto &implement : spans)
+			{
+				for (const auto &span : implement)
+				{
+					covered = covered || covers(span, merged[e - 1], merged[e]);
+				}
+			}
+			if (covered)
+			{
+				strips.emplace_back(merged[e - 1], merged[e]);
+			}
+		}
+		if (strips.size() > maxStrips)
+		{
+			layout.reason = std::to_string(strips.size()) + " strips, more than " + std::to_string(maxStrips);
+			return layout;
+		}
+
+		// Per strip, the fewest strips any section over it covers: those narrowest sections report it
+		std::vector<std::vector<std::vector<std::uint8_t>>> sets(implements.size());
+		std::vector<std::size_t> narrowest(strips.size(), strips.size());
+		for (std::size_t k = 0; k < spans.size(); k++)
+		{
+			for (const auto &span : spans[k])
+			{
+				std::vector<std::uint8_t> set;
+				for (std::size_t s = 0; s < strips.size(); s++)
+				{
+					if (covers(span, strips[s].first, strips[s].second))
+					{
+						set.push_back(static_cast<std::uint8_t>(s));
+					}
+				}
+				if (set.empty())
+				{
+					layout.reason = "implement " + std::to_string(k + 1) + " has a section narrower than " + std::to_string(toleranceMm) + " mm";
+					return layout;
+				}
+				for (const auto s : set)
+				{
+					narrowest[s] = (std::min)(narrowest[s], set.size());
+				}
+				sets[k].push_back(std::move(set));
+			}
+		}
+		for (std::size_t k = 0; k < sets.size(); k++)
+		{
+			AogSectionMap map;
+			for (const auto &set : sets[k])
+			{
+				bool reports = true;
+				for (const auto s : set)
+				{
+					reports = reports && (set.size() == narrowest[s]);
+				}
+				map.aogSectionForSection.push_back(set.front());
+				map.aogSectionsForSection.push_back(set);
+				map.reportsToAog.push_back(reports);
+				map.grouped = map.grouped || (set.size() > 1);
+			}
+			map.numberOfAogSections = static_cast<std::uint8_t>(strips.size());
+			map.grouped = map.grouped || (strips.size() != sets[k].size());
+			layout.maps.push_back(std::move(map));
+		}
+		for (const auto &strip : strips)
+		{
+			layout.strips.emplace_back(static_cast<std::int32_t>(strip.first / 2), static_cast<std::int32_t>(strip.second / 2));
+		}
+		layout.ok = true;
+		return layout;
 	}
 } // namespace section_layout

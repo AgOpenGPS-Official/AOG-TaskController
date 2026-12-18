@@ -10,6 +10,9 @@
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <optional>
+#include <string>
+#include <utility>
 #include <vector>
 
 namespace
@@ -207,4 +210,120 @@ TEST(SectionLayoutGrouping, Int32ExtremesDoNotWrapIntoOneSection)
 
 	EXPECT_FALSE(map.grouped);
 	EXPECT_EQ(4, map.numberOfAogSections);
+}
+
+// #136: strips at every section edge of every implement. The layouts are synthetic (the aog_virtual_implement
+// seeder preset and bench copies of RDS Artemis DDOPs with written-in widths), all 6 m wide.
+namespace
+{
+	using section_layout::fold_into_strips;
+	using section_layout::SectionGeometry;
+	using section_layout::StripInput;
+	using Set = std::vector<std::uint8_t>;
+
+	// count sections of widthMm side by side, centred on the hitch line
+	std::vector<SectionGeometry> row_of(int count, std::int32_t widthMm)
+	{
+		std::vector<SectionGeometry> sections;
+		for (int i = 0; i < count; i++)
+		{
+			sections.push_back({ static_cast<std::int32_t>((2 * i + 1 - count) * widthMm / 2), widthMm });
+		}
+		return sections;
+	}
+
+	std::vector<SectionGeometry> joined(std::vector<SectionGeometry> a, const std::vector<SectionGeometry> &b)
+	{
+		a.insert(a.end(), b.begin(), b.end());
+		return a;
+	}
+} // namespace
+
+TEST(SectionLayoutStrips, SeederFoldsOntoItsNarrowestRows)
+{
+	// Fertiliser 2 x 3 m, seed 8 x 0.75 m, micro fertiliser 4 x 1.5 m: the seeder preset's section order
+	const auto layout = fold_into_strips({ { joined(joined(row_of(2, 3000), row_of(8, 750)), row_of(4, 1500)) } });
+
+	ASSERT_TRUE(layout.ok) << layout.reason;
+	ASSERT_EQ(8u, layout.strips.size());
+	EXPECT_EQ(std::make_pair(-3000, -2250), layout.strips.front());
+	const auto &map = layout.maps.at(0);
+	EXPECT_EQ(8, map.numberOfAogSections);
+	EXPECT_EQ(Set({ 0, 1, 2, 3 }), map.aogSectionsForSection[0]) << "fertiliser 1 follows rows 1-4";
+	EXPECT_EQ(Set({ 4, 5, 6, 7 }), map.aogSectionsForSection[1]);
+	for (std::uint8_t row = 0; row < 8; row++)
+	{
+		EXPECT_EQ(Set({ row }), map.aogSectionsForSection[2 + row]);
+		EXPECT_TRUE(map.reportsToAog[2 + row]) << "the seed rows report the strips";
+	}
+	EXPECT_EQ(Set({ 2, 3 }), map.aogSectionsForSection[11]) << "micro 2 follows rows 3-4";
+	EXPECT_FALSE(map.reportsToAog[0]);
+	EXPECT_FALSE(map.reportsToAog[11]);
+	EXPECT_TRUE(map.grouped);
+}
+
+TEST(SectionLayoutStrips, ImplementsShareTheStripsOfTheNarrowestSections)
+{
+	// The 3 x 1 Artemis (three 6 m dispensers on one strip) and the 3 + 3 / 6 m one, next to the seed rows
+	const auto layout = fold_into_strips({ { { { 0, 6000 }, { 0, 6000 }, { 0, 6000 } } },
+	                                       { joined(row_of(2, 3000), row_of(1, 6000)) },
+	                                       { row_of(8, 750) } });
+
+	ASSERT_TRUE(layout.ok) << layout.reason;
+	ASSERT_EQ(3u, layout.maps.size());
+	EXPECT_EQ(8, layout.maps[0].numberOfAogSections);
+	EXPECT_EQ(Set({ 0, 1, 2, 3, 4, 5, 6, 7 }), layout.maps[0].aogSectionsForSection[2]) << "a 6 m dispenser follows all eight rows";
+	EXPECT_FALSE(layout.maps[0].reportsToAog[0]);
+	EXPECT_EQ(Set({ 4, 5, 6, 7 }), layout.maps[1].aogSectionsForSection[1]);
+	EXPECT_EQ(Set({ 0, 1, 2, 3, 4, 5, 6, 7 }), layout.maps[1].aogSectionsForSection[2]);
+	EXPECT_TRUE(layout.maps[2].reportsToAog[7]);
+}
+
+TEST(SectionLayoutStrips, OneImplementWithoutNarrowerSectionsReportsItsOwn)
+{
+	const auto layout = fold_into_strips({ { joined(row_of(2, 3000), row_of(1, 6000)) } });
+
+	ASSERT_TRUE(layout.ok);
+	EXPECT_EQ(2u, layout.strips.size());
+	EXPECT_EQ(std::vector<bool>({ true, true, false }), layout.maps[0].reportsToAog) << "the 6 m section follows both 3 m ones";
+}
+
+TEST(SectionLayoutStrips, EdgesThatDoNotLineUpGiveUnevenStrips)
+{
+	// 2 x 3 m over 3 x 2 m: edges at -3, -1, 0, 1 and 3 m
+	const auto layout = fold_into_strips({ { joined(row_of(2, 3000), row_of(3, 2000)) } });
+
+	ASSERT_TRUE(layout.ok);
+	ASSERT_EQ(4u, layout.strips.size());
+	EXPECT_EQ(std::make_pair(-1000, 0), layout.strips[1]);
+	EXPECT_EQ(Set({ 0, 1 }), layout.maps[0].aogSectionsForSection[0]);
+	EXPECT_EQ(Set({ 1, 2 }), layout.maps[0].aogSectionsForSection[3]) << "the middle 2 m section";
+}
+
+TEST(SectionLayoutStrips, ConnectorOffsetShiftsAnImplement)
+{
+	// Two 3 m halves, one implement hitched 1.5 m to the right: its sections line up with the other's right half
+	const auto layout = fold_into_strips({ { row_of(2, 3000), 0 }, { { { -1500, 3000 } }, 3000 } });
+
+	ASSERT_TRUE(layout.ok);
+	EXPECT_EQ(2u, layout.strips.size());
+	EXPECT_EQ(Set({ 1 }), layout.maps[1].aogSectionsForSection[0]);
+}
+
+TEST(SectionLayoutStrips, GapBetweenBoomsIsNoStrip)
+{
+	const auto layout = fold_into_strips({ { { { -2000, 1000 }, { 2000, 1000 } } } });
+
+	ASSERT_TRUE(layout.ok);
+	EXPECT_EQ(2u, layout.strips.size());
+	EXPECT_EQ(Set({ 1 }), layout.maps[0].aogSectionsForSection[1]);
+}
+
+TEST(SectionLayoutStrips, UnknownGeometryOrTooManyStripsGivesNoLayout)
+{
+	EXPECT_FALSE(fold_into_strips({ { { { std::nullopt, 3000 } } } }).ok);
+	EXPECT_FALSE(fold_into_strips({ { { { 0, 0 } } } }).ok);
+	const auto many = fold_into_strips({ { row_of(65, 100) } });
+	EXPECT_FALSE(many.ok);
+	EXPECT_NE(std::string::npos, many.reason.find("65 strips"));
 }
