@@ -3323,6 +3323,19 @@ TEST_F(TotalsImplement, FinalRequestsWaitForTheStatus)
 	EXPECT_FALSE(tc->get_task_store().tasks.front().periods.back().stop.empty());
 }
 
+TEST_F(TotalsImplement, TheTotalsBitCanStayOnWithAClosedField)
+{
+	tc->set_open_field("");
+	pump(1000);
+	ASSERT_FALSE(totals_active_seen());
+	tc->set_totals_active_without_task(true);
+	pump(1000);
+	EXPECT_TRUE(totals_active_seen());
+	tc->set_totals_active_without_task(false);
+	pump(1000);
+	EXPECT_FALSE(totals_active_seen());
+}
+
 TEST_F(TotalsImplement, AReconnectedImplementGetsItsTotalBack)
 {
 	tc->set_open_field("North");

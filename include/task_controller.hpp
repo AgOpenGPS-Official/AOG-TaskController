@@ -510,6 +510,9 @@ public:
 	/// @brief The field AOG has open (PGN 0xF3), empty when closed: starts, resumes or pauses its task
 	void set_open_field(const std::string &name);
 
+	/// @brief Keeps the task totals active bit on while no field is open, for developer mode
+	void set_totals_active_without_task(bool on);
+
 	/// @brief Sends what the task needs and sets the task totals active bit. Call right after update(), never while quiet.
 	/// request_measurement_commands() must run every update too: it sees when the changed bit has gone out.
 	void update_task_totals();

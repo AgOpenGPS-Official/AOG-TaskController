@@ -907,6 +907,7 @@ void Application::enter_developer_mode()
 	set_tecu_speed(0);
 	feed_developer_demand();
 	tcServer->update_section_control_enabled(true);
+	tcServer->set_totals_active_without_task(true);
 	barSections = 0xFF;
 	// The check is paused while on, so a warning from before would stay; after leaving it starts again
 	events.resolve("wwd");
@@ -924,6 +925,7 @@ void Application::leave_developer_mode(const std::string &reason)
 	set_tecu_speed(0);
 	feed_developer_demand();
 	tcServer->update_section_control_enabled(aogSectionControlOn);
+	tcServer->set_totals_active_without_task(false);
 	log("TC") << "Developer mode off: " << reason << std::endl;
 	add_event({ "", "Developer mode off", reason, UiColour::Grey });
 }

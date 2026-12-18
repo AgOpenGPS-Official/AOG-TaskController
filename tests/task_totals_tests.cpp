@@ -590,6 +590,37 @@ TEST_F(TaskTotalsTest, OutsideATaskNothingIsStored)
 	EXPECT_EQ(0, total(SPRAYER, 116));
 }
 
+TEST_F(TaskTotalsTest, TheBitCanStayOnWithoutATask)
+{
+	taskTotals.set_open_field("");
+	run(1000);
+	ASSERT_FALSE(taskTotals.is_active());
+
+	taskTotals.set_active_without_task(true);
+	run(1000);
+	EXPECT_TRUE(taskTotals.is_active());
+	EXPECT_TRUE(taskTotals.get_store().tasks.empty());
+
+	edges.clear();
+	taskTotals.set_open_field("North");
+	run(1000);
+	ASSERT_EQ(2u, edges.size()) << "off and on again, so the implements reset their totals";
+	EXPECT_FALSE(edges[0].second);
+	EXPECT_TRUE(edges[1].second);
+	EXPECT_EQ("North", last_task().field);
+
+	edges.clear();
+	taskTotals.set_open_field("");
+	run(3000);
+	ASSERT_EQ(2u, edges.size()) << "off for the final totals, then on again";
+	EXPECT_TRUE(taskTotals.is_active());
+	EXPECT_FALSE(last_task().periods.back().stop.empty());
+
+	taskTotals.set_active_without_task(false);
+	run(1000);
+	EXPECT_FALSE(taskTotals.is_active());
+}
+
 TEST_F(TaskTotalsTest, ADeviceKeepsItsPlaceUntilItsStructureChanges)
 {
 	connect(SPRAYER, { { 116, true } });

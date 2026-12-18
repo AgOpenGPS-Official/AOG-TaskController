@@ -51,6 +51,8 @@ public:
 	void set_not_sent(std::uint64_t name, std::uint16_t element, std::uint16_t ddi);
 	/// @returns the clients that didn't take a stored total while the field was open, each once per resume or reconnect; also clears the list
 	std::vector<std::uint64_t> take_refused_restores();
+	/// @brief Keeps the bit on while no field is open: some implements only switch sections while a task runs
+	void set_active_without_task(bool on);
 	bool is_active() const; ///< What the TC Status task totals active bit should be
 	/// @returns false while that total is collected: send no request for it then. Else notes the request, as its
 	/// answer, which looks the same, could otherwise be taken for the answer to a restore's
@@ -127,6 +129,7 @@ private:
 
 	std::optional<std::string> wanted; ///< Not set until AgOpenGPS names a field or closes it
 	bool active = true;
+	bool activeWithoutTask = false; ///< See set_active_without_task()
 	Phase phase = Phase::Idle;
 	std::uint32_t phaseSinceMs = 0;
 	std::optional<std::uint32_t> lastRequestOrTimeoutMs; ///< The last request, ours or from elsewhere, or our last timeout: a task starts only a response timeout after it, as a late answer could carry the last field's count

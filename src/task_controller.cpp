@@ -2983,6 +2983,12 @@ void MyTCServer::set_open_field(const std::string &name)
 	taskTotals.set_open_field(name);
 }
 
+void MyTCServer::set_totals_active_without_task(bool on)
+{
+	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
+	taskTotals.set_active_without_task(on);
+}
+
 void MyTCServer::update_task_totals()
 {
 	std::lock_guard<std::recursive_mutex> lock(clientsMutex);

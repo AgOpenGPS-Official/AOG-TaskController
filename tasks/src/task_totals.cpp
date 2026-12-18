@@ -247,6 +247,11 @@ std::vector<std::uint64_t> TaskTotals::take_refused_restores()
 	return std::exchange(refusedRestores, {});
 }
 
+void TaskTotals::set_active_without_task(bool on)
+{
+	activeWithoutTask = on;
+}
+
 bool TaskTotals::is_active() const
 {
 	return active;
@@ -287,7 +292,7 @@ bool TaskTotals::step(std::uint32_t nowMs, std::vector<Message> &messages)
 	switch (phase)
 	{
 		case Phase::Idle:
-			if (!wanted || (wanted->empty() && !active))
+			if (!wanted || (wanted->empty() && active == activeWithoutTask))
 			{
 				return false;
 			}
@@ -296,6 +301,10 @@ bool TaskTotals::step(std::uint32_t nowMs, std::vector<Message> &messages)
 				active = false;
 				phase = Phase::Clearing;
 				phaseSinceMs = nowMs;
+			}
+			else if (wanted->empty())
+			{
+				active = true;
 			}
 			else
 			{
