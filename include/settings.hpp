@@ -98,6 +98,12 @@ public:
 	 */
 	bool set_vt_enabled(bool enabled, bool save = true);
 
+	/// @brief Check whether sections that cover the same strip (same Y offset and width) share one AOG section.
+	bool is_group_overlapping_sections() const;
+
+	/// @brief Set whether sections that cover the same strip share one AOG section.
+	bool set_group_overlapping_sections(bool enabled, bool save = true);
+
 	/// @brief Check whether section control is switched on automatically when an implement connects.
 	bool is_section_control_on_connect() const;
 
@@ -180,6 +186,7 @@ private:
 	constexpr static bool DEFAULT_NMEA_SEND_ENABLED = true;
 	constexpr static bool DEFAULT_AOG_HEARTBEAT_ENABLED = true;
 	constexpr static bool DEFAULT_VT_ENABLED = true;
+	constexpr static bool DEFAULT_GROUP_OVERLAPPING_SECTIONS = false;
 	constexpr static bool DEFAULT_SECTION_CONTROL_ON_CONNECT = true;
 	constexpr static bool DEFAULT_SECTION_CONTROL_ON_FIELD_OPEN = true;
 	constexpr static bool DEFAULT_ANNOUNCE_TC_GEO = false;
@@ -191,6 +198,7 @@ private:
 	bool nmeaSendEnabled = DEFAULT_NMEA_SEND_ENABLED;
 	bool aogHeartbeatEnabled = DEFAULT_AOG_HEARTBEAT_ENABLED;
 	bool vtEnabled = DEFAULT_VT_ENABLED;
+	bool groupOverlappingSections = DEFAULT_GROUP_OVERLAPPING_SECTIONS;
 	bool sectionControlOnConnect = DEFAULT_SECTION_CONTROL_ON_CONNECT;
 	bool sectionControlOnFieldOpen = DEFAULT_SECTION_CONTROL_ON_FIELD_OPEN;
 	bool announceTcGeo = DEFAULT_ANNOUNCE_TC_GEO;

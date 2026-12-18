@@ -71,6 +71,7 @@ bool Settings::load()
 	nmeaSendEnabled = loadBoolean("nmeaSendEnabled", DEFAULT_NMEA_SEND_ENABLED);
 	aogHeartbeatEnabled = loadBoolean("aogHeartbeatEnabled", DEFAULT_AOG_HEARTBEAT_ENABLED);
 	vtEnabled = loadBoolean("vtEnabled", DEFAULT_VT_ENABLED);
+	groupOverlappingSections = loadBoolean("groupOverlappingSections", DEFAULT_GROUP_OVERLAPPING_SECTIONS);
 	sectionControlOnConnect = loadBoolean("sectionControlOnConnect", DEFAULT_SECTION_CONTROL_ON_CONNECT);
 	sectionControlOnFieldOpen = loadBoolean("sectionControlOnFieldOpen", DEFAULT_SECTION_CONTROL_ON_FIELD_OPEN);
 	announceTcGeo = loadBoolean("announceTcGeo", DEFAULT_ANNOUNCE_TC_GEO);
@@ -147,6 +148,7 @@ bool Settings::save() const
 	data["nmeaSendEnabled"] = nmeaSendEnabled;
 	data["aogHeartbeatEnabled"] = aogHeartbeatEnabled;
 	data["vtEnabled"] = vtEnabled;
+	data["groupOverlappingSections"] = groupOverlappingSections;
 	data["sectionControlOnConnect"] = sectionControlOnConnect;
 	data["sectionControlOnFieldOpen"] = sectionControlOnFieldOpen;
 	data["announceTcGeo"] = announceTcGeo;
@@ -224,6 +226,17 @@ bool Settings::is_vt_enabled() const
 bool Settings::set_vt_enabled(bool enabled, bool save)
 {
 	return set_boolean(vtEnabled, enabled, save);
+}
+
+bool Settings::is_group_overlapping_sections() const
+{
+	std::scoped_lock lock(settingsMutex);
+	return groupOverlappingSections;
+}
+
+bool Settings::set_group_overlapping_sections(bool enabled, bool save)
+{
+	return set_boolean(groupOverlappingSections, enabled, save);
 }
 
 bool Settings::is_section_control_on_connect() const
