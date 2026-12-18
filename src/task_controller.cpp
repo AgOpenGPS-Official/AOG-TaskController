@@ -231,6 +231,14 @@ std::uint16_t ClientState::get_element_number_for_section(std::uint8_t section) 
 	return 0;
 }
 
+void ClientState::note_section_reported_by(std::uint8_t section, std::uint16_t elementNumber)
+{
+	if (0 == get_element_number_for_section(section))
+	{
+		set_element_number_for_section(section, elementNumber);
+	}
+}
+
 void ClientState::set_element_number_for_section(std::uint8_t section, std::uint16_t elementNumber)
 {
 	if (section < numberOfSections && section < sectionToElementNumber.size())
@@ -1337,7 +1345,7 @@ bool MyTCServer::on_value_command(std::shared_ptr<isobus::ControlFunction> partn
 			{
 				std::uint8_t sectionState = ((processDataValue >> (2 * i)) & 0x03);
 				clients[partner].set_section_actual_state(i + sectionIndexOffset, sectionState);
-				clients[partner].set_element_number_for_section(i + sectionIndexOffset, elementNumber);
+				clients[partner].note_section_reported_by(i + sectionIndexOffset, elementNumber);
 			}
 		}
 		break;
