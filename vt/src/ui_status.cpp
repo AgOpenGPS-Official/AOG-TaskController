@@ -956,13 +956,15 @@ std::int16_t mount_side_offset(std::int32_t sideShiftMm)
 
 MountKind mount_kind(std::optional<std::int32_t> connectorType, std::optional<std::int32_t> hitchToBoomMm)
 {
-	// DDI 157: 1 drawbar, 4 hitch hook, 5 clevis, 6 piton, 7 CUNA, 8 ball, 10 pivot wagon hitch are towed;
-	// 2 and 3 are the three-point hitch, 0 unknown, 9 self-propelled
+	// DDI 157: 1 drawbar, 2 three-point semi-mounted (runs on its own wheels), 4 hitch hook, 5 clevis,
+	// 6 piton, 7 CUNA, 8 ball, 10 pivot wagon hitch are towed; 3 is three-point mounted, 0 unknown,
+	// 9 self-propelled
 	if (connectorType)
 	{
 		switch (*connectorType)
 		{
 			case 1:
+			case 2:
 			case 4:
 			case 5:
 			case 6:

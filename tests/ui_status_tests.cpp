@@ -1048,6 +1048,7 @@ TEST(MountLayoutTest, KindFollowsTheConnectorAndTheBooms)
 	EXPECT_EQ(MountKind::Rear, mount_kind(3, -800));
 	EXPECT_EQ(MountKind::Front, mount_kind(3, 800));
 	EXPECT_EQ(MountKind::Trailed, mount_kind(1, -6000));
+	EXPECT_EQ(MountKind::Trailed, mount_kind(2, -2500));
 	EXPECT_EQ(MountKind::Trailed, mount_kind(10, -6000));
 	EXPECT_EQ(MountKind::Rear, mount_kind(0, std::nullopt));
 }
