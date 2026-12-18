@@ -3528,6 +3528,26 @@ INSTANTIATE_TEST_SUITE_P(TrackShapes, TrackControlAutoOnBeforeConnect, testing::
 	return std::string(info.param.name);
 });
 
+// The plough and the spreader report DDI 161 on their device element: that must not take the sections off their own
+// elements, which the per-element setpoints (DDI 141) and the Sections page use
+TEST(SectionElements, ConditionReportedOnTheDeviceKeepsTheSectionElements)
+{
+	ClientState state;
+	state.set_number_of_sections(3);
+	state.set_element_number_for_section(0, 2);
+	state.set_element_number_for_section(1, 3);
+	for (std::uint8_t section = 0; section < 3; ++section)
+	{
+		state.note_section_reported_by(section, 0);
+	}
+	EXPECT_EQ(2, state.get_element_number_for_section(0));
+	EXPECT_EQ(3, state.get_element_number_for_section(1));
+	EXPECT_EQ(0, state.get_element_number_for_section(2)) << "no element of its own: the reporting one";
+
+	state.note_section_reported_by(2, 7);
+	EXPECT_EQ(7, state.get_element_number_for_section(2)) << "a section without its own element takes the reporting boom";
+}
+
 // ISO 11783-10 6.8 b): the next request goes only after the answer to the previous one
 TEST(GeometryRequests, OneRequestAtATime)
 {
