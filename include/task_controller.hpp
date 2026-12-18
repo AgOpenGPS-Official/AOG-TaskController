@@ -284,6 +284,10 @@ public:
 	std::uint8_t get_section_actual_state(std::uint8_t section) const;
 	std::uint16_t get_element_number_for_section(std::uint8_t section) const;
 	void set_element_number_for_section(std::uint8_t section, std::uint16_t elementNumber);
+	/// @brief The element that reported the section's state (Actual Condensed Work State), for a section the DDOP
+	/// gave no element of its own. A section element from the DDOP stays: per-element setpoints (DDI 141) go to it,
+	/// and its parents, the reporting element among them, are what is_element_or_parent_off() walks.
+	void note_section_reported_by(std::uint8_t section, std::uint16_t elementNumber);
 	bool try_get_section_for_element(std::uint16_t elementNumber, std::uint8_t &section) const;
 	bool is_any_section_setpoint_on() const;
 	/// @brief A section reports on, or the implement's actual work state is on: a change of rate source is refused
