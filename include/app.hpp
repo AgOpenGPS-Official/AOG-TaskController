@@ -128,6 +128,8 @@ private:
 	/// @brief Positions and sizes the bars for the given section count
 	/// @param sections the number of sections to lay out, at most 64
 	void layout_vt_bars(std::uint8_t sections);
+	/// @brief Draws one row per boom on the Sections page when sectionsBoomRows
+	void update_vt_boom_rows(const BoomRowsLayout &layout, const std::vector<SectionView> &views);
 	void update_vt_events();
 	/// @brief Sends the rows, warning and paging of the rate page, and remembers the rows sent
 	void update_vt_rate();
@@ -264,6 +266,9 @@ private:
 	std::map<std::uint64_t, ImplementSnapshot> implementSnapshots;
 	std::uint16_t vtDataMask = 0; ///< The data mask to show when no alarm is up
 	std::size_t devicesPage = 0; ///< The Devices page shown, wraps around
+	std::size_t sectionsPage = 0; ///< Which implement with sections the Sections page and Home show, wraps around
+	bool sectionsBoomRows = false; ///< The Sections page shows one row per boom instead of the single bar
+	bool barBoomRows = false; ///< sectionsBoomRows when the bars were last laid out
 	std::uint8_t barSections = 0xFF; ///< The section count the bars are laid out for, 0xFF = not laid out
 	std::uint16_t barMask = 0; ///< The data mask whose bar was last brought up to date
 	std::uint32_t lastBarUpdateMs = 0;

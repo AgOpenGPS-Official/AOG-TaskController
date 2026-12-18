@@ -1553,6 +1553,7 @@ Application::ImplementDetails Application::derive_implement_details(ClientState 
 	// Some implements leave the designators empty (the Kverneland E-COM sim does): fall back to the root
 	// element's designator, then to the device class from the NAME the implement put in its DDOP.
 	std::string name;
+	std::string software;
 	std::uint8_t deviceClass = 0;
 	for (std::uint16_t i = 0; i < pool.size(); i++)
 	{
@@ -1565,6 +1566,7 @@ Application::ImplementDetails Application::derive_implement_details(ClientState 
 		{
 			const auto device = std::static_pointer_cast<isobus::task_controller_object::DeviceObject>(object);
 			deviceClass = isobus::NAME(device->get_iso_name()).get_device_class();
+			software = device->get_software_version();
 			if (!device->get_designator().empty())
 			{
 				name = device->get_designator();
@@ -1580,7 +1582,8 @@ Application::ImplementDetails Application::derive_implement_details(ClientState 
 	}
 	if (name.empty() && pool.size() > 0)
 	{
-		name = device_class_name(deviceClass);
+		// The Kverneland demos name themselves only in the software version ("PWRW_II_ISO_SIM,1.03,2017-2-9")
+		name = implement_name_without_designator(software, deviceClass);
 	}
 	if (!name.empty())
 	{

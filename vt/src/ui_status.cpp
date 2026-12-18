@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <utility>
@@ -512,28 +513,19 @@ std::string sections_width_text(std::int32_t widthMm, const std::vector<std::int
 	return combined.size() <= maxLength ? combined : total;
 }
 
-std::string offset_text(std::optional<std::int32_t> boomX, std::optional<std::int32_t> boomY, std::optional<std::int32_t> connectorX)
+std::string implement_name_without_designator(const std::string &softwareVersion, std::uint8_t deviceClass)
 {
-	if (!boomX)
+	std::string software = softwareVersion.substr(0, softwareVersion.find(','));
+	const auto first = software.find_first_not_of(' ');
+	const auto last = software.find_last_not_of(' ');
+	software = (std::string::npos == first) ? "" : software.substr(first, last - first + 1);
+	std::string deviceClassName = device_class_name(deviceClass);
+	if (software.empty())
 	{
-		return "Offset not given";
+		return deviceClassName;
 	}
-	const std::int32_t x = *boomX - connectorX.value_or(0);
-	const char *reference = connectorX ? "hitch" : "reference point";
-	std::string text;
-	if (0 == x)
-	{
-		text = std::string("At ") + reference;
-	}
-	else
-	{
-		text = format_metres(std::abs(x)) + (x < 0 ? " behind " : " ahead of ") + reference;
-	}
-	if (boomY)
-	{
-		text += "\n" + (0 == *boomY ? std::string("centred") : format_metres(std::abs(*boomY)) + (*boomY > 0 ? " right" : " left"));
-	}
-	return text;
+	std::transform(deviceClassName.begin(), deviceClassName.end(), deviceClassName.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+	return software + " (" + deviceClassName + ")";
 }
 
 const char *device_class_name(std::uint8_t deviceClass)
@@ -733,4 +725,310 @@ std::size_t device_page_count(std::size_t rows)
 std::string devices_title(std::size_t page, std::size_t pages)
 {
 	return pages > 1 ? "Devices " + std::to_string(page + 1) + "/" + std::to_string(pages) : "Devices";
+}
+
+namespace
+{
+	std::string section_range(const std::vector<std::uint8_t> &sections)
+	{
+		if (sections.empty())
+		{
+			return "";
+		}
+		const auto [low, high] = std::minmax_element(sections.begin(), sections.end());
+		return (*low == *high) ? std::to_string(*low + 1) : std::to_string(*low + 1) + "-" + std::to_string(*high + 1);
+	}
+} // namespace
+
+BoomRowsLayout layout_boom_rows(const std::vector<BoomInput> &booms, const std::vector<CellGeometry> &geometry, std::uint16_t barWidth, std::uint16_t areaHeight)
+{
+	BoomRowsLayout layout;
+	layout.booms = (std::min)(booms.size(), MAX_BOOM_ROWS);
+	if (0 == layout.booms)
+	{
+		return layout;
+	}
+
+	// To scale when every shown section has an offset and a width
+	std::int64_t left = 0;
+	std::int64_t right = 0;
+	bool toScale = true;
+	bool first = true;
+	std::optional<std::int32_t> firstWidth;
+	for (std::size_t b = 0; b < layout.booms && toScale; ++b)
+	{
+		for (const std::uint8_t i : booms[b].sections)
+		{
+			if (i >= geometry.size() || !geometry[i].yOffset_mm || !geometry[i].width_mm || *geometry[i].width_mm <= 0)
+			{
+				toScale = false;
+				break;
+			}
+			const std::int64_t l = static_cast<std::int64_t>(*geometry[i].yOffset_mm) * 2 - *geometry[i].width_mm;
+			const std::int64_t r = static_cast<std::int64_t>(*geometry[i].yOffset_mm) * 2 + *geometry[i].width_mm;
+			left = first ? l : (std::min)(left, l);
+			right = first ? r : (std::max)(right, r);
+			first = false;
+			layout.unequalWidths = layout.unequalWidths || (firstWidth && *firstWidth != *geometry[i].width_mm);
+			firstWidth = firstWidth ? firstWidth : geometry[i].width_mm;
+		}
+	}
+	toScale = toScale && !first && right > left;
+	layout.toScale = toScale;
+	layout.unequalWidths = toScale && layout.unequalWidths;
+
+	// Booms in a row: one after the other at the same known fore/aft offset, side by side without overlapping (a
+	// spreader's halves). Dispensers over one strip share an offset too, but overlap, so they keep a row each.
+	const auto spanOf = [&](std::size_t b) {
+		std::pair<std::int64_t, std::int64_t> span{ 0, 0 };
+		bool any = false;
+		for (const std::uint8_t i : booms[b].sections)
+		{
+			const std::int64_t l = static_cast<std::int64_t>(*geometry[i].yOffset_mm) * 2 - *geometry[i].width_mm;
+			const std::int64_t r = static_cast<std::int64_t>(*geometry[i].yOffset_mm) * 2 + *geometry[i].width_mm;
+			span = any ? std::make_pair((std::min)(span.first, l), (std::max)(span.second, r)) : std::make_pair(l, r);
+			any = true;
+		}
+		return span;
+	};
+	std::vector<std::vector<std::size_t>> rows;
+	for (std::size_t b = 0; b < layout.booms; ++b)
+	{
+		const auto &x = booms[b].xOffset_mm;
+		bool joins = toScale && !rows.empty() && x && booms[rows.back().back()].xOffset_mm == x && !booms[b].sections.empty();
+		for (std::size_t k = 0; joins && k < rows.back().size(); ++k)
+		{
+			const auto a = spanOf(rows.back()[k]);
+			const auto c = spanOf(b);
+			joins = (c.second <= a.first) || (c.first >= a.second);
+		}
+		if (joins)
+		{
+			rows.back().push_back(b);
+		}
+		else
+		{
+			rows.push_back({ b });
+		}
+	}
+
+	// What does not fit is left out, and counted for the warning
+	if (rows.size() > MAX_BOOM_ROW_LINES)
+	{
+		rows.resize(MAX_BOOM_ROW_LINES);
+	}
+	layout.booms = 0;
+	for (const auto &row : rows)
+	{
+		layout.booms += row.size();
+	}
+
+	constexpr int LABEL = 15;
+	constexpr int SPACING = 4;
+	const int pitch = (std::min)(48, areaHeight / static_cast<int>(rows.size()));
+	const bool labelled = pitch >= 30;
+	layout.height = static_cast<std::uint16_t>((std::max)(pitch - (labelled ? LABEL : 0) - SPACING, 2));
+
+	for (std::size_t row = 0; row < rows.size(); ++row)
+	{
+		const auto top = static_cast<std::int16_t>(row * pitch);
+		const auto cellsY = static_cast<std::int16_t>(top + (labelled ? LABEL : 0));
+		layout.rowY.push_back(cellsY);
+		std::size_t rowSections = 0;
+		for (const std::size_t b : rows[row])
+		{
+			rowSections += booms[b].sections.size();
+		}
+		const std::int64_t gap = rowSections > 16 ? 1 : 3;
+
+		struct Span
+		{
+			std::size_t boom;
+			std::int64_t from;
+			std::int64_t to;
+		};
+		std::vector<Span> spans;
+		std::size_t n = 0;
+		for (const std::size_t b : rows[row])
+		{
+			Span span{ b, barWidth, 0 };
+			for (const std::uint8_t section : booms[b].sections)
+			{
+				if (layout.cells.size() >= MAX_UI_SECTIONS)
+				{
+					break;
+				}
+				std::int64_t x0;
+				std::int64_t x1;
+				if (toScale)
+				{
+					// Doubled millimetres keep the half widths exact
+					const std::int64_t l = static_cast<std::int64_t>(*geometry[section].yOffset_mm) * 2 - *geometry[section].width_mm;
+					const std::int64_t r = static_cast<std::int64_t>(*geometry[section].yOffset_mm) * 2 + *geometry[section].width_mm;
+					x0 = ((l - left) * barWidth + (right - left) / 2) / (right - left);
+					x1 = ((r - left) * barWidth + (right - left) / 2) / (right - left);
+				}
+				else
+				{
+					x0 = static_cast<std::int64_t>(n) * barWidth / static_cast<std::int64_t>(rowSections);
+					x1 = static_cast<std::int64_t>(n + 1) * barWidth / static_cast<std::int64_t>(rowSections);
+				}
+				++n;
+				BoomCell cell;
+				cell.section = section;
+				cell.x = static_cast<std::int16_t>(x0 + (gap > 1 ? 1 : 0));
+				cell.y = cellsY;
+				cell.width = static_cast<std::uint16_t>((std::max)(x1 - x0 - gap, static_cast<std::int64_t>(2)));
+				layout.cells.push_back(cell);
+				span.from = (std::min)(span.from, static_cast<std::int64_t>(cell.x));
+				span.to = (std::max)(span.to, static_cast<std::int64_t>(cell.x + cell.width));
+			}
+			if (span.to > span.from)
+			{
+				spans.push_back(span);
+			}
+		}
+		// Left to right, whatever order the DDOP lists them in
+		std::sort(spans.begin(), spans.end(), [](const Span &a, const Span &b) { return a.from < b.from; });
+		for (std::size_t k = 0; k < spans.size(); ++k)
+		{
+			if (labelled)
+			{
+				// The label may run on over the gap to the next boom
+				const std::int64_t room = ((k + 1 < spans.size()) ? spans[k + 1].from - 4 : static_cast<std::int64_t>(barWidth)) - spans[k].from;
+				const auto chars = static_cast<std::size_t>((std::max)(room, static_cast<std::int64_t>(0)) / BOOM_LABEL_CHAR_WIDTH);
+				const auto &boom = booms[spans[k].boom];
+				std::string text = boom.label + " " + section_range(boom.sections);
+				if (text.size() > chars)
+				{
+					text = boom.label.substr(0, chars);
+				}
+				layout.labels.push_back({ text, static_cast<std::int16_t>(spans[k].from), top });
+			}
+			if (k > 0)
+			{
+				const auto x = static_cast<std::int16_t>((spans[k - 1].to + spans[k].from) / 2 - 1);
+				layout.separators.push_back({ x, top, static_cast<std::uint16_t>(cellsY - top + layout.height) });
+			}
+		}
+	}
+
+	std::size_t total = 0;
+	for (const auto &boom : booms)
+	{
+		total += boom.sections.size();
+	}
+	layout.hiddenSections = total - (std::min)(total, layout.cells.size());
+
+	for (std::size_t row = 0; row + 1 < rows.size(); ++row)
+	{
+		const auto &a = booms[rows[row].front()].xOffset_mm;
+		const auto &b = booms[rows[row + 1].front()].xOffset_mm;
+		BoomGap gapText;
+		gapText.text = (a && b && *a != *b) ? format_metres(std::abs(*a - *b)) : "";
+		// Between this row's cells and the next row's
+		gapText.y = static_cast<std::int16_t>((layout.rowY[row] + layout.height + layout.rowY[row + 1]) / 2 - 7);
+		layout.gaps.push_back(gapText);
+	}
+	return layout;
+}
+
+std::string hidden_sections_text(std::size_t hidden, std::size_t total)
+{
+	if (0 == hidden)
+	{
+		return "";
+	}
+	return "Some sections are hidden: " + std::to_string(total - (std::min)(hidden, total)) + " of " + std::to_string(total) + " shown";
+}
+
+std::int16_t mount_side_offset(std::int32_t sideShiftMm)
+{
+	constexpr std::int32_t MAX = 8;
+	constexpr std::int32_t MIN = 3;
+	if (std::abs(sideShiftMm) < 50)
+	{
+		return 0;
+	}
+	const std::int32_t px = (std::clamp)(std::abs(sideShiftMm) / 100, MIN, MAX);
+	return static_cast<std::int16_t>(sideShiftMm > 0 ? px : -px);
+}
+
+MountKind mount_kind(std::optional<std::int32_t> connectorType, std::optional<std::int32_t> hitchToBoomMm)
+{
+	// DDI 157: 1 drawbar, 4 hitch hook, 5 clevis, 6 piton, 7 CUNA, 8 ball, 10 pivot wagon hitch are towed;
+	// 2 and 3 are the three-point hitch, 0 unknown, 9 self-propelled
+	if (connectorType)
+	{
+		switch (*connectorType)
+		{
+			case 1:
+			case 4:
+			case 5:
+			case 6:
+			case 7:
+			case 8:
+			case 10:
+				return MountKind::Trailed;
+			default:
+				break;
+		}
+	}
+	return (hitchToBoomMm && *hitchToBoomMm > 0) ? MountKind::Front : MountKind::Rear;
+}
+
+MountLayout layout_mount(MountKind kind, std::optional<std::int32_t> hitchToBoomMm, std::optional<std::int32_t> hitchToWheelMm)
+{
+	constexpr std::int16_t TRACTOR = 56;
+	constexpr std::int16_t BOX = 36;
+	constexpr auto HITCH = static_cast<std::int16_t>(MOUNT_HITCH_WIDTH);
+	constexpr std::int16_t GAP = 4;
+	constexpr auto WIDTH = static_cast<std::int16_t>(MOUNT_DIAGRAM_WIDTH);
+	const std::string distance = hitchToBoomMm ? format_metres(std::abs(*hitchToBoomMm)) : "";
+	MountLayout layout;
+	switch (kind)
+	{
+		case MountKind::Front:
+			layout.boxX = 0;
+			layout.tractorX = WIDTH - TRACTOR;
+			layout.line1X = BOX + GAP;
+			layout.line1Width = static_cast<std::uint16_t>(layout.tractorX - GAP - layout.line1X);
+			layout.text1 = distance;
+			break;
+		case MountKind::Rear:
+			layout.tractorX = 0;
+			layout.boxX = WIDTH - BOX;
+			layout.line1X = TRACTOR + GAP;
+			layout.line1Width = static_cast<std::uint16_t>(layout.boxX - GAP - layout.line1X);
+			layout.text1 = distance;
+			break;
+		case MountKind::Trailed:
+		{
+			layout.tractorX = 0;
+			layout.boxX = WIDTH - BOX;
+			layout.line1X = TRACTOR + GAP;
+			const bool wheel = hitchToBoomMm && hitchToWheelMm && std::abs(*hitchToWheelMm) < std::abs(*hitchToBoomMm);
+			// With a wheel the first line is short, so the two distances after the hitch each get a text's width
+			const auto hitchX = static_cast<std::int16_t>(layout.line1X + (wheel ? 20 : 60));
+			layout.hitchX = hitchX;
+			layout.line1Width = static_cast<std::uint16_t>(hitchX - GAP - layout.line1X);
+			layout.line2X = static_cast<std::int16_t>(hitchX + HITCH + GAP);
+			if (!wheel)
+			{
+				layout.line2Width = static_cast<std::uint16_t>(layout.boxX - GAP - layout.line2X);
+				layout.text2 = distance;
+				break;
+			}
+			constexpr auto WHEEL = static_cast<std::int16_t>(MOUNT_WHEEL_WIDTH);
+			const auto room = static_cast<std::int16_t>(layout.boxX - GAP - layout.line2X - 2 * GAP - WHEEL);
+			layout.line2Width = static_cast<std::uint16_t>(room / 2);
+			layout.wheelX = static_cast<std::int16_t>(layout.line2X + layout.line2Width + GAP);
+			layout.line3X = static_cast<std::int16_t>(*layout.wheelX + WHEEL + GAP);
+			layout.line3Width = static_cast<std::uint16_t>(layout.boxX - GAP - layout.line3X);
+			layout.text2 = format_metres(std::abs(*hitchToWheelMm));
+			layout.text3 = format_metres(std::abs(*hitchToBoomMm) - std::abs(*hitchToWheelMm));
+			break;
+		}
+	}
+	return layout;
 }
