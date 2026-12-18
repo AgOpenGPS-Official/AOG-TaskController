@@ -3263,6 +3263,29 @@ TEST(SectionElements, ConditionReportedOnTheDeviceKeepsTheSectionElements)
 	EXPECT_EQ(7, state.get_element_number_for_section(2)) << "a section without its own element takes the reporting boom";
 }
 
+// A section's Y offset or width that the DDOP gives as a fixed value is not overridden by an answer to a
+// request (the virtual implement answers 0 to every request)
+TEST(SectionGeometry, FixedValuesWinOverAnswers)
+{
+	ClientState state;
+	state.set_number_of_sections(2);
+	state.set_section_elements({ 6, 7 });
+	std::vector<section_layout::SectionGeometry> fixed(2);
+	fixed[0].yOffset_mm = -5999;
+	fixed[0].width_mm = 6000;
+	state.set_section_geometry(fixed);
+
+	EXPECT_FALSE(state.set_section_geometry_value(6, 135, 0));
+	EXPECT_FALSE(state.set_section_geometry_value(6, 67, 0));
+	EXPECT_EQ(-5999, state.get_section_geometry()[0].yOffset_mm);
+	EXPECT_EQ(6000, state.get_section_geometry()[0].width_mm);
+
+	EXPECT_TRUE(state.set_section_geometry_value(7, 135, 1));
+	EXPECT_TRUE(state.set_section_geometry_value(7, 67, 6000));
+	EXPECT_EQ(1, state.get_section_geometry()[1].yOffset_mm) << "what the DDOP leaves out comes from the answers";
+	EXPECT_EQ(6000, state.get_section_geometry()[1].width_mm);
+}
+
 // ISO 11783-10 6.8 b): the next request goes only after the answer to the previous one
 TEST(GeometryRequests, OneRequestAtATime)
 {

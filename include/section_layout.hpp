@@ -26,6 +26,7 @@ namespace section_layout
 		std::uint16_t elementNumber = 0; ///< Element carrying the condensed DDIs
 		std::uint8_t firstSection = 0; ///< Index of its first section in the TC's flat section list
 		std::uint8_t count = 0; ///< Number of consecutive sections it owns
+		bool hasSetpointWorkState = false; ///< Whether the element has a settable DDI 289 (Setpoint Work State) of its own
 	};
 
 	/// @brief Whether an element links a process data object with a DDI in [firstDdi, lastDdi]

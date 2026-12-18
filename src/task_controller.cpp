@@ -297,6 +297,17 @@ std::uint8_t ClientState::get_section_actual_state(std::uint8_t section) const
 	return SectionState::NOT_INSTALLED;
 }
 
+bool ClientState::update_owner_setpoint_work_state(std::uint16_t elementNumber, bool on)
+{
+	const auto found = ownerSetpointWorkStates.find(elementNumber);
+	if ((found != ownerSetpointWorkStates.end()) && (found->second == on))
+	{
+		return false;
+	}
+	ownerSetpointWorkStates[elementNumber] = on;
+	return true;
+}
+
 bool ClientState::is_any_section_setpoint_on() const
 {
 	for (std::uint8_t state : sectionSetpointStates)
@@ -704,8 +715,18 @@ bool ClientState::set_section_geometry_value(std::uint16_t elementNumber, std::u
 		{
 			continue;
 		}
+		const bool isOffset = (ddi == static_cast<std::uint16_t>(isobus::DataDescriptionIndex::DeviceElementOffsetY));
+		if (i < fixedSectionGeometry.size())
+		{
+			// A fixed value in the DDOP wins over an answer to a request
+			const auto &fixed = fixedSectionGeometry[i];
+			if (isOffset ? fixed.yOffset_mm.has_value() : fixed.width_mm.has_value())
+			{
+				return false;
+			}
+		}
 		auto &geometry = sectionGeometry[i];
-		std::optional<std::int32_t> &target = (ddi == static_cast<std::uint16_t>(isobus::DataDescriptionIndex::DeviceElementOffsetY)) ? geometry.yOffset_mm : geometry.width_mm;
+		std::optional<std::int32_t> &target = isOffset ? geometry.yOffset_mm : geometry.width_mm;
 		if (target == value)
 		{
 			return false;
@@ -723,6 +744,7 @@ const std::vector<section_layout::SectionGeometry> &ClientState::get_section_geo
 
 void ClientState::set_section_geometry(std::vector<section_layout::SectionGeometry> geometry)
 {
+	fixedSectionGeometry = geometry;
 	sectionGeometry = std::move(geometry);
 }
 
@@ -1230,12 +1252,31 @@ bool MyTCServer::activate_object_pool(std::shared_ptr<isobus::ControlFunction> p
 			const auto lastDdi = static_cast<std::uint16_t>(hasCondensedSetpoint ? isobus::DataDescriptionIndex::SetpointCondensedWorkState241_256 : isobus::DataDescriptionIndex::ActualCondensedWorkState241_256);
 			// DDI 161 is only a command target where it is settable; a read-only one just reports
 			auto owners = section_layout::resolve_condensed_owners(state.get_pool(), element_hierarchy::build_parent_map(state.get_pool()), sectionElementNumbers, firstDdi, lastDdi, !hasCondensedSetpoint);
+			// A boom with its own DDI 289 gets its own work state; otherwise only the element DDI 289 maps to gets one
+			for (auto &owner : owners)
+			{
+				for (std::uint16_t i = 0; i < state.get_pool().size(); i++)
+				{
+					auto object = state.get_pool().get_object_by_index(i);
+					if (object && (object->get_object_type() == isobus::task_controller_object::ObjectTypes::DeviceElement))
+					{
+						const auto element = std::static_pointer_cast<isobus::task_controller_object::DeviceElementObject>(object);
+						if (element->get_element_number() == owner.elementNumber)
+						{
+							const auto workState = static_cast<std::uint16_t>(isobus::DataDescriptionIndex::SetpointWorkState);
+							owner.hasSetpointWorkState = section_layout::element_links_ddi(state.get_pool(), *element, workState, workState, true);
+							break;
+						}
+					}
+				}
+			}
 			if (owners.size() > 1)
 			{
 				log("TC Server") << "Sections are split over " << owners.size() << " elements with their own condensed DDIs:" << std::endl;
 				for (const auto &owner : owners)
 				{
-					log() << "  Element " << owner.elementNumber << ": sections " << (owner.firstSection + 1) << "-" << (owner.firstSection + owner.count) << std::endl;
+					log() << "  Element " << owner.elementNumber << ": sections " << (owner.firstSection + 1) << "-" << (owner.firstSection + owner.count)
+					      << (owner.hasSetpointWorkState ? ", own DDI 289" : "") << std::endl;
 				}
 			}
 			state.set_condensed_owners(std::move(owners), firstDdi);
@@ -4861,7 +4902,31 @@ void MyTCServer::send_owner_section_setpoint_states(std::shared_ptr<isobus::Cont
 	}
 
 	const bool setpointWorkState = state.is_any_section_setpoint_on();
-	if ((forceWorkState || (state.get_setpoint_work_state() != setpointWorkState)) && state.has_element_number_for_ddi(isobus::DataDescriptionIndex::SetpointWorkState))
+	// Each boom with its own DDI 289 gets its own work state: on while any of its sections is. Sending DDI 289
+	// to one element only would leave the other booms' work state (DDI 141) off, and their sections with it.
+	bool ownWorkStates = false;
+	for (const auto &owner : state.get_condensed_owners())
+	{
+		if (!owner.hasSetpointWorkState)
+		{
+			continue;
+		}
+		ownWorkStates = true;
+		bool ownerOn = false;
+		for (std::uint8_t i = 0; i < owner.count; i++)
+		{
+			ownerOn = ownerOn || (state.get_section_setpoint_state(owner.firstSection + i) == SectionState::ON);
+		}
+		if (state.update_owner_setpoint_work_state(owner.elementNumber, ownerOn) || forceWorkState)
+		{
+			send_set_value(client, static_cast<std::uint16_t>(isobus::DataDescriptionIndex::SetpointWorkState), owner.elementNumber, ownerOn ? 1 : 0);
+		}
+	}
+	if (ownWorkStates)
+	{
+		state.set_setpoint_work_state(setpointWorkState);
+	}
+	else if ((forceWorkState || (state.get_setpoint_work_state() != setpointWorkState)) && state.has_element_number_for_ddi(isobus::DataDescriptionIndex::SetpointWorkState))
 	{
 		send_set_value(client, static_cast<std::uint16_t>(isobus::DataDescriptionIndex::SetpointWorkState), state.get_element_number_for_ddi(isobus::DataDescriptionIndex::SetpointWorkState), setpointWorkState ? 1 : 0);
 		state.set_setpoint_work_state(setpointWorkState);

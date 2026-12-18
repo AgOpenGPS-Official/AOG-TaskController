@@ -291,6 +291,8 @@ public:
 	void note_section_reported_by(std::uint8_t section, std::uint16_t elementNumber);
 	bool try_get_section_for_element(std::uint16_t elementNumber, std::uint8_t &section) const;
 	bool is_any_section_setpoint_on() const;
+	/// @brief Records the DDI 289 value for one boom. True if it differs from the last one recorded (or none was).
+	bool update_owner_setpoint_work_state(std::uint16_t elementNumber, bool on);
 	/// @brief A section reports on, or the implement's actual work state is on: a change of rate source is refused
 	bool is_applying() const;
 	bool get_setpoint_work_state() const;
@@ -417,6 +419,7 @@ public:
 	/// @brief Stores a Y offset or width that a section reported (DDI 135 / 67 / 70 / 68). True if it changed.
 	bool set_section_geometry_value(std::uint16_t elementNumber, std::uint16_t ddi, std::int32_t value);
 	const std::vector<section_layout::SectionGeometry> &get_section_geometry() const;
+	/// @brief The geometry the DDOP gives as fixed values; answers to requests only fill in what it leaves out
 	void set_section_geometry(std::vector<section_layout::SectionGeometry> geometry);
 	/// @brief Sets which AOG section drives each implement section (identity until geometry says otherwise)
 	void set_aog_section_map(const section_layout::AogSectionMap &map);
@@ -465,9 +468,11 @@ private:
 	std::vector<section_layout::CondensedOwner> condensedOwners; ///< One per boom with its own condensed DDIs
 	std::uint16_t condensedSetpointBaseDdi = 0; ///< First DDI of the condensed setpoint range the owners use
 	std::map<std::uint16_t, bool> elementSectionControlStates; ///< DDI 160 as reported per element
+	std::map<std::uint16_t, bool> ownerSetpointWorkStates; ///< DDI 289 as last sent to each boom that has its own
 	std::vector<std::uint16_t> sectionControlStateElements; ///< Elements declaring DDI 160
 	std::vector<std::uint16_t> sectionElements; ///< Flat section index -> section element number (from the geometry)
 	std::vector<section_layout::SectionGeometry> sectionGeometry; ///< Lateral position per section, filled from the DDOP and requests
+	std::vector<section_layout::SectionGeometry> fixedSectionGeometry; ///< The values of sectionGeometry the DDOP gives as fixed values; requests don't override them
 	section_layout::AogSectionMap aogSectionMap; ///< Implement section -> AOG section
 	section_layout::AogSectionMap proposedAogSectionMap; ///< What the geometry gives; logged when it changes
 	std::vector<RateElement> rateElements; ///< Elements with a settable rate DDI (an element may appear more than once)
