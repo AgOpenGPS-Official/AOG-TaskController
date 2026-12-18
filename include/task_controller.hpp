@@ -15,6 +15,7 @@
 #include "isobus/isobus/isobus_device_descriptor_object_pool.hpp"
 #include "isobus/isobus/isobus_standard_data_description_indices.hpp"
 #include "isobus/isobus/isobus_task_controller_server.hpp"
+#include "section_layout.hpp"
 
 #include <array>
 #include <cstdint>
@@ -290,6 +291,8 @@ public:
 	void note_section_reported_by(std::uint8_t section, std::uint16_t elementNumber);
 	bool try_get_section_for_element(std::uint16_t elementNumber, std::uint8_t &section) const;
 	bool is_any_section_setpoint_on() const;
+	/// @brief Records the DDI 289 value for one boom. True if it differs from the last one recorded (or none was).
+	bool update_owner_setpoint_work_state(std::uint16_t elementNumber, bool on);
 	/// @brief A section reports on, or the implement's actual work state is on: a change of rate source is refused
 	bool is_applying() const;
 	bool get_setpoint_work_state() const;
@@ -396,6 +399,39 @@ public:
 	bool is_track_negotiation_complete() const;
 	void set_track_negotiation_complete(bool complete);
 
+	/// @brief Elements carrying the condensed setpoint/actual DDIs, one per boom. Two or more means each boom
+	/// numbers its own sections and gets its own setpoint and DDI 160; zero or one keeps the single-element path.
+	void set_condensed_owners(std::vector<section_layout::CondensedOwner> owners, std::uint16_t setpointBaseDdi);
+	const std::vector<section_layout::CondensedOwner> &get_condensed_owners() const;
+	bool has_multiple_condensed_owners() const;
+	std::uint16_t get_condensed_setpoint_base_ddi() const; ///< DDI 290, or DDI 161 for the settable-actual method
+	/// @brief Maps an owner element's local condensed section to the flat section index. False if unknown.
+	bool try_get_owned_section(std::uint16_t ownerElement, std::uint8_t localSection, std::uint8_t &section) const;
+	/// @brief Records one element's DDI 160 report; with several owners, automatic while any element is automatic
+	void set_element_section_control_state(std::uint16_t elementNumber, bool enabled);
+	/// @brief Elements that declare DDI 160 (Section Control State)
+	void add_section_control_state_element(std::uint16_t elementNumber);
+	const std::vector<std::uint16_t> &get_section_control_state_elements() const;
+
+	/// @brief Section element numbers in flat section order, as found in the DDOP geometry
+	void set_section_elements(const std::vector<std::uint16_t> &elements);
+	const std::vector<std::uint16_t> &get_section_elements() const;
+	/// @brief Stores a Y offset or width that a section reported (DDI 135 / 67 / 70 / 68). True if it changed.
+	bool set_section_geometry_value(std::uint16_t elementNumber, std::uint16_t ddi, std::int32_t value);
+	const std::vector<section_layout::SectionGeometry> &get_section_geometry() const;
+	/// @brief The geometry the DDOP gives as fixed values; answers to requests only fill in what it leaves out
+	void set_section_geometry(std::vector<section_layout::SectionGeometry> geometry);
+	/// @brief Sets which AOG section drives each implement section (identity until geometry says otherwise)
+	void set_aog_section_map(const section_layout::AogSectionMap &map);
+	const section_layout::AogSectionMap &get_aog_section_map() const;
+	/// @brief The grouping the geometry gives, whether or not it is applied (for the log)
+	void set_proposed_aog_section_map(const section_layout::AogSectionMap &map);
+	const section_layout::AogSectionMap &get_proposed_aog_section_map() const;
+	std::uint8_t get_aog_section_for_section(std::uint8_t section) const;
+	std::uint8_t get_number_of_aog_sections() const;
+	/// @brief Whether any implement section in this AOG section is on
+	bool is_aog_section_on(std::uint8_t aogSection) const;
+
 private:
 	isobus::DeviceDescriptorObjectPool pool; ///< The device descriptor object pool (DDOP) for the TC
 	bool areMeasurementCommandsSent = false; ///< Whether or not the measurement commands have been sent
@@ -429,6 +465,16 @@ private:
 	std::optional<std::int32_t> writtenTrackControlLevel; ///< The level last written to DDI 506; written again when the answer to DDI 505 changes
 	bool trackNegotiationComplete = false; ///< Whether the implement confirmed the level written to DDI 506
 	bool trackControlDdisMapped = false; ///< Whether DDI 505/506/515 were mapped and subscribed to; independent of sections
+	std::vector<section_layout::CondensedOwner> condensedOwners; ///< One per boom with its own condensed DDIs
+	std::uint16_t condensedSetpointBaseDdi = 0; ///< First DDI of the condensed setpoint range the owners use
+	std::map<std::uint16_t, bool> elementSectionControlStates; ///< DDI 160 as reported per element
+	std::map<std::uint16_t, bool> ownerSetpointWorkStates; ///< DDI 289 as last sent to each boom that has its own
+	std::vector<std::uint16_t> sectionControlStateElements; ///< Elements declaring DDI 160
+	std::vector<std::uint16_t> sectionElements; ///< Flat section index -> section element number (from the geometry)
+	std::vector<section_layout::SectionGeometry> sectionGeometry; ///< Lateral position per section, filled from the DDOP and requests
+	std::vector<section_layout::SectionGeometry> fixedSectionGeometry; ///< The values of sectionGeometry the DDOP gives as fixed values; requests don't override them
+	section_layout::AogSectionMap aogSectionMap; ///< Implement section -> AOG section
+	section_layout::AogSectionMap proposedAogSectionMap; ///< What the geometry gives; logged when it changes
 	std::vector<RateElement> rateElements; ///< Elements with a settable rate DDI (an element may appear more than once)
 	std::map<std::uint16_t, RxGroup> rxGroups; ///< DDI 158 groups, by the element that has the 158
 	std::map<std::uint16_t, SourceGroup> sourceGroups; ///< DDI 287 groups, by the element that has the 287
@@ -492,6 +538,9 @@ public:
 	void send_geometry_values(std::shared_ptr<isobus::ControlFunction> client, ClientState &state);
 	void update_section_states(std::vector<bool> &sectionStates);
 	void update_section_control_enabled(bool enabled);
+
+	/// @brief Whether sections that cover the same strip (same Y offset and width) share one AOG section (settings: groupOverlappingSections)
+	void set_group_overlapping_sections(bool enabled);
 
 	/// @brief Commands every section off on every client in automatic. Clients in manual are left alone.
 	/// @details AOG's next section demand turns sections on again.
@@ -720,6 +769,10 @@ private:
 	/// @brief Maps DDI 505/506/515 to their elements and subscribes to them. Caller must hold clientsMutex.
 	void map_track_control_ddis(std::shared_ptr<isobus::ControlFunction> client, ClientState &state);
 	void send_section_setpoint_states(std::shared_ptr<isobus::ControlFunction> client, std::uint8_t ddiOffset, bool forceWorkState = false);
+	/// @brief Sends each condensed owner its own setpoint, sections numbered within that owner
+	void send_owner_section_setpoint_states(std::shared_ptr<isobus::ControlFunction> client, bool forceWorkState = false);
+	/// @brief Recomputes which AOG section drives each implement section from the known geometry, and logs a change
+	void update_aog_section_map(std::shared_ptr<isobus::ControlFunction> client, ClientState &state);
 	void send_section_control_state(std::shared_ptr<isobus::ControlFunction> client, bool enabled);
 	/// @brief Sets the local auto/manual flag and commands DDI 160 if the client supports it, and DDI 515 through
 	/// apply_track_control_state(). Caller must hold clientsMutex.
@@ -735,6 +788,7 @@ private:
 
 	std::map<std::shared_ptr<isobus::ControlFunction>, ClientState> clients;
 	std::map<std::shared_ptr<isobus::ControlFunction>, std::deque<std::vector<std::uint8_t>>> uploadedPools;
+	bool groupOverlappingSections = false; ///< Guarded by clientsMutex
 	bool quiet = false; ///< See set_quiet(). Guarded by clientsMutex
 	bool lastTaskTotalsActive = false; ///< The task totals active bit last seen. Guarded by clientsMutex
 	std::optional<std::uint32_t> statusSentBeforeTotalsChange; ///< The stack's last TC Status time when the bit changed; once a newer one went out, the implements have seen the change. Guarded by clientsMutex
