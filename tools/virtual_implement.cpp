@@ -47,6 +47,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <utility>
@@ -63,6 +64,14 @@ namespace
 	constexpr std::int32_t FAN_REVOLUTIONS_PER_SECOND = 70; ///< 4200 1/min
 	constexpr std::uint32_t FIRST_IDENTITY = 0x1A0000; ///< identity numbers of the virtual implements count up from here
 	std::chrono::milliseconds sectionDelay{ 500 }; ///< How long sections and the work state take to follow a setpoint
+
+	// One whole line at a time: the stack's thread and the main loop both print
+	std::mutex printMutex;
+	void print_line(const std::string &line)
+	{
+		std::lock_guard<std::mutex> lock(printMutex);
+		std::cout << line << std::endl;
+	}
 
 	std::atomic<bool> running{ true };
 
@@ -158,7 +167,7 @@ namespace
 			implement->values[{ element, ddi }] = value;
 			if (changed)
 			{
-				std::cout << "[" << implement->label << "] element " << element << " DDI " << ddi << " = " << value << std::endl;
+				print_line((std::ostringstream() << "[" << implement->label << "] element " << element << " DDI " << ddi << " = " << value).str());
 			}
 			const auto due = std::chrono::steady_clock::now() + sectionDelay;
 			if (static_cast<std::uint16_t>(DDI::SectionControlState) == ddi)
@@ -194,7 +203,7 @@ namespace
 				}
 				else if (changed)
 				{
-					std::cout << "[" << implement->label << "] element " << element << " is in manual: section setpoint not followed" << std::endl;
+					print_line((std::ostringstream() << "[" << implement->label << "] element " << element << " is in manual: section setpoint not followed").str());
 				}
 			}
 			else if (delayed)
@@ -241,7 +250,7 @@ namespace
 				if (implement.values[it->first] != it->second.first)
 				{
 					implement.values[it->first] = it->second.first;
-					std::cout << "[" << implement.label << "] element " << it->first.first << " DDI " << it->first.second << " now " << it->second.first << std::endl;
+					print_line((std::ostringstream() << "[" << implement.label << "] element " << it->first.first << " DDI " << it->first.second << " now " << it->second.first).str());
 				}
 				report.push_back(it->first);
 				it = implement.pending.erase(it);
@@ -575,7 +584,7 @@ int main(int argc, char **argv)
 		implement->client->add_request_value_callback(on_request_value, implement.get());
 		implement->client->add_value_command_callback(on_value_command, implement.get());
 		implement->client->initialize(true);
-		std::cout << "[" << implement->label << "] NAME " << std::hex << implement->name.get_full_name() << std::dec << ", waiting for a task controller" << std::endl;
+		print_line((std::ostringstream() << "[" << implement->label << "] NAME " << std::hex << implement->name.get_full_name() << std::dec << ", waiting for a task controller").str());
 	}
 
 	std::vector<isobus::TaskControllerClient::StateMachineState> shown(implements.size(), isobus::TaskControllerClient::StateMachineState::Disconnected);
@@ -591,7 +600,7 @@ int main(int argc, char **argv)
 			if (state != shown[i])
 			{
 				shown[i] = state;
-				std::cout << "[" << implements[i]->label << "] address " << static_cast<int>(implements[i]->cf->get_address()) << ", state " << static_cast<int>(state) << (implements[i]->client->get_is_connected() ? " (connected)" : "") << std::endl;
+				print_line((std::ostringstream() << "[" << implements[i]->label << "] address " << static_cast<int>(implements[i]->cf->get_address()) << ", state " << static_cast<int>(state) << (implements[i]->client->get_is_connected() ? " (connected)" : "")).str());
 			}
 		}
 		std::this_thread::sleep_for(std::chrono::milliseconds(50));
