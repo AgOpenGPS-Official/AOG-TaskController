@@ -988,8 +988,11 @@ void Application::update_vt_sections(const UiStatus &status, ClientState *implem
 			const std::int32_t sectionWidth = implement->get_section_width_mm(i);
 			if (sectionY && sectionWidth > 0)
 			{
-				left = (std::min)(left.value_or(*sectionY * 2LL - sectionWidth), *sectionY * 2LL - sectionWidth);
-				right = (std::max)(right.value_or(*sectionY * 2LL + sectionWidth), *sectionY * 2LL + sectionWidth);
+				// Doubled to keep the half widths whole; std::int64_t is long on Linux, so 2LL would not match it
+				const std::int64_t sectionLeft = std::int64_t{ *sectionY } * 2 - sectionWidth;
+				const std::int64_t sectionRight = std::int64_t{ *sectionY } * 2 + sectionWidth;
+				left = (std::min)(left.value_or(sectionLeft), sectionLeft);
+				right = (std::max)(right.value_or(sectionRight), sectionRight);
 			}
 			else
 			{
