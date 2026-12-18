@@ -39,16 +39,35 @@ namespace
 	constexpr std::uint8_t LINE_ATTRIBUTE = 1;
 	constexpr std::uint32_t RATE_REFUSAL_MS = 5000;
 	constexpr const char *VT_VERSIONS[] = { "2", "3", "4", "5", "6" };
+	constexpr std::uint16_t BOOM_CELLS_X = 46; ///< Where the cells start in BoomRows, right of the distances between the rows
+	constexpr std::uint16_t BOOM_CELLS_WIDTH = 399;
+	constexpr std::uint16_t BOOM_ROWS_HEIGHT = 96;
 
 	std::string subnet_text(const std::array<std::uint8_t, 3> &subnet)
 	{
 		return std::to_string(subnet[0]) + "." + std::to_string(subnet[1]) + "." + std::to_string(subnet[2]);
 	}
 
-	ClientMap::iterator shown_implement(ClientMap &clients)
+	/// @returns the implements with sections, in address order
+	std::vector<ClientMap::iterator> implements_with_sections(ClientMap &clients)
 	{
-		const auto withSections = std::find_if(clients.begin(), clients.end(), [](const auto &client) { return client.second.get_number_of_sections() > 0; });
-		return withSections != clients.end() ? withSections : clients.begin();
+		std::vector<ClientMap::iterator> found;
+		for (auto client = clients.begin(); client != clients.end(); ++client)
+		{
+			if (client->second.get_number_of_sections() > 0)
+			{
+				found.push_back(client);
+			}
+		}
+		std::sort(found.begin(), found.end(), [](const auto &a, const auto &b) { return a->first->get_address() < b->first->get_address(); });
+		return found;
+	}
+
+	/// @returns the implement the Sections page and Home show: the page-th one with sections
+	ClientMap::iterator shown_implement(ClientMap &clients, std::size_t page)
+	{
+		const auto withSections = implements_with_sections(clients);
+		return withSections.empty() ? clients.begin() : withSections[page % withSections.size()];
 	}
 
 	std::shared_ptr<isobus::task_controller_object::DeviceElementObject> first_element(isobus::DeviceDescriptorObjectPool &pool, isobus::task_controller_object::DeviceElementObject::Type type)
@@ -64,26 +83,134 @@ namespace
 		return nullptr;
 	}
 
-	std::optional<std::int32_t> connector_x_mm(isobus::DeviceDescriptorObjectPool &pool)
+	std::shared_ptr<isobus::task_controller_object::DeviceElementObject> element_by_number(isobus::DeviceDescriptorObjectPool &pool, std::uint16_t elementNumber)
+	{
+		for (std::uint16_t i = 0; i < pool.size(); ++i)
+		{
+			const auto element = std::dynamic_pointer_cast<isobus::task_controller_object::DeviceElementObject>(pool.get_object_by_index(i));
+			if (element && element->get_element_number() == elementNumber)
+			{
+				return element;
+			}
+		}
+		return nullptr;
+	}
+
+	/// @returns an element's geometry value: its DDOP property, or else what it answered to the geometry request
+	std::optional<std::int32_t> element_value(ClientState &implement, const std::shared_ptr<isobus::task_controller_object::DeviceElementObject> &element, isobus::DataDescriptionIndex ddi)
 	{
 		using namespace isobus::task_controller_object;
-		if (const auto element = first_element(pool, DeviceElementObject::Type::Connector))
+		if (!element)
 		{
-			for (std::uint16_t child = 0; child < element->get_number_child_objects(); ++child)
-			{
-				const auto property = pool.get_object_by_id(element->get_child_object_id(child));
-				if (property && ObjectTypes::DeviceProperty == property->get_object_type())
-				{
-					const auto deviceProperty = std::static_pointer_cast<DevicePropertyObject>(property);
-					if (static_cast<std::uint16_t>(isobus::DataDescriptionIndex::DeviceElementOffsetX) == deviceProperty->get_ddi())
-					{
-						return deviceProperty->get_value();
-					}
-				}
-			}
 			return std::nullopt;
 		}
-		return std::nullopt;
+		auto &pool = implement.get_pool();
+		for (std::uint16_t child = 0; child < element->get_number_child_objects(); ++child)
+		{
+			const auto property = std::dynamic_pointer_cast<DevicePropertyObject>(pool.get_object_by_id(element->get_child_object_id(child)));
+			if (property && static_cast<std::uint16_t>(ddi) == property->get_ddi())
+			{
+				return property->get_value();
+			}
+		}
+		return implement.get_geometry_value(static_cast<std::uint16_t>(ddi), element->get_element_number());
+	}
+
+	/// @returns true when the element lists the DDI, as a property or as process data
+	bool element_declares(isobus::DeviceDescriptorObjectPool &pool, const std::shared_ptr<isobus::task_controller_object::DeviceElementObject> &element, isobus::DataDescriptionIndex ddi)
+	{
+		using namespace isobus::task_controller_object;
+		for (std::uint16_t child = 0; element && child < element->get_number_child_objects(); ++child)
+		{
+			const auto object = pool.get_object_by_id(element->get_child_object_id(child));
+			const auto property = std::dynamic_pointer_cast<DevicePropertyObject>(object);
+			const auto processData = std::dynamic_pointer_cast<DeviceProcessDataObject>(object);
+			if ((property && static_cast<std::uint16_t>(ddi) == property->get_ddi()) || (processData && static_cast<std::uint16_t>(ddi) == processData->get_ddi()))
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/// @returns a label for a device element: its designator; when that is empty, the designator of a Bin element under
+	/// it (real DDOPs name the product on the Bin); else its parent's designator
+	std::string element_label(isobus::DeviceDescriptorObjectPool &pool, const std::shared_ptr<isobus::task_controller_object::DeviceElementObject> &element)
+	{
+		using namespace isobus::task_controller_object;
+		if (!element)
+		{
+			return "";
+		}
+		if (!element->get_designator().empty())
+		{
+			return element->get_designator();
+		}
+		for (std::uint16_t i = 0; i < pool.size(); ++i)
+		{
+			const auto child = std::dynamic_pointer_cast<DeviceElementObject>(pool.get_object_by_index(i));
+			if (child && DeviceElementObject::Type::Bin == child->get_type() && child->get_parent_object() == element->get_object_id() && !child->get_designator().empty())
+			{
+				return child->get_designator();
+			}
+		}
+		const auto parent = std::dynamic_pointer_cast<DeviceElementObject>(pool.get_object_by_id(element->get_parent_object()));
+		return parent ? parent->get_designator() : "";
+	}
+
+	/// @returns one boom per element that sections hang on, front to back when every boom has its place
+	std::vector<BoomInput> boom_inputs(ClientState &implement)
+	{
+		using isobus::task_controller_object::DeviceElementObject;
+		auto &pool = implement.get_pool();
+		std::vector<BoomInput> booms;
+		std::vector<std::uint16_t> owners;
+		const auto count = static_cast<std::uint8_t>((std::min)(implement.get_number_of_sections(), MAX_UI_SECTIONS));
+		for (std::uint8_t i = 0; i < count; ++i)
+		{
+			const auto section = element_by_number(pool, implement.get_element_number_for_section(i));
+			const auto owner = section ? std::dynamic_pointer_cast<DeviceElementObject>(pool.get_object_by_id(section->get_parent_object())) : nullptr;
+			const std::uint16_t ownerNumber = owner ? owner->get_element_number() : 0xFFFF;
+			auto found = std::find(owners.begin(), owners.end(), ownerNumber);
+			if (found == owners.end())
+			{
+				owners.push_back(ownerNumber);
+				BoomInput boom;
+				boom.label = element_label(pool, owner);
+				if (boom.label.empty())
+				{
+					boom.label = "Boom " + std::to_string(booms.size() + 1);
+				}
+				boom.xOffset_mm = element_value(implement, owner, isobus::DataDescriptionIndex::DeviceElementOffsetX);
+				booms.push_back(boom);
+				found = owners.end() - 1;
+			}
+			booms[static_cast<std::size_t>(found - owners.begin())].sections.push_back(i);
+		}
+		if (std::all_of(booms.begin(), booms.end(), [](const BoomInput &boom) { return boom.xOffset_mm.has_value(); }))
+		{
+			std::stable_sort(booms.begin(), booms.end(), [](const BoomInput &a, const BoomInput &b) { return *a.xOffset_mm > *b.xOffset_mm; });
+		}
+		return booms;
+	}
+
+	/// @returns each section's lateral offset and width, from the DDOP or the geometry answers
+	std::vector<CellGeometry> section_geometry(ClientState &implement)
+	{
+		std::vector<CellGeometry> geometry;
+		const auto count = static_cast<std::uint8_t>((std::min)(implement.get_number_of_sections(), MAX_UI_SECTIONS));
+		for (std::uint8_t i = 0; i < count; ++i)
+		{
+			const auto section = element_by_number(implement.get_pool(), implement.get_element_number_for_section(i));
+			CellGeometry cell;
+			cell.yOffset_mm = element_value(implement, section, isobus::DataDescriptionIndex::DeviceElementOffsetY);
+			if (const std::int32_t width = implement.get_section_width_mm(i); width > 0)
+			{
+				cell.width_mm = width;
+			}
+			geometry.push_back(cell);
+		}
+		return geometry;
 	}
 
 	std::uint16_t fill_for(UiColour colour)
@@ -296,6 +423,11 @@ void Application::handle_vt_soft_key(std::uint16_t objectID)
 			vtDataMask = MaskHome;
 			break;
 		case KeySections:
+			// Pressed again on the Sections page, it turns to the next implement; Home shows the same one
+			if (MaskSections == vtDataMask)
+			{
+				sectionsPage++;
+			}
 			vtDataMask = MaskSections;
 			break;
 		case KeyDevices:
@@ -547,7 +679,7 @@ void Application::update_events()
 	lastCheckMs = isobus::SystemTiming::get_timestamp_ms();
 
 	auto clients = tcServer->get_clients();
-	const auto shown = shown_implement(clients);
+	const auto shown = shown_implement(clients, sectionsPage);
 	const bool implementShown = shown != clients.end();
 
 	const bool connected = 0 != lastAogPacketMs && !isobus::SystemTiming::time_expired_ms(lastAogPacketMs, AOG_CONNECTED_MS);
@@ -711,7 +843,9 @@ UiInputs Application::gather_ui_inputs(ClientState *implement, std::uint64_t imp
 void Application::update_vt_pages(bool full)
 {
 	auto clients = tcServer->get_clients();
-	const auto shown = shown_implement(clients);
+	const auto shown = shown_implement(clients, sectionsPage);
+	const std::size_t sectionPages = implements_with_sections(clients).size();
+	vtCommands->string(SectionsTitle, sectionPages > 1 ? "Sections " + std::to_string(sectionsPage % sectionPages + 1) + "/" + std::to_string(sectionPages) : "Sections", SectionsTitle_LEN);
 	ClientState *implement = (shown == clients.end()) ? nullptr : &shown->second;
 	const std::uint64_t implementName = implement ? shown->first->get_NAME().get_full_name() : 0;
 	const UiInputs inputs = gather_ui_inputs(implement, implementName);
@@ -729,7 +863,18 @@ void Application::update_vt_pages(bool full)
 	}
 	update_vt_home(status, implement);
 	update_vt_sections(status, implement);
+	// One row per boom when there is more than one, or when one boom's sections differ in width (a reversible plough)
+	const BoomRowsLayout boomRows = (implement && implement->get_number_of_sections() > 0) ? layout_boom_rows(boom_inputs(*implement), section_geometry(*implement), BOOM_CELLS_WIDTH, BOOM_ROWS_HEIGHT) : BoomRowsLayout{};
+	sectionsBoomRows = boomRows.booms > 1 || boomRows.unequalWidths;
+	{
+		// Booms past the third row, and sections past 64, are not drawn: say so
+		const std::size_t total = implement ? implement->get_number_of_sections() : 0;
+		const std::size_t beyondBars = total > MAX_UI_SECTIONS ? total - MAX_UI_SECTIONS : 0;
+		const std::size_t hidden = (sectionsBoomRows ? boomRows.hiddenSections : 0) + beyondBars;
+		vtCommands->string(SectionsHidden, hidden_sections_text(hidden, total), SectionsHidden_LEN);
+	}
 	update_vt_bars(inputs.sections, full);
+	update_vt_boom_rows(boomRows, inputs.sections);
 	update_vt_events();
 	update_vt_rate();
 	update_vt_devices(status, clients, implement);
@@ -805,58 +950,136 @@ void Application::update_vt_alarm(const UiStatus &status)
 
 void Application::update_vt_sections(const UiStatus &status, ClientState *implement)
 {
+	using isobus::task_controller_object::DeviceElementObject;
 	const std::uint8_t sectionCount = implement ? implement->get_number_of_sections() : 0;
-	std::string offset;
 	std::string width = "No sections to switch";
+	std::optional<std::int32_t> hitchToBoom;
+	std::optional<std::int32_t> hitchToWheel;
+	std::int32_t sideShift = 0; ///< Middle of the sections, right+ of the hitch
+	std::optional<std::int32_t> connectorType;
 	if (implement)
 	{
 		auto &pool = implement->get_pool();
-		const auto geometry = isobus::DeviceDescriptorObjectPoolHelper::get_implement_geometry(pool);
-		std::optional<std::int32_t> boomX;
+		// From the DDOP, or what the implement answered to the geometry request (many keep these as process data)
+		const auto connector = first_element(pool, DeviceElementObject::Type::Connector);
+		const std::int32_t connectorX = element_value(*implement, connector, isobus::DataDescriptionIndex::DeviceElementOffsetX).value_or(0);
+		const std::int32_t connectorY = element_value(*implement, connector, isobus::DataDescriptionIndex::DeviceElementOffsetY).value_or(0);
+		connectorType = element_value(*implement, connector, isobus::DataDescriptionIndex::ConnectorType);
+		const auto xOf = [&](const std::shared_ptr<DeviceElementObject> &element) {
+			auto x = element_value(*implement, element, isobus::DataDescriptionIndex::DeviceElementOffsetX);
+			if (!x && element && DeviceElementObject::Type::Device == element->get_type() && !element_declares(pool, element, isobus::DataDescriptionIndex::DeviceElementOffsetX))
+			{
+				// Sections right on a device element without an X: it is the reference point, X 0. One that lists
+				// the X as process data has not answered yet: wait for it rather than show 0.
+				x = 0;
+			}
+			return x;
+		};
+		// The distance goes to the closest sections: a section's own X, else the X of the boom it hangs on
 		std::optional<std::int32_t> boomY;
-		if (!geometry.booms.empty())
+		std::optional<std::int64_t> left;
+		std::optional<std::int64_t> right;
+		bool spanKnown = sectionCount > 0;
+		for (std::uint8_t i = 0; i < sectionCount && i < MAX_UI_SECTIONS; ++i)
 		{
-			const auto &boom = geometry.booms.front();
-			if (boom.xOffset_mm)
+			const auto section = element_by_number(pool, implement->get_element_number_for_section(i));
+			const auto boom = boom_of_section(pool, section);
+			const auto sectionY = element_value(*implement, section, isobus::DataDescriptionIndex::DeviceElementOffsetY);
+			const std::int32_t sectionWidth = implement->get_section_width_mm(i);
+			if (sectionY && sectionWidth > 0)
 			{
-				boomX = boom.xOffset_mm.get();
+				// Doubled to keep the half widths whole; std::int64_t is long on Linux, so 2LL would not match it
+				const std::int64_t sectionLeft = std::int64_t{ *sectionY } * 2 - sectionWidth;
+				const std::int64_t sectionRight = std::int64_t{ *sectionY } * 2 + sectionWidth;
+				left = (std::min)(left.value_or(sectionLeft), sectionLeft);
+				right = (std::max)(right.value_or(sectionRight), sectionRight);
 			}
-			if (boom.yOffset_mm)
+			else
 			{
-				boomY = boom.yOffset_mm.get();
+				spanKnown = false;
+			}
+			const auto ownX = element_value(*implement, section, isobus::DataDescriptionIndex::DeviceElementOffsetX);
+			const auto x = ownX ? ownX : xOf(boom);
+			if (!x)
+			{
+				continue;
+			}
+			const std::int32_t fromHitch = *x - connectorX;
+			if (!hitchToBoom || std::abs(fromHitch) < std::abs(*hitchToBoom))
+			{
+				hitchToBoom = fromHitch;
+				// The reference point (X 0, usually a trailed implement's axle) between hitch and sections
+				const bool given = ownX || element_value(*implement, boom, isobus::DataDescriptionIndex::DeviceElementOffsetX);
+				hitchToWheel = (given && connector && (connectorX > 0) != (*x > 0) && 0 != *x) ? std::optional<std::int32_t>(-connectorX) : std::nullopt;
+				boomY = element_value(*implement, boom, isobus::DataDescriptionIndex::DeviceElementOffsetY);
 			}
 		}
-		// Implements that keep their offsets as process data answered our geometry request instead
-		const auto boom = boom_of_section(pool, first_element(pool, isobus::task_controller_object::DeviceElementObject::Type::Section));
-		if (!boomX && boom)
+		// Sideways: the middle of the sections when all of them are known, else the boom's own offset
+		if (spanKnown && left && right)
 		{
-			boomX = implement->get_geometry_value(static_cast<std::uint16_t>(isobus::DataDescriptionIndex::DeviceElementOffsetX), boom->get_element_number());
+			sideShift = static_cast<std::int32_t>((*left + *right) / 4) - connectorY;
 		}
-		if (!boomY && boom)
+		else if (boomY)
 		{
-			boomY = implement->get_geometry_value(static_cast<std::uint16_t>(isobus::DataDescriptionIndex::DeviceElementOffsetY), boom->get_element_number());
+			sideShift = *boomY - connectorY;
 		}
-		auto connectorX = connector_x_mm(pool);
-		const auto connector = first_element(pool, isobus::task_controller_object::DeviceElementObject::Type::Connector);
-		if (!connectorX && connector)
-		{
-			connectorX = implement->get_geometry_value(static_cast<std::uint16_t>(isobus::DataDescriptionIndex::DeviceElementOffsetX), connector->get_element_number());
-		}
-		offset = offset_text(boomX, boomY, connectorX);
 		if (sectionCount > 0)
 		{
 			const ImplementDetails details = derive_implement_details(*implement);
+			// In the order of the boom rows above (front to back), not the section numbers, so they read alike
 			std::vector<std::int32_t> sectionWidths;
+			std::vector<bool> listed(sectionCount, false);
+			for (const auto &boom : boom_inputs(*implement))
+			{
+				for (const std::uint8_t i : boom.sections)
+				{
+					sectionWidths.push_back(implement->get_section_width_mm(i));
+					listed[i] = true;
+				}
+			}
 			for (std::uint8_t i = 0; i < sectionCount; i++)
 			{
-				sectionWidths.push_back(implement->get_section_width_mm(i));
+				if (!listed[i])
+				{
+					sectionWidths.push_back(implement->get_section_width_mm(i));
+				}
 			}
-			width = sections_width_text(details.widthMm, sectionWidths, SectionsWidth_LEN);
+			// The lateral offset goes at the end, when it fits
+			const std::string lateral = (0 != sideShift) ? ", " + format_metres(std::abs(sideShift)) + (sideShift > 0 ? " right" : " left") : "";
+			width = sections_width_text(details.widthMm, sectionWidths, SectionsWidth_LEN - lateral.size());
+			if (!width.empty())
+			{
+				width += lateral;
+			}
 		}
 	}
 	vtCommands->string(SectionsName, shorten(status.implement.text, SectionsName_LEN), SectionsName_LEN);
-	vtCommands->string(SectionsOffset, offset, SectionsOffset_LEN);
 	vtCommands->string(SectionsWidth, width, SectionsWidth_LEN);
+
+	const MountLayout mount = layout_mount(mount_kind(connectorType, hitchToBoom), hitchToBoom, hitchToWheel);
+	vtCommands->shown(MountDiagram, nullptr != implement);
+	// The tractor faces left, so its right is up: an implement shifted right puts the tractor below its middle
+	vtCommands->position(MountTractor, MountDiagram, mount.tractorX, static_cast<std::int16_t>(4 + mount_side_offset(sideShift)));
+	vtCommands->position(MountBox, MountDiagram, mount.boxX, 18);
+	vtCommands->size(MountHitch, mount.hitchX ? MOUNT_HITCH_WIDTH : 0, mount.hitchX ? MOUNT_HITCH_WIDTH : 0);
+	vtCommands->position(MountHitch, MountDiagram, mount.hitchX.value_or(0), 29);
+	vtCommands->position(MountLine1, MountDiagram, mount.line1X, 31);
+	vtCommands->size(MountLine1, mount.line1Width, mount.line1Width ? 2 : 0);
+	vtCommands->position(MountLine2, MountDiagram, mount.line2X, 31);
+	vtCommands->size(MountLine2, mount.line2Width, mount.line2Width ? 2 : 0);
+	vtCommands->size(MountWheel, mount.wheelX ? MOUNT_WHEEL_WIDTH : 0, mount.wheelX ? MOUNT_WHEEL_WIDTH : 0);
+	vtCommands->position(MountWheel, MountDiagram, mount.wheelX.value_or(0), 26);
+	vtCommands->position(MountLine3, MountDiagram, mount.line3X, 31);
+	vtCommands->size(MountLine3, mount.line3Width, mount.line3Width ? 2 : 0);
+	const auto textX = [](std::int16_t lineX, std::uint16_t lineWidth) {
+		return static_cast<std::int16_t>(lineX + lineWidth / 2 - MOUNT_TEXT_WIDTH / 2);
+	};
+	vtCommands->position(MountText1, MountDiagram, textX(mount.line1X, mount.line1Width), 14);
+	vtCommands->string(MountText1, mount.text1, MountText1_LEN);
+	vtCommands->position(MountText2, MountDiagram, textX(mount.line2X, mount.line2Width), 14);
+	vtCommands->string(MountText2, mount.text2, MountText2_LEN);
+	vtCommands->position(MountText3, MountDiagram, textX(mount.line3X, mount.line3Width), 14);
+	vtCommands->string(MountText3, mount.text3, MountText3_LEN);
 	vtCommands->attribute(RowSectionsOnDot, FILL_ATTRIBUTE, fill_for(status.sectionsOn.colour));
 	vtCommands->string(RowSectionsOnValue, status.sectionsOn.text, RowSectionsOnValue_LEN);
 	vtCommands->string(SectionsHint, status.sectionsHint, SectionsHint_LEN);
@@ -865,7 +1088,7 @@ void Application::update_vt_sections(const UiStatus &status, ClientState *implem
 void Application::update_vt_bars(const std::vector<SectionView> &views, bool full)
 {
 	const auto sections = static_cast<std::uint8_t>(std::min<std::size_t>(views.size(), MAX_UI_SECTIONS));
-	const bool relayout = full || sections != barSections;
+	const bool relayout = full || sections != barSections || sectionsBoomRows != barBoomRows;
 	if (relayout)
 	{
 		layout_vt_bars(sections);
@@ -877,7 +1100,7 @@ void Application::update_vt_bars(const std::vector<SectionView> &views, bool ful
 	}
 	const bool onHome = MaskHome == vtDataMask;
 	const std::array<std::uint16_t, 5> glyphs = onHome ? std::array<std::uint16_t, 5>{ HomeGlyphOn, HomeGlyphOff, HomeGlyphShouldOn, HomeGlyphShouldOff, HomeGlyphManual } : std::array<std::uint16_t, 5>{ SectionsGlyphOn, SectionsGlyphOff, SectionsGlyphShouldOn, SectionsGlyphShouldOff, SectionsGlyphManual };
-	for (std::uint8_t i = 0; i < sections; ++i)
+	for (std::uint8_t i = 0; i < sections && (onHome || !sectionsBoomRows); ++i)
 	{
 		// The glyph arrays are in SectionView order
 		vtCommands->number((onHome ? HomeSlot0 : SectionsSlot0) + i, glyphs[static_cast<std::size_t>(views[i])]);
@@ -897,7 +1120,7 @@ void Application::layout_vt_bars(std::uint8_t sections)
 		std::uint16_t blockOn, blockOff, blockShouldOn, markShouldOn, blockShouldOff, markShouldOff, blockManual, slot0;
 	} bars[] = {
 		{ MaskHome, 306, 30, HomeGlyphOn, HomeGlyphOff, HomeGlyphShouldOn, HomeGlyphShouldOff, HomeGlyphManual, HomeGlyphOnBlock, HomeGlyphOffBlock, HomeGlyphShouldOnBlock, HomeGlyphShouldOnMark, HomeGlyphShouldOffBlock, HomeGlyphShouldOffMark, HomeGlyphManualBlock, HomeSlot0 },
-		{ MaskSections, 166, 40, SectionsGlyphOn, SectionsGlyphOff, SectionsGlyphShouldOn, SectionsGlyphShouldOff, SectionsGlyphManual, SectionsGlyphOnBlock, SectionsGlyphOffBlock, SectionsGlyphShouldOnBlock, SectionsGlyphShouldOnMark, SectionsGlyphShouldOffBlock, SectionsGlyphShouldOffMark, SectionsGlyphManualBlock, SectionsSlot0 }
+		{ MaskSections, 190, 40, SectionsGlyphOn, SectionsGlyphOff, SectionsGlyphShouldOn, SectionsGlyphShouldOff, SectionsGlyphManual, SectionsGlyphOnBlock, SectionsGlyphOffBlock, SectionsGlyphShouldOnBlock, SectionsGlyphShouldOnMark, SectionsGlyphShouldOffBlock, SectionsGlyphShouldOffMark, SectionsGlyphManualBlock, SectionsSlot0 }
 	};
 	for (const auto &bar : bars)
 	{
@@ -914,9 +1137,11 @@ void Application::layout_vt_bars(std::uint8_t sections)
 		ok &= vtCommands->size(bar.blockManual, width, bar.height);
 		ok &= vtCommands->attribute(bar.blockOff, LINE_ATTRIBUTE, width >= 8 ? LineGrey2 : LineGrey1);
 		ok &= vtCommands->attribute(bar.blockShouldOn, LINE_ATTRIBUTE, width >= 8 ? LineRed2 : LineRed1);
+		// The Sections page's single bar gives way to the boom rows
+		const std::uint8_t shownSections = (MaskSections == bar.parent && sectionsBoomRows) ? 0 : sections;
 		for (std::uint8_t i = 0; i < MAX_UI_SECTIONS; ++i)
 		{
-			if (i < sections)
+			if (i < shownSections)
 			{
 				ok &= vtCommands->position(bar.slot0 + i, bar.parent, 16 + layout.x[i], bar.y);
 			}
@@ -929,18 +1154,18 @@ void Application::layout_vt_bars(std::uint8_t sections)
 
 	for (std::uint8_t i = 0; i < MAX_UI_SECTIONS; ++i)
 	{
-		const bool labelled = i < sections && (layout.numbersInside || layout.labelBelow[i]);
+		const bool labelled = !sectionsBoomRows && i < sections && (layout.numbersInside || layout.labelBelow[i]);
 		if (labelled)
 		{
 			const auto x = static_cast<std::int16_t>(16 + layout.x[i] + width / 2 - 12);
 			ok &= vtCommands->attribute(SectionsNumber0 + i, FONT_ATTRIBUTE, layout.numbersInside ? FontNumberLarge : FontNumberSmall);
 			ok &= vtCommands->size(SectionsNumber0 + i, 24, layout.numbersInside ? 16 : 12);
-			ok &= vtCommands->position(SectionsNumber0 + i, MaskSections, x, layout.numbersInside ? 178 : 208);
+			ok &= vtCommands->position(SectionsNumber0 + i, MaskSections, x, layout.numbersInside ? 202 : 232);
 		}
 		ok &= vtCommands->string(SectionsNumber0 + i, labelled ? std::to_string(i + 1) : "", SectionsNumber0_LEN);
 	}
-	const bool numbersBelow = sections > 0 && !layout.numbersInside;
-	ok &= vtCommands->position(SectionsWidth, MaskSections, 16, numbersBelow ? 222 : 214);
+	const bool numbersBelow = !sectionsBoomRows && sections > 0 && !layout.numbersInside;
+	ok &= vtCommands->position(SectionsWidth, MaskSections, 16, numbersBelow ? 246 : 238);
 
 	if (developerMode.is_on())
 	{
@@ -954,6 +1179,79 @@ void Application::layout_vt_bars(std::uint8_t sections)
 		}
 	}
 	barSections = ok ? sections : 0xFF;
+	barBoomRows = sectionsBoomRows;
+}
+
+void Application::update_vt_boom_rows(const BoomRowsLayout &layout, const std::vector<SectionView> &views)
+{
+	vtCommands->shown(BoomRows, sectionsBoomRows);
+	vtCommands->size(SectionsBoomLine, sectionsBoomRows ? 0 : 445, sectionsBoomRows ? 0 : 6);
+	if (!sectionsBoomRows || MaskSections != vtDataMask)
+	{
+		return;
+	}
+	for (std::uint8_t gap = 0; gap < BoomGap0_COUNT; ++gap)
+	{
+		const bool used = gap < layout.gaps.size();
+		vtCommands->string(BoomGap0 + gap, used ? layout.gaps[gap].text : "", BoomGap0_LEN);
+		if (used)
+		{
+			vtCommands->position(BoomGap0 + gap, BoomRows, 0, layout.gaps[gap].y);
+		}
+	}
+	for (std::uint8_t k = 0; k < BoomLabel0_COUNT; ++k)
+	{
+		const bool used = k < layout.labels.size();
+		vtCommands->string(BoomLabel0 + k, used ? layout.labels[k].text : "", BoomLabel0_LEN);
+		if (used)
+		{
+			vtCommands->position(BoomLabel0 + k, BoomRows, static_cast<std::int16_t>(BOOM_CELLS_X + layout.labels[k].x), layout.labels[k].y);
+		}
+	}
+	for (std::uint8_t k = 0; k < BoomSep0_COUNT; ++k)
+	{
+		const bool used = k < layout.separators.size();
+		vtCommands->size(BoomSep0 + k, used ? 2 : 0, used ? layout.separators[k].height : 0);
+		if (used)
+		{
+			vtCommands->position(BoomSep0 + k, BoomRows, static_cast<std::int16_t>(BOOM_CELLS_X + layout.separators[k].x), layout.separators[k].y);
+		}
+	}
+	for (std::uint8_t i = 0; i < BoomCell0_COUNT; ++i)
+	{
+		const auto cell = static_cast<std::uint16_t>(BoomCell0 + i);
+		if (i >= layout.cells.size())
+		{
+			vtCommands->size(cell, 0, 0);
+			continue;
+		}
+		const auto &c = layout.cells[i];
+		vtCommands->position(cell, BoomRows, static_cast<std::int16_t>(BOOM_CELLS_X + c.x), c.y);
+		vtCommands->size(cell, c.width, layout.height);
+		const SectionView view = c.section < views.size() ? views[c.section] : SectionView::Off;
+		std::uint16_t fill = FillWhite;
+		std::uint16_t line = LineDark;
+		switch (view)
+		{
+			case SectionView::On:
+				fill = FillGreen;
+				break;
+			case SectionView::Off:
+				line = LineGrey2;
+				break;
+			case SectionView::ShouldBeOn:
+				line = LineRed2;
+				break;
+			case SectionView::ShouldBeOff:
+				fill = FillAmber;
+				break;
+			case SectionView::Manual:
+				fill = FillGrey;
+				break;
+		}
+		vtCommands->attribute(cell, RECTANGLE_FILL_ATTRIBUTE, fill);
+		vtCommands->attribute(cell, LINE_ATTRIBUTE, line);
+	}
 }
 
 void Application::update_vt_events()
