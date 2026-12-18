@@ -2785,13 +2785,14 @@ void MyTCServer::resend_measurements_after_totals_change()
 	if (get_task_totals_active() != lastTaskTotalsActive)
 	{
 		lastTaskTotalsActive = get_task_totals_active();
-		statusSentBeforeTotalsChange = lastStatusMessageTimestamp_ms;
+		statusSentBeforeTotalsChange = lastStatusMessageSentTimestamp_ms;
 	}
-	if (quiet || !statusSentBeforeTotalsChange || (lastStatusMessageTimestamp_ms == *statusSentBeforeTotalsChange))
+	if (quiet || !statusSentBeforeTotalsChange || (lastStatusMessageSentTimestamp_ms == *statusSentBeforeTotalsChange))
 	{
 		return;
 	}
 	statusSentBeforeTotalsChange.reset();
+	totalsBitStatusSent_ms = lastStatusMessageSentTimestamp_ms;
 	for (auto &[client, state] : clients)
 	{
 		for (const auto &subscription : state.get_measurement_subscriptions())
@@ -2985,14 +2986,9 @@ void MyTCServer::set_open_field(const std::string &name)
 void MyTCServer::update_task_totals()
 {
 	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
-	if (statusSentBeforeTotalsBitChange_ms)
+	if (statusSentBeforeTotalsChange)
 	{
-		if (lastStatusMessageSentTimestamp_ms == *statusSentBeforeTotalsBitChange_ms)
-		{
-			return;
-		}
-		totalsBitStatusSent_ms = lastStatusMessageSentTimestamp_ms;
-		statusSentBeforeTotalsBitChange_ms.reset();
+		return;
 	}
 	if (totalsBitStatusSent_ms)
 	{
@@ -3024,12 +3020,7 @@ void MyTCServer::update_task_totals()
 			break;
 		}
 	}
-	const bool active = taskTotals.is_active();
-	if (active != get_task_totals_active())
-	{
-		statusSentBeforeTotalsBitChange_ms = lastStatusMessageSentTimestamp_ms;
-	}
-	set_task_totals_active(active);
+	set_task_totals_active(taskTotals.is_active());
 }
 
 std::vector<std::uint64_t> MyTCServer::take_refused_restores()

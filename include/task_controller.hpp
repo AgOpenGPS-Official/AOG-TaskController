@@ -511,6 +511,7 @@ public:
 	void set_open_field(const std::string &name);
 
 	/// @brief Sends what the task needs and sets the task totals active bit. Call right after update(), never while quiet.
+	/// request_measurement_commands() must run every update too: it sees when the changed bit has gone out.
 	void update_task_totals();
 
 	/// @brief The clients that didn't take a stored total back; also clears the list
@@ -675,7 +676,6 @@ private:
 	bool quiet = false; ///< See set_quiet(). Guarded by clientsMutex
 	bool lastTaskTotalsActive = false; ///< The task totals active bit last seen. Guarded by clientsMutex
 	std::optional<std::uint32_t> statusSentBeforeTotalsChange; ///< The stack's last TC Status time when the bit changed; once a newer one went out, the implements have seen the change. Guarded by clientsMutex
-	std::optional<std::uint32_t> statusSentBeforeTotalsBitChange_ms; ///< When the stack last sent a TC Status before update_task_totals() changed the bit, to see the next one go out. Guarded by clientsMutex
 	std::optional<std::uint32_t> totalsBitStatusSent_ms; ///< When the first TC Status with the changed bit went out: later ones (busy, periodic) don't restart the wait. Guarded by clientsMutex
 	TaskTotals taskTotals; ///< Guarded by clientsMutex
 	bool rcHeard = false; ///< RateController has sent something (0xF2 / 0xF4): rate subscriptions and messages start
@@ -710,7 +710,8 @@ private:
 	/// @brief RC's channels are known: forgets those it no longer announces and matches again. Caller must hold clientsMutex.
 	void finish_rc_settling();
 	/// @brief Sends every client its measurement commands again once a TC Status with a changed task totals active bit
-	/// went out: clients stop all measurements then (ISO 11783-10 6.8 d). Caller must hold clientsMutex.
+	/// went out: clients stop all measurements then (ISO 11783-10 6.8 d). update_task_totals() waits for that status too.
+	/// Caller must hold clientsMutex.
 	void resend_measurements_after_totals_change();
 	/// @brief Sends one subscription the way its kind says
 	void send_subscription(std::shared_ptr<isobus::ControlFunction> client, const RateSubscription &subscription);
