@@ -7,6 +7,7 @@
 
 #include "config_file.hpp"
 #include "isobus/isobus/isobus_data_dictionary.hpp"
+#include "isobus/isobus/isobus_standard_data_description_indices.hpp"
 #include "isoxml_export.hpp"
 #include "logging_utils.hpp"
 
@@ -83,7 +84,8 @@ void TaskTotals::client_connected(std::uint64_t name, isobus::DeviceDescriptorOb
 		for (const std::uint16_t childId : element->get_child_object_ids())
 		{
 			const auto data = std::dynamic_pointer_cast<DeviceProcessDataObject>(pool.get_object_by_id(childId));
-			if (!data || !data->has_trigger_method(DeviceProcessDataObject::AvailableTriggerMethods::Total))
+			// 0xDFFF is declared with trigger 0x1F, so it has the Total bit, but a request for it asks for the whole default data set
+			if (!data || !data->has_trigger_method(DeviceProcessDataObject::AvailableTriggerMethods::Total) || data->get_ddi() == static_cast<std::uint16_t>(isobus::DataDescriptionIndex::RequestDefaultProcessData))
 			{
 				continue;
 			}
