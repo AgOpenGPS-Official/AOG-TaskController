@@ -252,7 +252,7 @@ bool TaskTotals::is_active() const
 	return active;
 }
 
-bool TaskTotals::request_elsewhere(std::uint64_t name, std::uint16_t element, std::uint16_t ddi, std::uint32_t nowMs)
+bool TaskTotals::allow_request_elsewhere(std::uint64_t name, std::uint16_t element, std::uint16_t ddi, std::uint32_t nowMs)
 {
 	const auto found = clients.find(name);
 	if (found == clients.end())

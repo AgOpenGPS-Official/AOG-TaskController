@@ -54,7 +54,7 @@ public:
 	bool is_active() const; ///< What the TC Status task totals active bit should be
 	/// @returns false while that total is collected: send no request for it then. Else notes the request, as its
 	/// answer, which looks the same, could otherwise be taken for the answer to a restore's
-	bool request_elsewhere(std::uint64_t name, std::uint16_t element, std::uint16_t ddi, std::uint32_t nowMs);
+	bool allow_request_elsewhere(std::uint64_t name, std::uint16_t element, std::uint16_t ddi, std::uint32_t nowMs);
 	const TaskStore &get_store() const;
 
 private:

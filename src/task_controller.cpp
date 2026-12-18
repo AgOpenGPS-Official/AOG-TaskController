@@ -3161,7 +3161,7 @@ std::vector<RateChannelActuals> MyTCServer::get_rate_channel_actuals()
 				{
 					send_request_value(client.first, element.actualDdi, element.elementNumber);
 				}
-				if (element.pollTotal && !quiet && client.second.rateSubscribed && taskTotals.request_elsewhere(name, element.totalElement, element.totalDdi, now))
+				if (element.pollTotal && !quiet && client.second.rateSubscribed && taskTotals.allow_request_elsewhere(name, element.totalElement, element.totalDdi, now))
 				{
 					send_request_value(client.first, element.totalDdi, element.totalElement);
 				}
@@ -3169,7 +3169,7 @@ std::vector<RateChannelActuals> MyTCServer::get_rate_channel_actuals()
 				{
 					send_request_value(client.first, static_cast<std::uint16_t>(isobus::DataDescriptionIndex::ActualWorkingWidth), element.widthElement);
 				}
-				if (element.hasArea && element.pollArea && !quiet && client.second.rateSubscribed && taskTotals.request_elsewhere(name, element.areaElement, static_cast<std::uint16_t>(isobus::DataDescriptionIndex::TotalArea), now))
+				if (element.hasArea && element.pollArea && !quiet && client.second.rateSubscribed && taskTotals.allow_request_elsewhere(name, element.areaElement, static_cast<std::uint16_t>(isobus::DataDescriptionIndex::TotalArea), now))
 				{
 					send_request_value(client.first, static_cast<std::uint16_t>(isobus::DataDescriptionIndex::TotalArea), element.areaElement);
 				}

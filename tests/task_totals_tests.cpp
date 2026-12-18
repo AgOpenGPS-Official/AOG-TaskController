@@ -818,7 +818,7 @@ TEST_F(TaskTotalsTest, NoAnswerLeavesTheRestoreForTheNextPoll)
 	run(5000);
 	EXPECT_EQ(std::vector<std::int32_t>{ 500 }, sets(116));
 	EXPECT_EQ(500, total(SPRAYER, 116));
-	EXPECT_TRUE(taskTotals.request_elsewhere(SPRAYER, 1, 116, nowMs)) << "left for the next poll";
+	EXPECT_TRUE(taskTotals.allow_request_elsewhere(SPRAYER, 1, 116, nowMs)) << "left for the next poll";
 
 	implements[SPRAYER].silent = false;
 	implements[SPRAYER].totals[116] = 510;
@@ -964,7 +964,7 @@ TEST_F(TaskTotalsTest, AnAnswerToARequestFromElsewhereIsNotTakenForTheRestore)
 	connect(SPRAYER, { { 116, true } });
 	close_field_at(116, 500);
 	implements[SPRAYER].ignoresSets = true;
-	ASSERT_TRUE(taskTotals.request_elsewhere(SPRAYER, 1, 116, nowMs));
+	ASSERT_TRUE(taskTotals.allow_request_elsewhere(SPRAYER, 1, 116, nowMs));
 	holding = true;
 	reopen_with_implement_at(116, 10);
 	run(600);
@@ -1050,25 +1050,25 @@ TEST_F(TaskTotalsTest, RequestsFromElsewhereWaitWhileTheirTotalIsCollected)
 	connect(SPRAYER, { { 116, true }, { 352, true } });
 	taskTotals.set_open_field("North");
 	run(2000);
-	EXPECT_TRUE(taskTotals.request_elsewhere(SPRAYER, 1, 116, nowMs)) << "running";
+	EXPECT_TRUE(taskTotals.allow_request_elsewhere(SPRAYER, 1, 116, nowMs)) << "running";
 
 	implements[SPRAYER].totals[116] = 500;
 	taskTotals.set_open_field("");
 	run(STEP_MS);
-	EXPECT_FALSE(taskTotals.request_elsewhere(SPRAYER, 1, 116, nowMs)) << "pausing";
+	EXPECT_FALSE(taskTotals.allow_request_elsewhere(SPRAYER, 1, 116, nowMs)) << "pausing";
 	run(2000);
-	EXPECT_TRUE(taskTotals.request_elsewhere(SPRAYER, 1, 116, nowMs)) << "paused";
+	EXPECT_TRUE(taskTotals.allow_request_elsewhere(SPRAYER, 1, 116, nowMs)) << "paused";
 
 	holding = true;
 	reopen_with_implement_at(116, 0);
-	EXPECT_FALSE(taskTotals.request_elsewhere(SPRAYER, 1, 352, nowMs)) << "starting";
+	EXPECT_FALSE(taskTotals.allow_request_elsewhere(SPRAYER, 1, 352, nowMs)) << "starting";
 	run(TIMEOUT_MS + 150);
-	EXPECT_FALSE(taskTotals.request_elsewhere(SPRAYER, 1, 116, nowMs)) << "restoring";
-	EXPECT_TRUE(taskTotals.request_elsewhere(SPRAYER, 1, 352, nowMs)) << "nothing to restore";
-	EXPECT_TRUE(taskTotals.request_elsewhere(SPREADER, 1, 116, nowMs)) << "not connected";
+	EXPECT_FALSE(taskTotals.allow_request_elsewhere(SPRAYER, 1, 116, nowMs)) << "restoring";
+	EXPECT_TRUE(taskTotals.allow_request_elsewhere(SPRAYER, 1, 352, nowMs)) << "nothing to restore";
+	EXPECT_TRUE(taskTotals.allow_request_elsewhere(SPREADER, 1, 116, nowMs)) << "not connected";
 	release_held();
 	run(2000);
-	EXPECT_TRUE(taskTotals.request_elsewhere(SPRAYER, 1, 116, nowMs)) << "restored";
+	EXPECT_TRUE(taskTotals.allow_request_elsewhere(SPRAYER, 1, 116, nowMs)) << "restored";
 	EXPECT_EQ(500, total(SPRAYER, 116));
 }
 
@@ -1076,11 +1076,11 @@ TEST_F(TaskTotalsTest, ALateAnswerFromTheLastFieldIsNotTakenForTheNextOne)
 {
 	connect(SPRAYER, { { 116, true } });
 	close_field_at(116, 500);
-	ASSERT_TRUE(taskTotals.request_elsewhere(SPRAYER, 1, 116, nowMs));
+	ASSERT_TRUE(taskTotals.allow_request_elsewhere(SPRAYER, 1, 116, nowMs));
 
 	taskTotals.set_open_field("South");
 	run(STEP_MS);
-	EXPECT_FALSE(taskTotals.request_elsewhere(SPRAYER, 1, 116, nowMs)) << "starting";
+	EXPECT_FALSE(taskTotals.allow_request_elsewhere(SPRAYER, 1, 116, nowMs)) << "starting";
 	run(300);
 	taskTotals.on_value(SPRAYER, 1, 116, 500);
 	run(3000);
@@ -1096,7 +1096,7 @@ TEST_F(TaskTotalsTest, AReconnectStillWaitsForARequestFromElsewhere)
 	implements[SPRAYER].totals[116] = 500;
 	run(POLL_MS);
 	const std::uint32_t asked = nowMs;
-	ASSERT_TRUE(taskTotals.request_elsewhere(SPRAYER, 1, 116, asked));
+	ASSERT_TRUE(taskTotals.allow_request_elsewhere(SPRAYER, 1, 116, asked));
 
 	taskTotals.client_left(SPRAYER);
 	connect(SPRAYER, { { 116, true } });
