@@ -146,9 +146,45 @@ namespace
 		}
 	}
 
+	// Whether this implement's DDOP has the element with the DDI. Every client in this process sees the TC's process
+	// data for all of them (the stack's client also listens globally), so each one keeps to its own.
+	bool has_process_data(const Implement &implement, std::uint16_t element, std::uint16_t ddi)
+	{
+		using isobus::task_controller_object::ObjectTypes;
+		for (std::uint32_t i = 0; i < implement.pool->size(); i++)
+		{
+			const auto object = implement.pool->get_object_by_index(static_cast<std::uint16_t>(i));
+			if (!object || (ObjectTypes::DeviceElement != object->get_object_type()) ||
+			    (std::static_pointer_cast<Element>(object)->get_element_number() != element))
+			{
+				continue;
+			}
+			for (const auto childId : std::static_pointer_cast<Element>(object)->get_child_object_ids())
+			{
+				const auto child = implement.pool->get_object_by_id(childId);
+				if (child && (ObjectTypes::DeviceProcessData == child->get_object_type()) &&
+				    (std::static_pointer_cast<isobus::task_controller_object::DeviceProcessDataObject>(child)->get_ddi() == ddi))
+				{
+					return true;
+				}
+				if (child && (ObjectTypes::DeviceProperty == child->get_object_type()) &&
+				    (std::static_pointer_cast<isobus::task_controller_object::DevicePropertyObject>(child)->get_ddi() == ddi))
+				{
+					return true;
+				}
+			}
+			return false;
+		}
+		return false;
+	}
+
 	bool on_request_value(std::uint16_t element, std::uint16_t ddi, std::int32_t &value, void *parent)
 	{
 		auto *implement = static_cast<Implement *>(parent);
+		if (!has_process_data(*implement, element, ddi))
+		{
+			return false; // Another implement's, or not in the DDOP: no answer
+		}
 		std::lock_guard<std::mutex> lock(implement->mutex);
 		const auto found = implement->values.find({ element, ddi });
 		value = (found == implement->values.end()) ? 0 : found->second;
@@ -158,6 +194,10 @@ namespace
 	bool on_value_command(std::uint16_t element, std::uint16_t ddi, std::int32_t value, void *parent)
 	{
 		auto *implement = static_cast<Implement *>(parent);
+		if (!has_process_data(*implement, element, ddi))
+		{
+			return true; // Another implement's
+		}
 		const std::uint16_t actual = actual_for(ddi);
 		const bool delayed = is_condensed_setpoint(ddi) || (static_cast<std::uint16_t>(DDI::SetpointWorkState) == ddi);
 		std::vector<std::pair<std::uint16_t, std::uint16_t>> report; // (element, DDI) to report now
