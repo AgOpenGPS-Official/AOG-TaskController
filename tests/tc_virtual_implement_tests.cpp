@@ -3507,3 +3507,120 @@ INSTANTIATE_TEST_SUITE_P(Condensed18, SectionOverrides, testing::Values(CASES[0]
 INSTANTIATE_TEST_SUITE_P(TrackShapes, TrackControlAutoOnBeforeConnect, testing::ValuesIn(TRACK_CASES), [](const testing::TestParamInfo<PoolCase> &info) {
 	return std::string(info.param.name);
 });
+
+// ISO 11783-10 6.8 b): the next request goes only after the answer to the previous one
+TEST(GeometryRequests, OneRequestAtATime)
+{
+	ClientState state;
+	state.queue_geometry_command({ 67, 0, false });
+	state.queue_geometry_command({ 67, 1, false });
+	const auto first = state.next_geometry_command(10000);
+	ASSERT_TRUE(first.send);
+	EXPECT_EQ((GeometryCommand{ 67, 0, false }), *first.send);
+	EXPECT_FALSE(state.next_geometry_command(10010).send);
+	EXPECT_TRUE(state.on_geometry_answer(67, 0));
+	const auto second = state.next_geometry_command(10011);
+	ASSERT_TRUE(second.send);
+	EXPECT_EQ((GeometryCommand{ 67, 1, false }), *second.send);
+	EXPECT_FALSE(second.retry);
+}
+
+// A refusal (PDACK) answers a request too, so the next one goes without waiting for the timeout
+TEST(GeometryRequests, RefusalLetsTheNextOneGo)
+{
+	ClientState state;
+	state.queue_geometry_command({ 134, 0, false });
+	state.queue_geometry_command({ 135, 0, false });
+	state.next_geometry_command(10000);
+	EXPECT_TRUE(state.on_geometry_answer(134, 0));
+	EXPECT_TRUE(state.next_geometry_command(10001).send);
+}
+
+// ISO 11783-3 5.12.2: asked again after T3 (1.25 s), three times in all, then given up
+TEST(GeometryRequests, UnansweredRequestIsSentThreeTimesThenGivenUp)
+{
+	ClientState state;
+	state.queue_geometry_command({ 67, 0, false });
+	state.queue_geometry_command({ 68, 0, false });
+	state.next_geometry_command(10000);
+	EXPECT_FALSE(state.next_geometry_command(11249).send);
+	const auto second = state.next_geometry_command(11250);
+	ASSERT_TRUE(second.send);
+	EXPECT_TRUE(second.retry);
+	EXPECT_TRUE(state.next_geometry_command(12500).retry);
+	const auto giveUp = state.next_geometry_command(13750);
+	ASSERT_TRUE(giveUp.abandoned);
+	EXPECT_EQ((GeometryCommand{ 67, 0, false }), *giveUp.abandoned);
+	ASSERT_TRUE(giveUp.send);
+	EXPECT_EQ((GeometryCommand{ 68, 0, false }), *giveUp.send);
+	EXPECT_EQ(1u, state.get_unanswered_geometry_requests());
+}
+
+// Version 3 clients acknowledge only a refused measurement command, so silence means it was taken: not repeated
+TEST(GeometryRequests, ChangeThresholdIsNotRepeated)
+{
+	ClientState state;
+	state.queue_geometry_command({ 67, 0, true });
+	state.queue_geometry_command({ 68, 0, true });
+	state.next_geometry_command(10000);
+	const auto next = state.next_geometry_command(11250);
+	EXPECT_FALSE(next.retry);
+	EXPECT_FALSE(next.abandoned);
+	ASSERT_TRUE(next.send);
+	EXPECT_EQ((GeometryCommand{ 68, 0, true }), *next.send);
+	EXPECT_EQ(0u, state.get_unanswered_geometry_requests());
+}
+
+// The connect message waits for the answers, but at most 2 s from the first message
+TEST(GeometryRequests, ConnectMessageWaitsAtMostTwoSeconds)
+{
+	ClientState state;
+	EXPECT_TRUE(state.is_geometry_settled(10000));
+	state.queue_geometry_command({ 67, 0, false });
+	state.queue_geometry_command({ 68, 0, false });
+	EXPECT_FALSE(state.is_geometry_settled(10000));
+	state.next_geometry_command(10000);
+	EXPECT_FALSE(state.is_geometry_settled(11999));
+	EXPECT_TRUE(state.is_geometry_settled(12000));
+}
+
+TEST(GeometryRequests, AllAnswersSettleAtOnce)
+{
+	ClientState state;
+	state.queue_geometry_command({ 67, 0, false });
+	state.queue_geometry_command({ 67, 0, true });
+	state.next_geometry_command(10000);
+	state.on_geometry_answer(67, 0);
+	EXPECT_TRUE(state.is_geometry_settled(10001));
+}
+
+// The Kverneland plough sends its -2000 mm X offset as 63536
+TEST(GeometryRequests, OffsetSentAsSixteenBitsIsReadWithItsSign)
+{
+	EXPECT_EQ(-2000, read_geometry_value(134, 63536));
+	EXPECT_EQ(-2000, read_geometry_value(135, 63536));
+	EXPECT_EQ(-2000, read_geometry_value(134, -2000));
+	EXPECT_EQ(18000, read_geometry_value(135, 18000));
+	EXPECT_EQ(65536, read_geometry_value(134, 65536));
+	EXPECT_EQ(63536, read_geometry_value(67, 63536));
+}
+
+// Sections on the device itself (the PSD) are one boom: the device. Sections under a sub-boom belong to the
+// top-level boom (the spreader).
+TEST(GeometryRequests, BoomOfSection)
+{
+	using Element = isobus::task_controller_object::DeviceElementObject;
+	isobus::DeviceDescriptorObjectPool pool(3);
+	const std::array<std::uint8_t, 7> localization = { 'e', 'n', 0x50, 0x00, 0x55, 0x55, 0xFF };
+	ASSERT_TRUE(pool.add_device("Test", "1.0", "1", "TEST1", localization, {}, 0));
+	ASSERT_TRUE(pool.add_device_element("Device", 0, 0, Element::Type::Device, 1));
+	ASSERT_TRUE(pool.add_device_element("Section", 1, 1, Element::Type::Section, 2));
+	ASSERT_TRUE(pool.add_device_element("Boom", 2, 1, Element::Type::Function, 3));
+	ASSERT_TRUE(pool.add_device_element("Sub-boom", 3, 3, Element::Type::Function, 4));
+	ASSERT_TRUE(pool.add_device_element("Section", 4, 4, Element::Type::Section, 5));
+	const auto element = [&pool](std::uint16_t id) { return std::dynamic_pointer_cast<Element>(pool.get_object_by_id(id)); };
+	ASSERT_TRUE(boom_of_section(pool, element(2)));
+	EXPECT_EQ(1, boom_of_section(pool, element(2))->get_object_id());
+	ASSERT_TRUE(boom_of_section(pool, element(5)));
+	EXPECT_EQ(3, boom_of_section(pool, element(5))->get_object_id());
+}
