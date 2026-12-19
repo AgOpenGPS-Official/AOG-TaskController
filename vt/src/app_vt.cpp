@@ -16,12 +16,16 @@
 
 #include "logging_utils.hpp"
 #include "rate_page.hpp"
+#include "task_page.hpp"
 
 #include <algorithm>
 #include <array>
+#include <ctime>
 #include <iterator>
 #include <mutex>
 #include <optional>
+
+static_assert(TASK_TOTAL_NAME_LENGTH == TaskTotal0_LEN);
 
 namespace
 {
@@ -309,6 +313,14 @@ void Application::handle_vt_soft_key(std::uint16_t objectID)
 		case KeyRate:
 			vtDataMask = MaskRate;
 			break;
+		case KeyTask:
+			// Pressed again on the Task page, it turns to the next page
+			taskPage = (MaskTask == vtDataMask) ? taskPage + 1 : 0;
+			vtDataMask = MaskTask;
+			break;
+		case TaskFinish:
+			toggle_shown_task_finished();
+			break;
 		case RatePrev:
 			if (ratePage > 0)
 			{
@@ -443,6 +455,22 @@ void Application::change_rate_source(std::size_t row)
 	rateRefusedMs = isobus::SystemTiming::get_timestamp_ms();
 }
 
+void Application::toggle_shown_task_finished()
+{
+	if (!taskShown)
+	{
+		return;
+	}
+	const bool finish = !taskShownFinished;
+	if (!tcServer->set_task_finished(taskShown->index, finish))
+	{
+		return;
+	}
+	taskShownFinished = finish;
+	log("VT") << (finish ? "Task finished" : "Task kept open") << " by the operator: \"" << taskShownField << "\"" << std::endl;
+	add_event({ "", finish ? "Task finished" : "Task kept open", taskShownField, UiColour::Grey });
+}
+
 void Application::try_start_vt_client()
 {
 	const auto vtPartner = vtClient->get_partner_control_function();
@@ -500,6 +528,8 @@ void Application::handle_vt_disconnected()
 		alarmRaisedThisLoss = false;
 		vtDataMask = MaskHome;
 		ratePage = 0;
+		taskPage = 0;
+		taskShown.reset();
 		rateShown.clear();
 		rateRefusal.clear();
 		{
@@ -719,7 +749,7 @@ void Application::update_vt_pages(bool full)
 	vtCommands->active_mask(alarmShown ? MaskAlarm : vtDataMask);
 	if (0 != lastRateControllerMs)
 	{
-		for (const std::uint16_t dataMask : { MaskHome, MaskSections, MaskDevices, MaskEvents, MaskSettings, MaskRate })
+		for (const std::uint16_t dataMask : { MaskHome, MaskSections, MaskDevices, MaskEvents, MaskSettings, MaskRate, MaskTask })
 		{
 			vtCommands->soft_key_mask(dataMask, SoftKeyMaskRate);
 		}
@@ -729,6 +759,7 @@ void Application::update_vt_pages(bool full)
 	update_vt_bars(inputs.sections, full);
 	update_vt_events();
 	update_vt_rate();
+	update_vt_task();
 	update_vt_devices(status, clients, implement);
 	update_vt_settings();
 	const bool developer = developerMode.is_on();
@@ -986,6 +1017,51 @@ void Application::update_vt_rate()
 	vtCommands->string(RatePageText, std::to_string(view.page + 1) + " / " + std::to_string(view.pages), RatePageText_LEN);
 	vtCommands->shown(RatePaging, view.pages > 1);
 	vtCommands->shown(RateAskAgainGroup, view.canAskAgain);
+}
+
+void Application::update_vt_task()
+{
+	const TaskStore store = tcServer->get_task_store();
+	const std::optional<ShownTask> shown = tcServer->shown_task();
+	const auto implementName = [this](std::uint64_t name) {
+		const auto found = implementSnapshots.find(name);
+		return found != implementSnapshots.end() ? found->second.displayName : std::string();
+	};
+	const TaskPageInputs inputs{ implementName, tcServer->read_times(), std::time(nullptr) };
+	const TaskPage view = compute_task_page(store, shown, inputs, taskPage);
+	taskPage = view.page;
+	vtCommands->string(TaskTitle, shorten(view.title, TaskTitle_LEN), TaskTitle_LEN);
+	bool ok = vtCommands->string(TaskField, shorten(view.field, TaskField_LEN), TaskField_LEN);
+	ok &= vtCommands->string(TaskState, shorten(view.state, TaskState_LEN), TaskState_LEN);
+	vtCommands->string(TaskStarted, shorten(view.started, TaskStarted_LEN), TaskStarted_LEN);
+	vtCommands->string(TaskImplement, shorten(view.implement, TaskImplement_LEN), TaskImplement_LEN);
+	for (std::uint16_t i = 0; i < TASK_TOTALS_PER_PAGE; ++i)
+	{
+		const bool used = i < view.totals.size();
+		vtCommands->shown(TaskTotalRow0 + i, used);
+		if (used)
+		{
+			vtCommands->string(TaskTotal0 + i, shorten(view.totals[i].name, TaskTotal0_LEN), TaskTotal0_LEN);
+			vtCommands->string(TaskValue0 + i, shorten(view.totals[i].value, TaskValue0_LEN), TaskValue0_LEN);
+		}
+	}
+	ok &= vtCommands->shown(TaskFinishGroup, !view.finishButton.empty());
+	if (!view.finishButton.empty())
+	{
+		ok &= vtCommands->string(TaskFinishText, view.finishButton, TaskFinishText_LEN);
+	}
+	if (!ok)
+	{
+		return;
+	}
+	if (view.finishButton.empty())
+	{
+		taskShown.reset();
+		return;
+	}
+	taskShown = shown;
+	taskShownFinished = store.tasks[shown->index].finished;
+	taskShownField = store.tasks[shown->index].field;
 }
 
 void Application::update_vt_devices(const UiStatus &status, ClientMap &clients, const ClientState *implement)

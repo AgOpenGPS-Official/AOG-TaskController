@@ -143,6 +143,10 @@ def draw_alloff(d, S, fg):
     d.rectangle([7*S, 35*S, 53*S, 37*S], fill=fg)
     L(d, S, [(14,38),(46,10)], (204,0,0), 9)
     L(d, S, [(14,38),(46,10)], fg, 4)
+def draw_task(d, S, fg):
+    d.rectangle([17*S, 9*S, 43*S, 38*S], outline=fg, width=3*S)
+    d.rectangle([24*S, 6*S, 36*S, 12*S], fill=fg)
+    L(d, S, [(23,24),(28,30),(37,18)], fg, 4)
 
 def pic_img(w, ht, draw_fn):
     S = 4; im = Image.new('RGB', (w*S, ht*S), (255,255,255)); draw_fn(ImageDraw.Draw(im), S)
@@ -441,8 +445,9 @@ def build():
         else:
             pic = icons[name] = new(None, picture, icon(fn, caption, (255,255,255), (204,0,0) if name == 'KeyAllOff' else (51,51,51)), 80)
         key_ids[name] = new(name, key, RED if name == 'KeyAllOff' else DARK, code + 1, [(pic, 0, 0)], fixed=5000 + code)
-    new('SoftKeyMaskMain', skmask, DARK, [key_ids[k[0]] for k in key_defs[:5]], fixed=4000)
-    new('SoftKeyMaskRate', skmask, DARK, [key_ids[k[0]] for k in key_defs[:6]], fixed=4001)
+    KeyTask = P.alloc('KeyTask', fixed=5008)  # Added after the task page: its picture's ID must not move the others
+    new('SoftKeyMaskMain', skmask, DARK, [key_ids[k[0]] for k in key_defs[:5]] + [KeyTask], fixed=4000)
+    new('SoftKeyMaskRate', skmask, DARK, [key_ids[k[0]] for k in key_defs[:5]] + [KeyTask, key_ids['KeyRate']], fixed=4001)
     new('SoftKeyMaskAlarm', skmask, DARK, [key_ids['KeyAlarmHome'], key_ids['KeyAllOff']], fixed=4100)
 
     masks = {'MaskHome': home, 'MaskSettings': settings, 'MaskDevices': devices, 'MaskSections': sections, 'MaskEvents': events}
@@ -478,6 +483,31 @@ def build():
     masks['MaskRate'] = rate
     new('MaskRate', mask, WHITE, 4000, rate, fixed=1005)
 
+    # Objects added from here on start at 10600, so the IDs above never move
+    assert P.nxt <= 10600, P.nxt
+    P.nxt = 10600
+    P.add(KeyTask, key(KeyTask, DARK, 9, [(new(None, picture, icon(draw_task, 'Task'), 80), 0, 0)]))
+
+    # One implement per page, ten totals each; more go on further pages ("Task 1/2")
+    TaskTitle = out('TaskTitle', 320, 28, F_TITLE, initial='Task')
+    TaskField = out('TaskField', 448, 20, F_VALUE)
+    TaskState = out('TaskState', 448, 20, F_VALUE)
+    TaskStarted = out('TaskStarted', 448, 14, F_LABEL)
+    TaskImplement = out('TaskImplement', 448, 20, F_VALUE)
+    TaskTotal0 = out('TaskTotal0', 216, 14, F_LABEL, n=10)
+    TaskValue0 = out('TaskValue0', 200, 20, F_VALUE, just=2, n=10)
+    TaskTotalRow0 = P.alloc('TaskTotalRow0', 10)
+    for k in range(10):
+        P.add(TaskTotalRow0 + k, container(TaskTotalRow0 + k, 432, 22, 1, [(TaskTotal0 + k, 0, 5), (TaskValue0 + k, 232, 2)]))
+    TaskFinishText = out('TaskFinishText', 184, 20, F_VALUE, just=1, initial='Finish task')
+    TaskFinish = new('TaskFinish', button, 192, 40, LIGHT, 40, 0, [(TaskFinishText, 0, 6)])
+    TaskFinishGroup = new('TaskFinishGroup', container, 192, 40, 1, [(TaskFinish, 0, 0)])
+    task = [(HEADER_BAR, 0, 0), (TaskTitle, 12, 10), (HeaderDot, 336, 14), (HeaderStatus, 358, 12),
+            (TaskField, 16, 54), (TaskState, 16, 78), (TaskStarted, 16, 102), (SEP, 16, 122), (TaskImplement, 16, 130)]
+    task += [(TaskTotalRow0 + k, 32, 156 + 22*k) for k in range(10)] + [(SEP, 16, 382), (TaskFinishGroup, 144, 420)]
+    masks['MaskTask'] = task
+    new('MaskTask', mask, WHITE, 4000, task, fixed=1006)
+
     check(P, masks)
     return P
 
@@ -493,14 +523,16 @@ SectionsNumber0 DeveloperTapLayer TapButton0 HeaderBar FillDeveloper SetHint Eve
 DevicesTitle DevDot0 DevPicture0 DevName0 DevLineA0 DevLineB0 DevSeparator0 PicTractor PicTaskController PicTerminal
 PicSeeder PicSprayer PicSpreader PicCultivator PicImplement
 SetScOnConnect SetScOnField SetTecu SetTecuDetail SetNmea SetAbout1 SetAbout2 DeveloperGroup TestSpeed AlarmText
-MaskRate SoftKeyMaskRate RateElement0 RateType0 RateSource0 RateNow0 RateElementButton0 RateSourceButton0 RateRow0 RatePrev RateNext RatePageText RatePaging RateAskAgain RateAskAgainGroup RateWarning'''.split()
+MaskRate SoftKeyMaskRate RateElement0 RateType0 RateSource0 RateNow0 RateElementButton0 RateSourceButton0 RateRow0 RatePrev RateNext RatePageText RatePaging RateAskAgain RateAskAgainGroup RateWarning
+MaskTask KeyTask TaskTitle TaskField TaskState TaskStarted TaskImplement TaskTotal0 TaskValue0 TaskTotalRow0 TaskFinish TaskFinishText TaskFinishGroup'''.split()
 for _p in ('Home', 'Sections'):
     REQUIRED += [_p + 'Glyph' + g + s for g in ('On', 'Off', 'ShouldOn', 'ShouldOff', 'Manual') for s in ('', 'Block')]
     REQUIRED += [_p + 'GlyphShouldOnMark', _p + 'GlyphShouldOffMark']
 ARRAYS = {'HomeSlot0': 64, 'SectionsSlot0': 64, 'SectionsNumber0': 64, 'TapButton0': 64,
           'EventDot0': 8, 'EventTime0': 8, 'EventTitle0': 8, 'EventDetail0': 8, 'EventActive0': 8,
           'DevDot0': 6, 'DevPicture0': 6, 'DevName0': 6, 'DevLineA0': 6, 'DevLineB0': 6, 'DevSeparator0': 5,
-          'RateElement0': 8, 'RateType0': 8, 'RateSource0': 8, 'RateNow0': 8, 'RateElementButton0': 8, 'RateSourceButton0': 8, 'RateRow0': 8}
+          'RateElement0': 8, 'RateType0': 8, 'RateSource0': 8, 'RateNow0': 8, 'RateElementButton0': 8, 'RateSourceButton0': 8, 'RateRow0': 8,
+          'TaskTotal0': 10, 'TaskValue0': 10, 'TaskTotalRow0': 10}
 MULTILINE = {'ProblemText', 'HomeHint', 'SectionsHint', 'SectionsOffset', 'AlarmText', 'RateNow0', 'RateWarning'}
 
 
