@@ -41,6 +41,12 @@ public:
 	Warning check_working(std::uint64_t name, const std::string &client, bool automatic, const std::vector<bool> &actual, std::uint32_t nowMs);
 	bool is_warned(std::uint64_t name) const;
 	void forget(std::uint64_t name);
+	/// @brief Warns when an implement works while no task records it
+	/// @param workingNow whether any implement reports a section on
+	/// @param recorded whether a task runs, or none is expected
+	Warning check_unrecorded(bool workingNow, bool recorded, std::uint32_t nowMs);
+	bool is_unrecorded() const; ///< the warning of check_unrecorded() is up
+	void forget_unrecorded();
 
 	/// @returns e.g. "3 on: 1-2,4", or "all off"
 	/// @param numberOfSections how many to describe, 0 = all
@@ -60,4 +66,5 @@ private:
 	std::uint32_t lastLogMs = 0;
 	bool arriving = false;
 	std::map<std::uint64_t, Working> working; ///< Per client NAME
+	std::optional<Working> unrecorded;
 };

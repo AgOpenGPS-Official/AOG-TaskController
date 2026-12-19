@@ -695,6 +695,9 @@ UiInputs Application::gather_ui_inputs(ClientState *implement, std::uint64_t imp
 	}
 	inputs.aogSendsFieldName = aogSendsFieldName;
 	inputs.fieldName = openFieldName;
+	const std::optional<ShownTask> shown = tcServer->shown_task();
+	inputs.taskRunning = shown && shown->running;
+	inputs.workingWithoutTask = sectionDemand.is_unrecorded();
 	inputs.sectionDemandArriving = sectionDemand.is_arriving();
 	inputs.xteRaw = lastXteValue;
 	inputs.tcAddressOk = tcCF && tcCF->get_address_valid() && (tcCF->get_address() == PREFERRED_TC_ADDRESS);
@@ -785,6 +788,7 @@ void Application::update_vt_home(const UiStatus &status, ClientState *implement)
 	row(RowImplementDot, RowImplementValue, RowImplementValue_LEN, status.implement);
 	row(RowSectionControlDot, RowSectionControlValue, RowSectionControlValue_LEN, status.sectionControl);
 	row(RowFieldDot, RowFieldValue, RowFieldValue_LEN, status.field);
+	row(RowTaskDot, RowTaskValue, RowTaskValue_LEN, status.task);
 	row(RowGuidanceDot, RowGuidanceValue, RowGuidanceValue_LEN, status.guidance);
 
 	const std::uint8_t sectionCount = implement ? implement->get_number_of_sections() : 0;

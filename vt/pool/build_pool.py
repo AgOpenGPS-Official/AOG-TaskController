@@ -301,16 +301,19 @@ def build():
     ProblemBox = new('ProblemBox', container, 448, 100, 1, [(ProblemRect, 0, 0), (ProblemText, 12, 8)])
 
     ROWS = {}
-    for x, name in (('Aog', 'AgOpenGPS'), ('Implement', 'Implement'), ('SectionControl', 'Section\ncontrol'),
-                    ('Field', 'Field'), ('Guidance', 'Guidance'), ('SectionsOn', 'Sections on')):
+    def add_row(x, name):
         two = '\n' in name  # 14 columns leave a 10 px gap before the bold value
         ROWS[x] = (dot('Row%sDot' % x, 20, FillGrey, LineSep), label(112, 26 if two else 14, F_LABEL, name, multi=two),
-                   out('Row%sValue' % x, 300, 20, F_VALUE), 6 if two else 12)
-    def rows(names, y):
+                   out('Row%sValue' % x, 300, 20, F_VALUE), -3 if two else 3)
+    for x, name in (('Aog', 'AgOpenGPS'), ('Implement', 'Implement'), ('SectionControl', 'Section\ncontrol'),
+                    ('Field', 'Field'), ('Guidance', 'Guidance'), ('SectionsOn', 'Sections on')):
+        add_row(x, name)
+    def rows(names, y, step=38):
         ch = []
+        top = (step - 20) // 2
         for x in names:
             d, lab, val, ly = ROWS[x]
-            ch += [(d, 16, y + 9), (lab, 42, y + ly), (val, 164, y + 10), (SEP, 16, y + 38)]; y += 38
+            ch += [(d, 16, y + top), (lab, 42, y + top + ly), (val, 164, y + top + 1), (SEP, 16, y + step)]; y += step
         return ch
 
     def glyphs(prefix, H, W=70):
@@ -338,7 +341,9 @@ def build():
     HomeSpeed = out('HomeSpeed', 208, 28, F_BIG, just=2)
     HomeWidth = out('HomeWidth', 448, 18, F_HINT, just=1)
     HomeHint = out('HomeHint', 448, 40, F_HINT, just=1, multi=True)
-    home = (hdr('AOG Task Controller') + rows(('Aog', 'Implement', 'SectionControl', 'Field', 'Guidance'), 50) +
+    HOME_STEP = 32  # Six rows; the fifth, Task, is added at the end
+    home = (hdr('AOG Task Controller') + rows(('Aog', 'Implement', 'SectionControl', 'Field'), 50, HOME_STEP) +
+            rows(('Guidance',), 50 + 5 * HOME_STEP, HOME_STEP) +
             [(PicTractor, 212, 244), (HomeSectionsCount, 16, 262), (HomeSpeed, 256, 256), (BOOM, 16, 300),
              (HomeWidth, 16, 342), (HomeHint, 16, 384)] + slots('Home', 306) + [(ProblemBox, 16, 372)])
 
@@ -508,6 +513,10 @@ def build():
     masks['MaskTask'] = task
     new('MaskTask', mask, WHITE, 4000, task, fixed=1006)
 
+    add_row('Task', 'Task')
+    home += rows(('Task',), 50 + 4 * HOME_STEP, HOME_STEP)
+    P.objs[P.names['MaskHome']] = mask(P.names['MaskHome'], WHITE, 4000, home)
+
     check(P, masks)
     return P
 
@@ -517,7 +526,7 @@ KeyHome KeySections KeyDevices KeyEvents KeySettings KeyRate KeyAlarmHome KeyAll
 FillGreen FillGrey FillRed FillAmber FillWhite FillDark LineGrey1 LineGrey2 LineRed1 LineRed2
 FontNumberLarge FontNumberSmall TileDot HeaderDot HeaderStatus ProblemBox ProblemText
 RowAogDot RowAogValue RowImplementDot RowImplementValue RowSectionControlDot RowSectionControlValue RowFieldDot RowFieldValue
-RowGuidanceDot RowGuidanceValue RowSectionsOnDot RowSectionsOnValue
+RowGuidanceDot RowGuidanceValue RowTaskDot RowTaskValue RowSectionsOnDot RowSectionsOnValue
 HomeSectionsCount HomeSpeed HomeWidth HomeHint HomeSlot0 SectionsName SectionsOffset SectionsWidth SectionsHint SectionsSlot0
 SectionsNumber0 DeveloperTapLayer TapButton0 HeaderBar FillDeveloper SetHint EventDot0 EventTime0 EventTitle0 EventDetail0 EventActive0
 DevicesTitle DevDot0 DevPicture0 DevName0 DevLineA0 DevLineB0 DevSeparator0 PicTractor PicTaskController PicTerminal

@@ -151,6 +151,8 @@
 #define TaskFinish 10637
 #define TaskFinishGroup 10638
 #define MaskTask 1006
+#define RowTaskDot 10639
+#define RowTaskValue 10641
 
 #define HeaderStatus_LEN 10
 #define ProblemText_LEN 175
@@ -196,6 +198,7 @@
 #define TaskTotal0_LEN 27
 #define TaskValue0_LEN 16
 #define TaskFinishText_LEN 15
+#define RowTaskValue_LEN 25
 
 #define ProblemText_COLS 35
 #define HomeHint_COLS 56
