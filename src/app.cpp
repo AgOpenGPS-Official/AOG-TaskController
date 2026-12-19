@@ -26,6 +26,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <filesystem>
 #include <iomanip>
 #include <iostream>
 #include <mutex>
@@ -426,6 +427,7 @@ void Application::setup_task_controller_server()
 	// any Language Command (AgIsoVirtualTerminal) switches to them. A request is still answered (update_vt_units).
 	languageInterface.set_send_on_address_claim(false);
 	tcServer->initialize();
+	tcServer->load_tasks(std::filesystem::path(Settings::get_filename_path("tasks.json")).parent_path());
 	tcServer->set_section_control_on_connect(settings->is_section_control_on_connect());
 	tcServer->start_stale_client_detection();
 	// An implement still connected to a previous run of the TC (a restart takes only a few seconds) would keep
@@ -741,8 +743,7 @@ void Application::setup_udp_connections()
 			// name at offset 5+" layout does not match what AOG actually sends — the
 			// payload was exactly N raw UTF-8 name bytes, nothing else. An empty
 			// payload means the field is closed.
-			// The stack sends the latest value, at most every 200 ms, so a close and reopen inside that window reaches clients as one unbroken 1
-			tcServer->set_task_totals_active(!data.empty());
+			tcServer->set_open_field(std::string(data.begin(), data.end()));
 			if (data.empty())
 			{
 				if (!openFieldName.empty())
@@ -906,6 +907,7 @@ void Application::enter_developer_mode()
 	set_tecu_speed(0);
 	feed_developer_demand();
 	tcServer->update_section_control_enabled(true);
+	tcServer->set_totals_active_without_task(true);
 	barSections = 0xFF;
 	// The check is paused while on, so a warning from before would stay; after leaving it starts again
 	events.resolve("wwd");
@@ -923,6 +925,7 @@ void Application::leave_developer_mode(const std::string &reason)
 	set_tecu_speed(0);
 	feed_developer_demand();
 	tcServer->update_section_control_enabled(aogSectionControlOn);
+	tcServer->set_totals_active_without_task(false);
 	log("TC") << "Developer mode off: " << reason << std::endl;
 	add_event({ "", "Developer mode off", reason, UiColour::Grey });
 }
@@ -1027,7 +1030,13 @@ bool Application::update()
 		// first Client Task arrives, and only after update() has processed it is the client active
 		const auto staleCandidates = tcServer->take_stale_client_candidates();
 		tcServer->update();
+		tcServer->update_task_totals();
 		recover_stale_clients(staleCandidates);
+		for (const auto name : tcServer->take_refused_restores())
+		{
+			const auto snapshot = implementSnapshots.find(name);
+			add_event({ "", "Totals not restored", "TC adds them up: " + (snapshot != implementSnapshots.end() ? snapshot->second.displayName : std::string("an implement")), UiColour::Amber });
+		}
 	}
 	if (tcFunctionalities)
 		tcFunctionalities->update();

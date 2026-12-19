@@ -47,9 +47,16 @@ public:
 	void on_value(std::uint64_t name, std::uint16_t element, std::uint16_t ddi, std::int32_t value);
 	/// @returns what to send now; also moves the task on, so call it every update
 	std::vector<Message> update(std::uint32_t nowMs);
+	/// @brief The set in a message from update() couldn't be sent: it is sent again, instead of counting as refused
+	void set_not_sent(std::uint64_t name, std::uint16_t element, std::uint16_t ddi);
 	/// @returns the clients that didn't take a stored total while the field was open, each once per resume or reconnect; also clears the list
 	std::vector<std::uint64_t> take_refused_restores();
+	/// @brief Keeps the bit on while no field is open: some implements only switch sections while a task runs
+	void set_active_without_task(bool on);
 	bool is_active() const; ///< What the TC Status task totals active bit should be
+	/// @returns false while that total is collected: send no request for it then. Else notes the request, as its
+	/// answer, which looks the same, could otherwise be taken for the answer to a restore's
+	bool allow_request_elsewhere(std::uint64_t name, std::uint16_t element, std::uint16_t ddi, std::uint32_t nowMs);
 	const TaskStore &get_store() const;
 
 private:
@@ -73,7 +80,9 @@ private:
 		bool ask = false; ///< Request it before setting it: it was just set, or the implement may still have its count
 		bool sent = false; ///< Set once already: a low answer is requested again, not set twice, as a late implement answers a request before it applies the set sent ahead of it
 		std::uint8_t tries = 0;
+		std::uint8_t notSent = 0; ///< Sets the stack couldn't send: they give their try back, but RESTORE_TRIES of them end the restore
 		std::int32_t offset = 0; ///< Added to what the implement reports when it didn't take the stored value
+		std::optional<std::uint32_t> requestedElsewhereMs; ///< A restore requests it only a response timeout after this
 
 		bool operator==(const Total &other) const
 		{
@@ -120,8 +129,10 @@ private:
 
 	std::optional<std::string> wanted; ///< Not set until AgOpenGPS names a field or closes it
 	bool active = true;
+	bool activeWithoutTask = false; ///< See set_active_without_task()
 	Phase phase = Phase::Idle;
 	std::uint32_t phaseSinceMs = 0;
+	std::optional<std::uint32_t> lastRequestOrTimeoutMs; ///< The last request, ours or from elsewhere, or our last timeout: a task starts only a response timeout after it, as a late answer could carry the last field's count
 	std::size_t task = 0; ///< Index in TaskStore::tasks, while Starting, Running or Pausing
 	bool pauseQueued = false;
 	bool pollDue = false;

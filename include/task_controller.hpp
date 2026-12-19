@@ -15,10 +15,12 @@
 #include "isobus/isobus/isobus_device_descriptor_object_pool.hpp"
 #include "isobus/isobus/isobus_standard_data_description_indices.hpp"
 #include "isobus/isobus/isobus_task_controller_server.hpp"
+#include "task_totals.hpp"
 
 #include <array>
 #include <cstdint>
 #include <deque>
+#include <filesystem>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -502,6 +504,25 @@ public:
 	/// @brief The tractor's ground speed from AOG (PGN 242 DDI 397), mm/s, for the area of implements without DDI 116
 	void set_ground_speed_mm_s(std::int32_t speedMmPerSecond);
 
+	/// @brief Loads the stored tasks from this directory and saves them there; without it tasks stay in memory
+	void load_tasks(const std::filesystem::path &directory);
+
+	/// @brief The field AOG has open (PGN 0xF3), empty when closed: starts, resumes or pauses its task
+	void set_open_field(const std::string &name);
+
+	/// @brief Keeps the task totals active bit on while no field is open, for developer mode
+	void set_totals_active_without_task(bool on);
+
+	/// @brief Sends what the task needs and sets the task totals active bit. Call right after update(), never while quiet.
+	/// request_measurement_commands() must run every update too: it sees when the changed bit has gone out.
+	void update_task_totals();
+
+	/// @brief The clients that didn't take a stored total back; also clears the list
+	std::vector<std::uint64_t> take_refused_restores();
+
+	/// @brief Returns a copy, so the result stays valid after clientsMutex is released
+	TaskStore get_task_store() const;
+
 	/// @brief Starts watching for clients that talk to us as if connected although we do not know them.
 	/// See find_stale_clients(). Call once, after initialize().
 	void start_stale_client_detection();
@@ -658,6 +679,8 @@ private:
 	bool quiet = false; ///< See set_quiet(). Guarded by clientsMutex
 	bool lastTaskTotalsActive = false; ///< The task totals active bit last seen. Guarded by clientsMutex
 	std::optional<std::uint32_t> statusSentBeforeTotalsChange; ///< The stack's last TC Status time when the bit changed; once a newer one went out, the implements have seen the change. Guarded by clientsMutex
+	std::optional<std::uint32_t> totalsBitStatusSent_ms; ///< When the first TC Status with the changed bit went out: later ones (busy, periodic) don't restart the wait. Guarded by clientsMutex
+	TaskTotals taskTotals; ///< Guarded by clientsMutex
 	bool rcHeard = false; ///< RateController has sent something (0xF2 / 0xF4): rate subscriptions and messages start
 	std::uint32_t rcHeardMs = 0; ///< When it was first heard
 	static constexpr std::uint32_t RC_INFO_SETTLE_MS = 2500; ///< RC sends every channel's info within 2 s: then each element's match is reported
@@ -690,7 +713,8 @@ private:
 	/// @brief RC's channels are known: forgets those it no longer announces and matches again. Caller must hold clientsMutex.
 	void finish_rc_settling();
 	/// @brief Sends every client its measurement commands again once a TC Status with a changed task totals active bit
-	/// went out: clients stop all measurements then (ISO 11783-10 6.8 d). Caller must hold clientsMutex.
+	/// went out: clients stop all measurements then (ISO 11783-10 6.8 d). update_task_totals() waits for that status too.
+	/// Caller must hold clientsMutex.
 	void resend_measurements_after_totals_change();
 	/// @brief Sends one subscription the way its kind says
 	void send_subscription(std::shared_ptr<isobus::ControlFunction> client, const RateSubscription &subscription);

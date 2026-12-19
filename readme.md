@@ -124,6 +124,7 @@ The application logs the detected VT version, screen size, softkey dimensions, a
 - **Maximum Sections:** 64 (supports both individual sections and zone-based control)
 - **Section Control:** Generation 1 (TC-SC) with support for DDI 160/161/290
 - **Track Control:** Level 1 — negotiates the level with the implement (DDI 505/506) and switches its track control on and off (DDI 515) together with AgOpenGPS's Auto command
+- **Totals:** collects each implement's totals per AgOpenGPS field, sets them back when the field is opened again, and exports them as ISOXML in `TASKDATA/TASKDATA.XML` next to `settings.json`. Needs an AgOpenGPS version that sends the field name
 
 ### Guidance data sent to implements
 
