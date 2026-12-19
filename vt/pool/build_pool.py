@@ -31,7 +31,7 @@ DARK = c(51,51,51); MID = c(102,102,102); GREY = c(153,153,153); LIGHT = c(204,2
 GREEN = c(0,153,51); RED = c(204,0,0); AMBER = c(204,102,0)
 
 # font size code -> (char width, char height); only the four sizes the pool uses
-FONT_PX = {2: (8, 12), 3: (12, 16), 5: (16, 24), 6: (24, 32)}
+FONT_PX = {0: (6, 8), 2: (8, 12), 3: (12, 16), 5: (16, 24), 6: (24, 32)}
 
 Pic = namedtuple('Pic', 'w h raw')
 _nearest = {}
@@ -144,9 +144,10 @@ def draw_alloff(d, S, fg):
     L(d, S, [(14,38),(46,10)], (204,0,0), 9)
     L(d, S, [(14,38),(46,10)], fg, 4)
 
-def pic_img(w, ht, draw_fn):
+def pic_img(w, ht, draw_fn, turn=0):
     S = 4; im = Image.new('RGB', (w*S, ht*S), (255,255,255)); draw_fn(ImageDraw.Draw(im), S)
-    return to_vt(im.resize((w, ht), Image.LANCZOS))
+    if turn: im = im.rotate(turn, expand=True)
+    return to_vt(im.resize((im.width // S, im.height // S), Image.LANCZOS))
 
 DK = (51,51,51); GR = (0,153,51); AM = (255,153,0); BLUE = (0,153,255)
 def draw_tractor(d, S):
@@ -259,8 +260,10 @@ def build():
     F_VALUE = P.font(BLACK, 3, 1); F_BIG = P.font(BLACK, 5, 1); F_HINT = P.font(DARK, 2, 0)
     F_MSG = P.font(WHITE, 3, 1); F_ALARM = P.font(BLACK, 6, 1); F_TIME = P.font(MID, 3, 0)
     F_GROUP = P.font(MID, 2, 1); F_ACTIVE = P.font(RED, 2, 1); F_NUM = P.font(BLACK, 3, 1, 'FontNumberLarge'); P.font(BLACK, 2, 0, 'FontNumberSmall')
+    F_SMALL = P.font(DARK, 0, 0)
 
-    LineSep = new(None, lattr, LIGHT, 1); LineWhite = new(None, lattr, WHITE, 2); LineDim = new(None, lattr, DARK, 2)
+    LineSep = new(None, lattr, LIGHT, 1); LineWhite = new(None, lattr, WHITE, 2); LineDim = new('LineDark', lattr, DARK, 2)
+    LineNone = new(None, lattr, DARK, 0)
     LineGrey1 = new('LineGrey1', lattr, GREY, 1); LineGrey2 = new('LineGrey2', lattr, GREY, 2)
     LineRed1 = new('LineRed1', lattr, RED, 1); LineRed2 = new('LineRed2', lattr, RED, 2)
     FillGreen = new('FillGreen', fattr, GREEN); FillGrey = new('FillGrey', fattr, GREY)
@@ -273,7 +276,6 @@ def build():
     SEP = new(None, hline, 448, 1, LineSep)
     HEADER_BAR = new('HeaderBar', rect, 480, 44, FillDark, LineSep)
     BOOM = new(None, rect, 445, 6, FillDark, LineSep)
-    OFFSET_LINE = new(None, hline, 2, 48, LineDim)
 
     TileDot = dot('TileDot', 24, FillGrey, LineWhite)
     HeaderDot = dot('HeaderDot', 16, FillGrey, LineWhite)
@@ -339,10 +341,45 @@ def build():
              (HomeWidth, 16, 342), (HomeHint, 16, 384)] + slots('Home', 306) + [(ProblemBox, 16, 372)])
 
     glyphs('Sections', 40)
-    SectionsName = out('SectionsName', 190, 20, F_VALUE)
-    SectionsOffset = out('SectionsOffset', 218, 36, F_HINT, multi=True)
+    # One page per implement with sections: the title says which ("Sections 1/3"); the name gets its own line
+    SectionsTitle = out('SectionsTitle', 320, 28, F_TITLE, initial='Sections')
+    SectionsName = out('SectionsName', 448, 20, F_VALUE)
     SectionsWidth = out('SectionsWidth', 448, 14, F_HINT, just=1)
+    # Its own line under the bar, so the app can hide it while the boom rows are up (Home keeps BOOM)
+    SectionsBoomLine = new('SectionsBoomLine', rect, 445, 6, FillDark, LineSep)
+
+    # Mount diagram: the tractor seen from above with its front to the left, the implement as a box, a ring for a
+    # drawbar hitch and the distances over the lines; the app places the parts for front, rear or trailed
+    MountTractor = new('MountTractor', picture, pic_img(56, 56, draw_tractor, turn=90), 56)
+    MountBox = new('MountBox', rect, 36, 28, FillGrey, LineDim)
+    MountHitch = new('MountHitch', rect, 6, 6, FillDark, LineNone)  # the drawbar's pin
+    # No border: the VT draws the fill inside the line width, which would leave nothing of a 2 px line
+    MountLine1 = new('MountLine1', rect, 0, 2, FillDark, LineNone)
+    MountLine2 = new('MountLine2', rect, 0, 2, FillDark, LineNone)
+    MountLine3 = new('MountLine3', rect, 0, 2, FillDark, LineNone)
+    MountWheel = new('MountWheel', ellipse, 12, 12, FillWhite, LineDim)  # at the reference point, usually the axle
+    MountText1 = out('MountText1', 56, 14, F_HINT, just=1)
+    MountText2 = out('MountText2', 56, 14, F_HINT, just=1)
+    MountText3 = out('MountText3', 56, 14, F_HINT, just=1)
+    # 64 high: 8 px above and below the tractor, to move it sideways when the implement is shifted
+    MountDiagram = new('MountDiagram', container, 264, 64, 0, [(MountTractor, 208, 4), (MountBox, 0, 18), (MountHitch, 0, 29),
+                                                             (MountLine1, 40, 31), (MountLine2, 0, 31), (MountLine3, 0, 31), (MountWheel, 0, 26),
+                                                             (MountText1, 94, 12), (MountText2, 0, 12), (MountText3, 0, 12)])
+
+    # The booms in rows, side by side when they share an offset, each named over its cells, cells to scale; the
+    # app sizes, places and colours them
+    BOOM_ROWS, BOOM_CELLS = 6, 64
+    BoomLabel0 = out('BoomLabel0', 144, 14, F_SMALL, n=BOOM_ROWS)
+    BoomGap0 = out('BoomGap0', 44, 14, F_SMALL, n=BOOM_ROWS - 1)
+    BoomSep0 = P.alloc('BoomSep0', BOOM_ROWS - 1)
+    for k in range(BOOM_ROWS - 1): P.add(BoomSep0 + k, rect(BoomSep0 + k, 0, 0, FillDark, LineNone))
+    BoomCell0 = P.alloc('BoomCell0', BOOM_CELLS)
+    for k in range(BOOM_CELLS): P.add(BoomCell0 + k, rect(BoomCell0 + k, 0, 0, FillWhite, LineGrey2, 0))
+    BoomRows = new('BoomRows', container, 448, 96, 1, [(BoomLabel0 + r, 46, r * 16) for r in range(BOOM_ROWS)] +
+                   [(BoomGap0 + g, 0, g * 16 + 8) for g in range(BOOM_ROWS - 1)] + [(BoomSep0 + k, 46, 0) for k in range(BOOM_ROWS - 1)] +
+                   [(BoomCell0 + c, 46, 0) for c in range(BOOM_CELLS)])
     SectionsHint = out('SectionsHint', 448, 40, F_HINT, just=1, multi=True)
+    SectionsHidden = out('SectionsHidden', 448, 20, F_ACTIVE, just=1)  # when booms or sections do not fit
     legend = []
     mark16 = new(None, rect, 16, 4, FillBlack, LineSep)
     for x, text_, shape, marked in ((16, 'On', new(None, rect, 16, 16, FillGreen, LineSep), False),
@@ -350,18 +387,18 @@ def build():
                                     (124, 'Manual', new(None, rect, 16, 16, FillGrey, LineSep), False),
                                     (206, 'Should be on', new(None, rect, 16, 10, FillWhite, LineRed2, 0), True),
                                     (336, 'Should be off', new(None, rect, 16, 10, FillAmber, LineSep), True)):
-        legend += [(shape, x, 240), (label(8 * len(text_) + 8, 14, F_HINT, text_), x + 22, 242)]
-        if marked: legend.append((mark16, x, 252))
-    section_slots = slots('Sections', 166)
+        legend += [(shape, x, 264), (label(8 * len(text_) + 8, 14, F_HINT, text_), x + 22, 266)]
+        if marked: legend.append((mark16, x, 276))
+    section_slots = slots('Sections', 190)
     SectionsNumber0 = out('SectionsNumber0', 24, 16, F_NUM, just=1, n=64)
-    numbers = [(SectionsNumber0 + k, 16 + 75*k if k < 6 else 16, 178) for k in range(64)]
+    numbers = [(SectionsNumber0 + k, 16 + 75*k if k < 6 else 16, 202) for k in range(64)]
     TapButton0 = P.alloc('TapButton0', 64)
     for k in range(64): P.add(TapButton0 + k, button(TapButton0 + k, 70, 40, WHITE, k, 0x28))
     DeveloperTapLayer = new('DeveloperTapLayer', container, 445, 40, 1, [(TapButton0 + k, 0, 0) for k in range(64)])
-    sections = (hdr('Sections') + [(SectionsName, 16, 60), (PicTractor, 212, 56), (OFFSET_LINE, 239, 112),
-                (SectionsOffset, 246, 122), (BOOM, 16, 160), (SectionsWidth, 16, 214)] + legend +
-                rows(('SectionControl', 'SectionsOn'), 270) + [(SectionsHint, 16, 384)] + section_slots + numbers +
-                [(DeveloperTapLayer, 16, 166), (ProblemBox, 16, 372)])
+    sections = ([(HEADER_BAR, 0, 0), (SectionsTitle, 12, 10), (HeaderDot, 336, 14), (HeaderStatus, 358, 12)] +
+                [(SectionsName, 16, 50), (MountDiagram, 200, 70), (SectionsBoomLine, 16, 184), (SectionsWidth, 16, 238)] + legend +
+                rows(('SectionControl', 'SectionsOn'), 294) + [(SectionsHint, 16, 408), (SectionsHidden, 16, 452)] + section_slots + numbers +
+                [(BoomRows, 16, 136), (DeveloperTapLayer, 16, 190), (ProblemBox, 16, 372)])
 
     EventDot0 = P.alloc('EventDot0', 8)
     for n in range(8): P.add(EventDot0 + n, ellipse(EventDot0 + n, 20, 20, FillWhite, LineSep))
@@ -488,7 +525,9 @@ FillGreen FillGrey FillRed FillAmber FillWhite FillDark LineGrey1 LineGrey2 Line
 FontNumberLarge FontNumberSmall TileDot HeaderDot HeaderStatus ProblemBox ProblemText
 RowAogDot RowAogValue RowImplementDot RowImplementValue RowSectionControlDot RowSectionControlValue RowFieldDot RowFieldValue
 RowGuidanceDot RowGuidanceValue RowSectionsOnDot RowSectionsOnValue
-HomeSectionsCount HomeSpeed HomeWidth HomeHint HomeSlot0 SectionsName SectionsOffset SectionsWidth SectionsHint SectionsSlot0
+HomeSectionsCount HomeSpeed HomeWidth HomeHint HomeSlot0 SectionsTitle SectionsName SectionsWidth SectionsHint SectionsSlot0
+SectionsBoomLine LineDark MountDiagram MountTractor MountBox MountHitch MountLine1 MountLine2 MountLine3 MountWheel MountText1 MountText2 MountText3
+BoomRows BoomLabel0 BoomGap0 BoomSep0 BoomCell0 SectionsHidden
 SectionsNumber0 DeveloperTapLayer TapButton0 HeaderBar FillDeveloper SetHint EventDot0 EventTime0 EventTitle0 EventDetail0 EventActive0
 DevicesTitle DevDot0 DevPicture0 DevName0 DevLineA0 DevLineB0 DevSeparator0 PicTractor PicTaskController PicTerminal
 PicSeeder PicSprayer PicSpreader PicCultivator PicImplement
@@ -497,11 +536,11 @@ MaskRate SoftKeyMaskRate RateElement0 RateType0 RateSource0 RateNow0 RateElement
 for _p in ('Home', 'Sections'):
     REQUIRED += [_p + 'Glyph' + g + s for g in ('On', 'Off', 'ShouldOn', 'ShouldOff', 'Manual') for s in ('', 'Block')]
     REQUIRED += [_p + 'GlyphShouldOnMark', _p + 'GlyphShouldOffMark']
-ARRAYS = {'HomeSlot0': 64, 'SectionsSlot0': 64, 'SectionsNumber0': 64, 'TapButton0': 64,
+ARRAYS = {'BoomLabel0': 6, 'BoomGap0': 5, 'BoomSep0': 5, 'BoomCell0': 64, 'HomeSlot0': 64, 'SectionsSlot0': 64, 'SectionsNumber0': 64, 'TapButton0': 64,
           'EventDot0': 8, 'EventTime0': 8, 'EventTitle0': 8, 'EventDetail0': 8, 'EventActive0': 8,
           'DevDot0': 6, 'DevPicture0': 6, 'DevName0': 6, 'DevLineA0': 6, 'DevLineB0': 6, 'DevSeparator0': 5,
           'RateElement0': 8, 'RateType0': 8, 'RateSource0': 8, 'RateNow0': 8, 'RateElementButton0': 8, 'RateSourceButton0': 8, 'RateRow0': 8}
-MULTILINE = {'ProblemText', 'HomeHint', 'SectionsHint', 'SectionsOffset', 'AlarmText', 'RateNow0', 'RateWarning'}
+MULTILINE = {'ProblemText', 'HomeHint', 'SectionsHint', 'AlarmText', 'RateNow0', 'RateWarning'}
 
 
 def check(P, masks):
