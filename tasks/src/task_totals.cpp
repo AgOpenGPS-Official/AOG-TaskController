@@ -205,11 +205,13 @@ void TaskTotals::on_value(std::uint64_t name, std::uint16_t element, std::uint16
 	if (TotalValue *stored = find_stored(client, *listed))
 	{
 		stored->value = total;
+		stored->settable = listed->settable;
 	}
 	else
 	{
-		store.tasks[task].periods.back().values.push_back({ client.device, element, ddi, total });
+		store.tasks[task].periods.back().values.push_back({ client.device, element, ddi, total, listed->settable });
 	}
+	client.lastRead = localTime();
 }
 
 std::vector<TaskTotals::Message> TaskTotals::update(std::uint32_t nowMs)
@@ -255,6 +257,47 @@ void TaskTotals::set_active_without_task(bool on)
 bool TaskTotals::is_active() const
 {
 	return active;
+}
+
+std::optional<ShownTask> TaskTotals::shown_task() const
+{
+	if (phase == Phase::Starting || phase == Phase::Running || phase == Phase::Pausing)
+	{
+		return ShownTask{ task, true };
+	}
+	std::optional<ShownTask> last;
+	const std::string *lastStop = nullptr;
+	for (std::size_t i = 0; i < store.tasks.size(); ++i)
+	{
+		const auto &periods = store.tasks[i].periods;
+		if (!periods.empty() && (lastStop == nullptr || periods.back().stop >= *lastStop))
+		{
+			lastStop = &periods.back().stop;
+			last = ShownTask{ i, false };
+		}
+	}
+	return last;
+}
+
+bool TaskTotals::set_task_finished(std::size_t index, bool finished)
+{
+	if (index >= store.tasks.size())
+	{
+		return false;
+	}
+	store.tasks[index].finished = finished;
+	save();
+	return true;
+}
+
+std::map<std::size_t, std::string> TaskTotals::read_times() const
+{
+	std::map<std::size_t, std::string> times;
+	for (const auto &[name, client] : clients)
+	{
+		times[client.device] = client.lastRead;
+	}
+	return times;
 }
 
 bool TaskTotals::allow_request_elsewhere(std::uint64_t name, std::uint16_t element, std::uint16_t ddi, std::uint32_t nowMs)
@@ -437,7 +480,7 @@ void TaskTotals::finish_pause()
 {
 	store.tasks[task].periods.back().stop = localTime();
 	save();
-	log("Tasks") << "Paused task \"" << store.tasks[task].field << "\" with " << total_count() << " totals" << std::endl;
+	log("Tasks") << (store.tasks[task].finished ? "Finished" : "Paused") << " task \"" << store.tasks[task].field << "\" with " << total_count() << " totals" << std::endl;
 	phase = Phase::Idle;
 }
 
