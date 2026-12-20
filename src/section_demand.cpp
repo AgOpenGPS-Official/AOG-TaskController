@@ -110,6 +110,39 @@ void SectionDemand::forget(std::uint64_t name)
 	working.erase(name);
 }
 
+SectionDemand::Warning SectionDemand::check_unrecorded(bool workingNow, bool recorded, std::uint32_t nowMs)
+{
+	if (!workingNow || recorded)
+	{
+		const bool warned = is_unrecorded();
+		unrecorded.reset();
+		return warned ? Warning::Cleared : Warning::None;
+	}
+
+	if (!unrecorded)
+	{
+		unrecorded = Working{ nowMs, false };
+	}
+	if (unrecorded->warned || ((nowMs - unrecorded->sinceMs) < WORKING_WITHOUT_DEMAND_WARNING_MS))
+	{
+		return Warning::None;
+	}
+	unrecorded->warned = true;
+	log("AOG") << "WARNING: an implement has been working for " << (WORKING_WITHOUT_DEMAND_WARNING_MS / 1000)
+	           << " s but no task is running, so the work is not recorded. Is a field open in AOG?" << std::endl;
+	return Warning::Raised;
+}
+
+bool SectionDemand::is_unrecorded() const
+{
+	return unrecorded && unrecorded->warned;
+}
+
+void SectionDemand::forget_unrecorded()
+{
+	unrecorded.reset();
+}
+
 std::string SectionDemand::describe(const std::vector<bool> &demand, std::uint8_t numberOfSections)
 {
 	std::ostringstream ranges;

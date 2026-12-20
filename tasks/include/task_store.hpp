@@ -16,6 +16,7 @@ struct TotalValue
 	std::uint16_t element;
 	std::uint16_t ddi;
 	std::int32_t value;
+	bool settable = true; ///< Not settable: a lifetime total, stored but never set
 };
 
 struct TaskPeriod
