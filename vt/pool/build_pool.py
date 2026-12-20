@@ -11,6 +11,7 @@ import math
 import struct
 import sys
 from collections import Counter, namedtuple
+from contextlib import contextmanager
 from pathlib import Path
 
 import resvg_py
@@ -143,6 +144,10 @@ def draw_alloff(d, S, fg):
     d.rectangle([7*S, 35*S, 53*S, 37*S], fill=fg)
     L(d, S, [(14,38),(46,10)], (204,0,0), 9)
     L(d, S, [(14,38),(46,10)], fg, 4)
+def draw_task(d, S, fg):
+    d.rectangle([17*S, 9*S, 43*S, 38*S], outline=fg, width=3*S)
+    d.rectangle([24*S, 6*S, 36*S, 12*S], fill=fg)
+    L(d, S, [(23,24),(28,30),(37,18)], fg, 4)
 
 def pic_img(w, ht, draw_fn, turn=0):
     S = 4; im = Image.new('RGB', (w*S, ht*S), (255,255,255)); draw_fn(ImageDraw.Draw(im), S)
@@ -207,7 +212,7 @@ def draw_warning(d, S):
 
 class Pool:
     def __init__(s):
-        s.objs = {}; s.names = {}; s.lens = {}; s.cols = {}; s.fonts = {}; s.sizes = {}; s.nxt = 10000
+        s.objs = {}; s.names = {}; s.lens = {}; s.cols = {}; s.fonts = {}; s.sizes = {}; s.nxt = 10000; s.blocks = {}
 
     def alloc(s, name=None, n=1, fixed=None):
         i = s.nxt if fixed is None else fixed
@@ -216,6 +221,13 @@ class Pool:
             assert name not in s.names, name
             s.names[name] = i; s.sizes[name] = n
         return i
+
+    @contextmanager
+    def ids_from(s, start):
+        """Objects made inside get IDs from start on, so one added in the middle doesn't move the IDs after it."""
+        outside, s.nxt = s.nxt, s.blocks.get(start, start)
+        yield
+        s.blocks[start], s.nxt = s.nxt, outside
 
     def add(s, i, data):
         assert i not in s.objs, i
@@ -251,6 +263,10 @@ class Pool:
 text_obj = text
 
 
+# The Sections page's boom rows and mount diagram; 10600 on is the task page
+BOOM_IDS = 10800
+
+
 def build():
     REFS.clear()
     P = Pool()
@@ -260,10 +276,10 @@ def build():
     F_VALUE = P.font(BLACK, 3, 1); F_BIG = P.font(BLACK, 5, 1); F_HINT = P.font(DARK, 2, 0)
     F_MSG = P.font(WHITE, 3, 1); F_ALARM = P.font(BLACK, 6, 1); F_TIME = P.font(MID, 3, 0)
     F_GROUP = P.font(MID, 2, 1); F_ACTIVE = P.font(RED, 2, 1); F_NUM = P.font(BLACK, 3, 1, 'FontNumberLarge'); P.font(BLACK, 2, 0, 'FontNumberSmall')
-    F_SMALL = P.font(DARK, 0, 0)
+    with P.ids_from(BOOM_IDS): F_SMALL = P.font(DARK, 0, 0)
 
     LineSep = new(None, lattr, LIGHT, 1); LineWhite = new(None, lattr, WHITE, 2); LineDim = new('LineDark', lattr, DARK, 2)
-    LineNone = new(None, lattr, DARK, 0)
+    with P.ids_from(BOOM_IDS): LineNone = new(None, lattr, DARK, 0)
     LineGrey1 = new('LineGrey1', lattr, GREY, 1); LineGrey2 = new('LineGrey2', lattr, GREY, 2)
     LineRed1 = new('LineRed1', lattr, RED, 1); LineRed2 = new('LineRed2', lattr, RED, 2)
     FillGreen = new('FillGreen', fattr, GREEN); FillGrey = new('FillGrey', fattr, GREY)
@@ -276,6 +292,7 @@ def build():
     SEP = new(None, hline, 448, 1, LineSep)
     HEADER_BAR = new('HeaderBar', rect, 480, 44, FillDark, LineSep)
     BOOM = new(None, rect, 445, 6, FillDark, LineSep)
+    P.alloc()  # unused: was the line from the tractor to the boom
 
     TileDot = dot('TileDot', 24, FillGrey, LineWhite)
     HeaderDot = dot('HeaderDot', 16, FillGrey, LineWhite)
@@ -299,16 +316,19 @@ def build():
     ProblemBox = new('ProblemBox', container, 448, 100, 1, [(ProblemRect, 0, 0), (ProblemText, 12, 8)])
 
     ROWS = {}
-    for x, name in (('Aog', 'AgOpenGPS'), ('Implement', 'Implement'), ('SectionControl', 'Section\ncontrol'),
-                    ('Field', 'Field'), ('Guidance', 'Guidance'), ('SectionsOn', 'Sections on')):
+    def add_row(x, name):
         two = '\n' in name  # 14 columns leave a 10 px gap before the bold value
         ROWS[x] = (dot('Row%sDot' % x, 20, FillGrey, LineSep), label(112, 26 if two else 14, F_LABEL, name, multi=two),
-                   out('Row%sValue' % x, 300, 20, F_VALUE), 6 if two else 12)
-    def rows(names, y):
+                   out('Row%sValue' % x, 300, 20, F_VALUE), -3 if two else 3)
+    for x, name in (('Aog', 'AgOpenGPS'), ('Implement', 'Implement'), ('SectionControl', 'Section\ncontrol'),
+                    ('Field', 'Field'), ('Guidance', 'Guidance'), ('SectionsOn', 'Sections on')):
+        add_row(x, name)
+    def rows(names, y, step=38):
         ch = []
+        top = (step - 20) // 2
         for x in names:
             d, lab, val, ly = ROWS[x]
-            ch += [(d, 16, y + 9), (lab, 42, y + ly), (val, 164, y + 10), (SEP, 16, y + 38)]; y += 38
+            ch += [(d, 16, y + top), (lab, 42, y + top + ly), (val, 164, y + top + 1), (SEP, 16, y + step)]; y += step
         return ch
 
     def glyphs(prefix, H, W=70):
@@ -336,50 +356,54 @@ def build():
     HomeSpeed = out('HomeSpeed', 208, 28, F_BIG, just=2)
     HomeWidth = out('HomeWidth', 448, 18, F_HINT, just=1)
     HomeHint = out('HomeHint', 448, 40, F_HINT, just=1, multi=True)
-    home = (hdr('AOG Task Controller') + rows(('Aog', 'Implement', 'SectionControl', 'Field', 'Guidance'), 50) +
+    HOME_STEP = 32  # Six rows; the fifth, Task, is added at the end
+    home = (hdr('AOG Task Controller') + rows(('Aog', 'Implement', 'SectionControl', 'Field'), 50, HOME_STEP) +
+            rows(('Guidance',), 50 + 5 * HOME_STEP, HOME_STEP) +
             [(PicTractor, 212, 244), (HomeSectionsCount, 16, 262), (HomeSpeed, 256, 256), (BOOM, 16, 300),
              (HomeWidth, 16, 342), (HomeHint, 16, 384)] + slots('Home', 306) + [(ProblemBox, 16, 372)])
 
     glyphs('Sections', 40)
-    # One page per implement with sections: the title says which ("Sections 1/3"); the name gets its own line
-    SectionsTitle = out('SectionsTitle', 320, 28, F_TITLE, initial='Sections')
     SectionsName = out('SectionsName', 448, 20, F_VALUE)
+    P.alloc()  # unused: was SectionsOffset
     SectionsWidth = out('SectionsWidth', 448, 14, F_HINT, just=1)
-    # Its own line under the bar, so the app can hide it while the boom rows are up (Home keeps BOOM)
-    SectionsBoomLine = new('SectionsBoomLine', rect, 445, 6, FillDark, LineSep)
+    with P.ids_from(BOOM_IDS):
+        # One page per implement with sections: the title says which ("Sections 1/3"); the name gets its own line
+        SectionsTitle = out('SectionsTitle', 320, 28, F_TITLE, initial='Sections')
+        # Its own line under the bar, so the app can hide it while the boom rows are up (Home keeps BOOM)
+        SectionsBoomLine = new('SectionsBoomLine', rect, 445, 6, FillDark, LineSep)
 
-    # Mount diagram: the tractor seen from above with its front to the left, the implement as a box, a ring for a
-    # drawbar hitch and the distances over the lines; the app places the parts for front, rear or trailed
-    MountTractor = new('MountTractor', picture, pic_img(56, 56, draw_tractor, turn=90), 56)
-    MountBox = new('MountBox', rect, 36, 28, FillGrey, LineDim)
-    MountHitch = new('MountHitch', rect, 6, 6, FillDark, LineNone)  # the drawbar's pin
-    # No border: the VT draws the fill inside the line width, which would leave nothing of a 2 px line
-    MountLine1 = new('MountLine1', rect, 0, 2, FillDark, LineNone)
-    MountLine2 = new('MountLine2', rect, 0, 2, FillDark, LineNone)
-    MountLine3 = new('MountLine3', rect, 0, 2, FillDark, LineNone)
-    MountWheel = new('MountWheel', ellipse, 12, 12, FillWhite, LineDim)  # at the reference point, usually the axle
-    MountText1 = out('MountText1', 56, 14, F_HINT, just=1)
-    MountText2 = out('MountText2', 56, 14, F_HINT, just=1)
-    MountText3 = out('MountText3', 56, 14, F_HINT, just=1)
-    # 64 high: 8 px above and below the tractor, to move it sideways when the implement is shifted
-    MountDiagram = new('MountDiagram', container, 264, 64, 0, [(MountTractor, 208, 4), (MountBox, 0, 18), (MountHitch, 0, 29),
-                                                             (MountLine1, 40, 31), (MountLine2, 0, 31), (MountLine3, 0, 31), (MountWheel, 0, 26),
-                                                             (MountText1, 94, 12), (MountText2, 0, 12), (MountText3, 0, 12)])
+        # Mount diagram: the tractor seen from above with its front to the left, the implement as a box, a ring for a
+        # drawbar hitch and the distances over the lines; the app places the parts for front, rear or trailed
+        MountTractor = new('MountTractor', picture, pic_img(56, 56, draw_tractor, turn=90), 56)
+        MountBox = new('MountBox', rect, 36, 28, FillGrey, LineDim)
+        MountHitch = new('MountHitch', rect, 6, 6, FillDark, LineNone)  # the drawbar's pin
+        # No border: the VT draws the fill inside the line width, which would leave nothing of a 2 px line
+        MountLine1 = new('MountLine1', rect, 0, 2, FillDark, LineNone)
+        MountLine2 = new('MountLine2', rect, 0, 2, FillDark, LineNone)
+        MountLine3 = new('MountLine3', rect, 0, 2, FillDark, LineNone)
+        MountWheel = new('MountWheel', ellipse, 12, 12, FillWhite, LineDim)  # at the reference point, usually the axle
+        MountText1 = out('MountText1', 56, 14, F_HINT, just=1)
+        MountText2 = out('MountText2', 56, 14, F_HINT, just=1)
+        MountText3 = out('MountText3', 56, 14, F_HINT, just=1)
+        # 64 high: 8 px above and below the tractor, to move it sideways when the implement is shifted
+        MountDiagram = new('MountDiagram', container, 264, 64, 0, [(MountTractor, 208, 4), (MountBox, 0, 18), (MountHitch, 0, 29),
+                                                                 (MountLine1, 40, 31), (MountLine2, 0, 31), (MountLine3, 0, 31), (MountWheel, 0, 26),
+                                                                 (MountText1, 94, 12), (MountText2, 0, 12), (MountText3, 0, 12)])
 
-    # The booms in rows, side by side when they share an offset, each named over its cells, cells to scale; the
-    # app sizes, places and colours them
-    BOOM_ROWS, BOOM_CELLS = 6, 64
-    BoomLabel0 = out('BoomLabel0', 144, 14, F_SMALL, n=BOOM_ROWS)
-    BoomGap0 = out('BoomGap0', 44, 14, F_SMALL, n=BOOM_ROWS - 1)
-    BoomSep0 = P.alloc('BoomSep0', BOOM_ROWS - 1)
-    for k in range(BOOM_ROWS - 1): P.add(BoomSep0 + k, rect(BoomSep0 + k, 0, 0, FillDark, LineNone))
-    BoomCell0 = P.alloc('BoomCell0', BOOM_CELLS)
-    for k in range(BOOM_CELLS): P.add(BoomCell0 + k, rect(BoomCell0 + k, 0, 0, FillWhite, LineGrey2, 0))
-    BoomRows = new('BoomRows', container, 448, 96, 1, [(BoomLabel0 + r, 46, r * 16) for r in range(BOOM_ROWS)] +
-                   [(BoomGap0 + g, 0, g * 16 + 8) for g in range(BOOM_ROWS - 1)] + [(BoomSep0 + k, 46, 0) for k in range(BOOM_ROWS - 1)] +
-                   [(BoomCell0 + c, 46, 0) for c in range(BOOM_CELLS)])
+        # The booms in rows, side by side when they share an offset, each named over its cells, cells to scale; the
+        # app sizes, places and colours them
+        BOOM_ROWS, BOOM_CELLS = 6, 64
+        BoomLabel0 = out('BoomLabel0', 144, 14, F_SMALL, n=BOOM_ROWS)
+        BoomGap0 = out('BoomGap0', 44, 14, F_SMALL, n=BOOM_ROWS - 1)
+        BoomSep0 = P.alloc('BoomSep0', BOOM_ROWS - 1)
+        for k in range(BOOM_ROWS - 1): P.add(BoomSep0 + k, rect(BoomSep0 + k, 0, 0, FillDark, LineNone))
+        BoomCell0 = P.alloc('BoomCell0', BOOM_CELLS)
+        for k in range(BOOM_CELLS): P.add(BoomCell0 + k, rect(BoomCell0 + k, 0, 0, FillWhite, LineGrey2, 0))
+        BoomRows = new('BoomRows', container, 448, 96, 1, [(BoomLabel0 + r, 46, r * 16) for r in range(BOOM_ROWS)] +
+                       [(BoomGap0 + g, 0, g * 16 + 8) for g in range(BOOM_ROWS - 1)] + [(BoomSep0 + k, 46, 0) for k in range(BOOM_ROWS - 1)] +
+                       [(BoomCell0 + c, 46, 0) for c in range(BOOM_CELLS)])
     SectionsHint = out('SectionsHint', 448, 40, F_HINT, just=1, multi=True)
-    SectionsHidden = out('SectionsHidden', 448, 20, F_ACTIVE, just=1)  # when booms or sections do not fit
+    with P.ids_from(BOOM_IDS): SectionsHidden = out('SectionsHidden', 448, 20, F_ACTIVE, just=1)  # when booms or sections do not fit
     legend = []
     mark16 = new(None, rect, 16, 4, FillBlack, LineSep)
     for x, text_, shape, marked in ((16, 'On', new(None, rect, 16, 16, FillGreen, LineSep), False),
@@ -395,6 +419,7 @@ def build():
     TapButton0 = P.alloc('TapButton0', 64)
     for k in range(64): P.add(TapButton0 + k, button(TapButton0 + k, 70, 40, WHITE, k, 0x28))
     DeveloperTapLayer = new('DeveloperTapLayer', container, 445, 40, 1, [(TapButton0 + k, 0, 0) for k in range(64)])
+    P.alloc()  # unused: was the fixed page title
     sections = ([(HEADER_BAR, 0, 0), (SectionsTitle, 12, 10), (HeaderDot, 336, 14), (HeaderStatus, 358, 12)] +
                 [(SectionsName, 16, 50), (MountDiagram, 200, 70), (SectionsBoomLine, 16, 184), (SectionsWidth, 16, 238)] + legend +
                 rows(('SectionControl', 'SectionsOn'), 294) + [(SectionsHint, 16, 408), (SectionsHidden, 16, 452)] + section_slots + numbers +
@@ -478,8 +503,9 @@ def build():
         else:
             pic = icons[name] = new(None, picture, icon(fn, caption, (255,255,255), (204,0,0) if name == 'KeyAllOff' else (51,51,51)), 80)
         key_ids[name] = new(name, key, RED if name == 'KeyAllOff' else DARK, code + 1, [(pic, 0, 0)], fixed=5000 + code)
-    new('SoftKeyMaskMain', skmask, DARK, [key_ids[k[0]] for k in key_defs[:5]], fixed=4000)
-    new('SoftKeyMaskRate', skmask, DARK, [key_ids[k[0]] for k in key_defs[:6]], fixed=4001)
+    KeyTask = P.alloc('KeyTask', fixed=5008)  # Added after the task page: its picture's ID must not move the others
+    new('SoftKeyMaskMain', skmask, DARK, [key_ids[k[0]] for k in key_defs[:5]] + [KeyTask], fixed=4000)
+    new('SoftKeyMaskRate', skmask, DARK, [key_ids[k[0]] for k in key_defs[:5]] + [KeyTask, key_ids['KeyRate']], fixed=4001)
     new('SoftKeyMaskAlarm', skmask, DARK, [key_ids['KeyAlarmHome'], key_ids['KeyAllOff']], fixed=4100)
 
     masks = {'MaskHome': home, 'MaskSettings': settings, 'MaskDevices': devices, 'MaskSections': sections, 'MaskEvents': events}
@@ -515,6 +541,35 @@ def build():
     masks['MaskRate'] = rate
     new('MaskRate', mask, WHITE, 4000, rate, fixed=1005)
 
+    # Objects added from here on start at 10600, so the IDs above never move
+    assert P.nxt <= 10600, P.nxt
+    P.nxt = 10600
+    P.add(KeyTask, key(KeyTask, DARK, 9, [(new(None, picture, icon(draw_task, 'Task'), 80), 0, 0)]))
+
+    # One implement per page, ten totals each; more go on further pages ("Task 1/2")
+    TaskTitle = out('TaskTitle', 320, 28, F_TITLE, initial='Task')
+    TaskField = out('TaskField', 448, 20, F_VALUE)
+    TaskState = out('TaskState', 448, 20, F_VALUE)
+    TaskStarted = out('TaskStarted', 448, 14, F_LABEL)
+    TaskImplement = out('TaskImplement', 448, 20, F_VALUE)
+    TaskTotal0 = out('TaskTotal0', 216, 14, F_LABEL, n=10)
+    TaskValue0 = out('TaskValue0', 200, 20, F_VALUE, just=2, n=10)
+    TaskTotalRow0 = P.alloc('TaskTotalRow0', 10)
+    for k in range(10):
+        P.add(TaskTotalRow0 + k, container(TaskTotalRow0 + k, 432, 22, 1, [(TaskTotal0 + k, 0, 5), (TaskValue0 + k, 232, 2)]))
+    TaskFinishText = out('TaskFinishText', 184, 20, F_VALUE, just=1, initial='Finish task')
+    TaskFinish = new('TaskFinish', button, 192, 40, LIGHT, 40, 0, [(TaskFinishText, 0, 6)])
+    TaskFinishGroup = new('TaskFinishGroup', container, 192, 40, 1, [(TaskFinish, 0, 0)])
+    task = [(HEADER_BAR, 0, 0), (TaskTitle, 12, 10), (HeaderDot, 336, 14), (HeaderStatus, 358, 12),
+            (TaskField, 16, 54), (TaskState, 16, 78), (TaskStarted, 16, 102), (SEP, 16, 122), (TaskImplement, 16, 130)]
+    task += [(TaskTotalRow0 + k, 32, 156 + 22*k) for k in range(10)] + [(SEP, 16, 382), (TaskFinishGroup, 144, 420)]
+    masks['MaskTask'] = task
+    new('MaskTask', mask, WHITE, 4000, task, fixed=1006)
+
+    add_row('Task', 'Task')
+    home += rows(('Task',), 50 + 4 * HOME_STEP, HOME_STEP)
+    P.objs[P.names['MaskHome']] = mask(P.names['MaskHome'], WHITE, 4000, home)
+
     check(P, masks)
     return P
 
@@ -524,7 +579,7 @@ KeyHome KeySections KeyDevices KeyEvents KeySettings KeyRate KeyAlarmHome KeyAll
 FillGreen FillGrey FillRed FillAmber FillWhite FillDark LineGrey1 LineGrey2 LineRed1 LineRed2
 FontNumberLarge FontNumberSmall TileDot HeaderDot HeaderStatus ProblemBox ProblemText
 RowAogDot RowAogValue RowImplementDot RowImplementValue RowSectionControlDot RowSectionControlValue RowFieldDot RowFieldValue
-RowGuidanceDot RowGuidanceValue RowSectionsOnDot RowSectionsOnValue
+RowGuidanceDot RowGuidanceValue RowTaskDot RowTaskValue RowSectionsOnDot RowSectionsOnValue
 HomeSectionsCount HomeSpeed HomeWidth HomeHint HomeSlot0 SectionsTitle SectionsName SectionsWidth SectionsHint SectionsSlot0
 SectionsBoomLine LineDark MountDiagram MountTractor MountBox MountHitch MountLine1 MountLine2 MountLine3 MountWheel MountText1 MountText2 MountText3
 BoomRows BoomLabel0 BoomGap0 BoomSep0 BoomCell0 SectionsHidden
@@ -532,14 +587,16 @@ SectionsNumber0 DeveloperTapLayer TapButton0 HeaderBar FillDeveloper SetHint Eve
 DevicesTitle DevDot0 DevPicture0 DevName0 DevLineA0 DevLineB0 DevSeparator0 PicTractor PicTaskController PicTerminal
 PicSeeder PicSprayer PicSpreader PicCultivator PicImplement
 SetScOnConnect SetScOnField SetTecu SetTecuDetail SetNmea SetAbout1 SetAbout2 DeveloperGroup TestSpeed AlarmText
-MaskRate SoftKeyMaskRate RateElement0 RateType0 RateSource0 RateNow0 RateElementButton0 RateSourceButton0 RateRow0 RatePrev RateNext RatePageText RatePaging RateAskAgain RateAskAgainGroup RateWarning'''.split()
+MaskRate SoftKeyMaskRate RateElement0 RateType0 RateSource0 RateNow0 RateElementButton0 RateSourceButton0 RateRow0 RatePrev RateNext RatePageText RatePaging RateAskAgain RateAskAgainGroup RateWarning
+MaskTask KeyTask TaskTitle TaskField TaskState TaskStarted TaskImplement TaskTotal0 TaskValue0 TaskTotalRow0 TaskFinish TaskFinishText TaskFinishGroup'''.split()
 for _p in ('Home', 'Sections'):
     REQUIRED += [_p + 'Glyph' + g + s for g in ('On', 'Off', 'ShouldOn', 'ShouldOff', 'Manual') for s in ('', 'Block')]
     REQUIRED += [_p + 'GlyphShouldOnMark', _p + 'GlyphShouldOffMark']
 ARRAYS = {'BoomLabel0': 6, 'BoomGap0': 5, 'BoomSep0': 5, 'BoomCell0': 64, 'HomeSlot0': 64, 'SectionsSlot0': 64, 'SectionsNumber0': 64, 'TapButton0': 64,
           'EventDot0': 8, 'EventTime0': 8, 'EventTitle0': 8, 'EventDetail0': 8, 'EventActive0': 8,
           'DevDot0': 6, 'DevPicture0': 6, 'DevName0': 6, 'DevLineA0': 6, 'DevLineB0': 6, 'DevSeparator0': 5,
-          'RateElement0': 8, 'RateType0': 8, 'RateSource0': 8, 'RateNow0': 8, 'RateElementButton0': 8, 'RateSourceButton0': 8, 'RateRow0': 8}
+          'RateElement0': 8, 'RateType0': 8, 'RateSource0': 8, 'RateNow0': 8, 'RateElementButton0': 8, 'RateSourceButton0': 8, 'RateRow0': 8,
+          'TaskTotal0': 10, 'TaskValue0': 10, 'TaskTotalRow0': 10}
 MULTILINE = {'ProblemText', 'HomeHint', 'SectionsHint', 'AlarmText', 'RateNow0', 'RateWarning'}
 
 

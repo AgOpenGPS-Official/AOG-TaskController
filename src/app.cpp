@@ -26,6 +26,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <filesystem>
 #include <iomanip>
 #include <iostream>
 #include <mutex>
@@ -426,6 +427,7 @@ void Application::setup_task_controller_server()
 	// any Language Command (AgIsoVirtualTerminal) switches to them. A request is still answered (update_vt_units).
 	languageInterface.set_send_on_address_claim(false);
 	tcServer->initialize();
+	tcServer->load_tasks(std::filesystem::path(Settings::get_filename_path("tasks.json")).parent_path());
 	tcServer->set_section_control_on_connect(settings->is_section_control_on_connect());
 	tcServer->start_stale_client_detection();
 	// An implement still connected to a previous run of the TC (a restart takes only a few seconds) would keep
@@ -741,8 +743,7 @@ void Application::setup_udp_connections()
 			// name at offset 5+" layout does not match what AOG actually sends — the
 			// payload was exactly N raw UTF-8 name bytes, nothing else. An empty
 			// payload means the field is closed.
-			// The stack sends the latest value, at most every 200 ms, so a close and reopen inside that window reaches clients as one unbroken 1
-			tcServer->set_task_totals_active(!data.empty());
+			tcServer->set_open_field(std::string(data.begin(), data.end()));
 			if (data.empty())
 			{
 				if (!openFieldName.empty())
@@ -906,9 +907,12 @@ void Application::enter_developer_mode()
 	set_tecu_speed(0);
 	feed_developer_demand();
 	tcServer->update_section_control_enabled(true);
+	tcServer->set_totals_active_without_task(true);
 	barSections = 0xFF;
 	// The check is paused while on, so a warning from before would stay; after leaving it starts again
 	events.resolve("wwd");
+	events.resolve("unrecorded");
+	sectionDemand.forget_unrecorded();
 	for (const auto &client : tcServer->get_clients())
 	{
 		sectionDemand.forget(client.first->get_NAME().get_full_name());
@@ -923,6 +927,7 @@ void Application::leave_developer_mode(const std::string &reason)
 	set_tecu_speed(0);
 	feed_developer_demand();
 	tcServer->update_section_control_enabled(aogSectionControlOn);
+	tcServer->set_totals_active_without_task(false);
 	log("TC") << "Developer mode off: " << reason << std::endl;
 	add_event({ "", "Developer mode off", reason, UiColour::Grey });
 }
@@ -1027,7 +1032,13 @@ bool Application::update()
 		// first Client Task arrives, and only after update() has processed it is the client active
 		const auto staleCandidates = tcServer->take_stale_client_candidates();
 		tcServer->update();
+		tcServer->update_task_totals();
 		recover_stale_clients(staleCandidates);
+		for (const auto name : tcServer->take_refused_restores())
+		{
+			const auto snapshot = implementSnapshots.find(name);
+			add_event({ "", "Totals not restored", "TC adds them up: " + (snapshot != implementSnapshots.end() ? snapshot->second.displayName : std::string("an implement")), UiColour::Amber });
+		}
 	}
 	if (tcFunctionalities)
 		tcFunctionalities->update();
@@ -1095,8 +1106,9 @@ bool Application::update()
 		{
 			auto &state = client.second;
 			const bool announced = implementSnapshots.find(client.first->get_NAME().get_full_name()) != implementSnapshots.end();
-			// A new implement waits for its geometry answers, so its connect message can name its width
-			if (state.get_number_of_sections() > 0 && (announced || state.is_geometry_settled(isobus::SystemTiming::get_timestamp_ms())))
+			// A new implement waits for its geometry answers, so its connect message can name its width. The requests
+			// are queued with the measurement commands; before that, nothing to wait for doesn't mean settled.
+			if (state.get_number_of_sections() > 0 && (announced || (state.are_measurement_commands_sent() && state.is_geometry_settled(isobus::SystemTiming::get_timestamp_ms()))))
 			{
 				const ImplementDetails details = derive_implement_details(state);
 				currentImplementSnapshots[client.first->get_NAME().get_full_name()] = { details, client.first->get_NAME().get_device_class(), client.first->get_address() };
@@ -1743,6 +1755,8 @@ void Application::check_section_demand()
 	{
 		return;
 	}
+	bool workingNow = false;
+	bool demandWarned = false;
 	for (const auto &client : tcServer->get_clients())
 	{
 		auto &state = client.second;
@@ -1751,6 +1765,7 @@ void Application::check_section_demand()
 		{
 			actual.push_back(SectionState::ON == state.get_section_actual_state(i));
 		}
+		workingNow = workingNow || (actual.end() != std::find(actual.begin(), actual.end(), true));
 		const auto warning = sectionDemand.check_working(client.first->get_NAME().get_full_name(),
 		                                                 format_hex_address(client.first->get_address()),
 		                                                 state.is_section_control_enabled(),
@@ -1769,6 +1784,20 @@ void Application::check_section_demand()
 			                      20,
 			                      HW_MSG_ALERT);
 		}
+		demandWarned = demandWarned || sectionDemand.is_warned(client.first->get_NAME().get_full_name());
+	}
+
+	const auto shown = tcServer->shown_task();
+	const bool recorded = !aogSendsFieldName || !openFieldName.empty() || (shown && shown->running);
+	const auto unrecorded = sectionDemand.check_unrecorded(workingNow, recorded, nowMs);
+	if (SectionDemand::Warning::Cleared == unrecorded)
+	{
+		events.resolve("unrecorded");
+	}
+	else if (SectionDemand::Warning::Raised == unrecorded && !demandWarned)
+	{
+		// The no-sections-asked event already names this cause
+		add_event({ "", "Working, no task running", "Open a field in AgOpenGPS to record it", UiColour::Amber, "unrecorded", true });
 	}
 }
 
