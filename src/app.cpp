@@ -1106,8 +1106,9 @@ bool Application::update()
 		{
 			auto &state = client.second;
 			const bool announced = implementSnapshots.find(client.first->get_NAME().get_full_name()) != implementSnapshots.end();
-			// A new implement waits for its geometry answers, so its connect message can name its width
-			if (state.get_number_of_sections() > 0 && (announced || state.is_geometry_settled(isobus::SystemTiming::get_timestamp_ms())))
+			// A new implement waits for its geometry answers, so its connect message can name its width. The requests
+			// are queued with the measurement commands; before that, nothing to wait for doesn't mean settled.
+			if (state.get_number_of_sections() > 0 && (announced || (state.are_measurement_commands_sent() && state.is_geometry_settled(isobus::SystemTiming::get_timestamp_ms()))))
 			{
 				const ImplementDetails details = derive_implement_details(state);
 				currentImplementSnapshots[client.first->get_NAME().get_full_name()] = { details, client.first->get_NAME().get_device_class(), client.first->get_address() };

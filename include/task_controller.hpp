@@ -309,6 +309,9 @@ public:
 	void mark_measurement_commands_sent();
 	/// @brief Queues a geometry message, sent by next_geometry_command() one at a time
 	void queue_geometry_command(const GeometryCommand &command);
+	/// @brief Queues every change threshold again, except those still waiting in the queue. An implement stops all its
+	/// measurements when the task totals active bit changes.
+	void requeue_geometry_change_thresholds();
 	/// @brief Paces the geometry messages as ISO 11783-10 6.8 b) and c) ask: the next request or measurement command
 	/// goes to a client only after it answered the previous one. A client answers within 200 ms; one without an answer
 	/// after T3 (1.25 s, ISO 11783-3 5.12.2) is asked again, three times in all. A measurement command is not
@@ -403,6 +406,7 @@ private:
 	bool areMeasurementCommandsSent = false; ///< Whether or not the measurement commands have been sent
 	std::set<std::pair<std::uint16_t, std::uint16_t>> unansweredGeometryRequests; ///< (DDI, element) requests queued or in flight
 	std::deque<GeometryCommand> geometryQueue; ///< Geometry messages still to send, one at a time
+	std::vector<GeometryCommand> geometryChangeThresholds; ///< Every change threshold asked for, see requeue_geometry_change_thresholds()
 	std::optional<GeometryCommand> geometryInFlight; ///< The geometry message waiting for its answer
 	std::uint32_t geometrySentMs = 0; ///< When the message in flight was last sent
 	std::uint8_t geometryTries = 0; ///< How often the message in flight was sent

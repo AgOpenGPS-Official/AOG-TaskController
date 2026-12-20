@@ -394,7 +394,23 @@ void ClientState::queue_geometry_command(const GeometryCommand &command)
 	{
 		unansweredGeometryRequests.insert({ command.ddi, command.element });
 	}
+	else if (std::find(geometryChangeThresholds.begin(), geometryChangeThresholds.end(), command) == geometryChangeThresholds.end())
+	{
+		geometryChangeThresholds.push_back(command);
+	}
 	geometryQueue.push_back(command);
+}
+
+void ClientState::requeue_geometry_change_thresholds()
+{
+	for (const auto &command : geometryChangeThresholds)
+	{
+		// One in flight may have reached the implement before it stopped its measurements, so it goes again too
+		if (std::find(geometryQueue.begin(), geometryQueue.end(), command) == geometryQueue.end())
+		{
+			geometryQueue.push_back(command);
+		}
+	}
 }
 
 GeometryStep ClientState::next_geometry_command(std::uint32_t nowMs)
@@ -3086,6 +3102,7 @@ void MyTCServer::resend_measurements_after_totals_change()
 		{
 			send_subscription(client, subscription);
 		}
+		state.requeue_geometry_change_thresholds(); // sent one at a time by send_geometry_values()
 		state.rateSubscribed = false;
 		update_rate_subscriptions(client, state);
 	}

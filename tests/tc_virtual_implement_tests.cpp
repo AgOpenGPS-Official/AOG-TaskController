@@ -3614,6 +3614,67 @@ TEST(GeometryRequests, AllAnswersSettleAtOnce)
 	EXPECT_TRUE(state.is_geometry_settled(10001));
 }
 
+// An implement stops its measurements when a field opens or closes: every change threshold goes again, but one still
+// in the queue goes only once, and the values are not asked for again
+TEST(GeometryRequests, ChangeThresholdsAreQueuedAgain)
+{
+	ClientState state;
+	state.queue_geometry_command({ 67, 0, false });
+	state.queue_geometry_command({ 67, 0, true });
+	state.queue_geometry_command({ 68, 0, true });
+	state.next_geometry_command(10000);
+	state.on_geometry_answer(67, 0);
+	ASSERT_EQ((GeometryCommand{ 67, 0, true }), *state.next_geometry_command(10001).send);
+
+	state.requeue_geometry_change_thresholds();
+	EXPECT_EQ(0u, state.get_unanswered_geometry_requests());
+	const auto second = state.next_geometry_command(11251);
+	ASSERT_TRUE(second.send);
+	EXPECT_EQ((GeometryCommand{ 68, 0, true }), *second.send);
+	const auto third = state.next_geometry_command(12501);
+	ASSERT_TRUE(third.send);
+	EXPECT_EQ((GeometryCommand{ 67, 0, true }), *third.send);
+	EXPECT_FALSE(state.next_geometry_command(13751).send);
+}
+
+// A width change is still followed after a field opens or closes
+TEST_F(ImplementOnBus, FieldOpenAndCloseKeepTheWidthMeasurements)
+{
+	const PoolCase plough = { .name = "width_on_change", .sections = 2, .boomSettable = { 160, 290 }, .boomReadOnly = { 67, 161 }, .perSection = 67 };
+	connect(build_pool(plough, clientNAME), plough.sections);
+	pump(6000); // the thresholds go one at a time, 1.25 s apart when the client doesn't acknowledge them
+	const auto measurements = running_measurements();
+	const auto widths = std::count_if(measurements.begin(), measurements.end(), [](const auto &bytes) { return 67 == (bytes[2] | (bytes[3] << 8)); });
+	EXPECT_EQ(3, widths) << "the boom and both sections";
+
+	for (const bool active : { true, false })
+	{
+		tc->set_open_field(active ? "North" : "");
+		pump(6000);
+		EXPECT_EQ(active, totals_active_seen());
+		EXPECT_EQ(measurements, running_measurements()) << (active ? "field open" : "field closed");
+	}
+}
+
+// The boom reports the section states, which must not make its own width the last section's
+TEST_F(ImplementOnBus, BoomWidthIsNotTheLastSectionsWidth)
+{
+	const PoolCase plough = { .name = "boom_width", .sections = 2, .boomSettable = { 160, 290 }, .boomReadOnly = { 67, 161 }, .perSection = 67 };
+	set_implement_state(1, 67, 6000);
+	set_implement_state(2, 67, 3000);
+	set_implement_state(3, 67, 3000);
+	connect(build_pool(plough, clientNAME), plough.sections);
+	client->on_value_changed_trigger(1, 161);
+	pump(500);
+	set_implement_state(1, 67, 5000);
+	client->on_value_changed_trigger(1, 67);
+	pump(500);
+	const auto state = tc->get_clients().begin()->second;
+	EXPECT_EQ(5000, state.get_geometry_value(67, 1));
+	EXPECT_EQ(3000, state.get_section_width_mm(0));
+	EXPECT_EQ(3000, state.get_section_width_mm(1));
+}
+
 // The Kverneland plough sends its -2000 mm X offset as 63536
 TEST(GeometryRequests, OffsetSentAsSixteenBitsIsReadWithItsSign)
 {
