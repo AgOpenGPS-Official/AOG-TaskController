@@ -104,6 +104,8 @@ private:
 	/// @brief Moves the source of a rate page row to the next choice of the cycle
 	/// @param row the row as the operator saw it, 0 to RATE_ROWS_PER_PAGE - 1
 	void change_rate_source(std::size_t row);
+	/// @brief Finishes the task the page last showed, or keeps it open when it already was finished; logs it and adds an event
+	void toggle_shown_task_finished();
 	void try_start_vt_client();
 	void handle_vt_disconnected();
 	void log_vt_capabilities();
@@ -133,6 +135,8 @@ private:
 	void update_vt_events();
 	/// @brief Sends the rows, warning and paging of the rate page, and remembers the rows sent
 	void update_vt_rate();
+	/// @brief Sends the texts of the task page, and remembers the task they show
+	void update_vt_task();
 	/// @param clients the snapshot update_vt_pages() took, which implement points into
 	void update_vt_devices(const UiStatus &status, std::map<std::shared_ptr<isobus::ControlFunction>, ClientState> &clients, const ClientState *implement);
 	void update_vt_settings();
@@ -279,6 +283,10 @@ private:
 	RateAssignmentRow ratePressed; ///< The row whose hint the operator asked for, ddi 0 when none
 	std::string rateRefusal; ///< Why the last source change was refused, empty when it wasn't
 	std::uint32_t rateRefusedMs = 0;
+	std::size_t taskPage = 0; ///< The Task page shown, wraps around
+	std::optional<ShownTask> taskShown; ///< As last sent, so the button acts on the task the operator saw
+	bool taskShownFinished = false;
+	std::string taskShownField; ///< UTF-8
 	SectionMismatchTracker mismatchTracker;
 	EventList events;
 	bool aogSeen = false;

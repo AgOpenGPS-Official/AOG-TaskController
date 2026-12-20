@@ -7,6 +7,7 @@
 
 #include "settings.hpp"
 #include "task_controller.hpp"
+#include "task_totals.hpp"
 
 #include "isobus/hardware_integration/can_hardware_interface.hpp"
 #include "isobus/hardware_integration/virtual_can_plugin.hpp"
@@ -29,6 +30,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <ostream>
 #include <random>
 #include <set>
@@ -167,6 +169,23 @@ namespace
 	std::vector<Command> recordedInOrder; // every command, repeats included, for counting
 	std::map<std::pair<std::uint16_t, std::uint16_t>, std::int32_t> implementState;
 	std::map<std::pair<std::uint16_t, std::uint16_t>, std::int32_t> implementKeeps; // values a command doesn't change
+	std::set<std::pair<std::uint16_t, std::uint16_t>> taskTotals; ///< Reset to 0 by the implement when the task totals active bit goes to 1. Guarded by commandsMutex
+	std::uint32_t noticeDelayMs = 0; ///< The implement acts on the task totals bit only this long after the status, as one that reads it in its own loop. Guarded by commandsMutex
+	std::optional<std::uint32_t> resetDueMs; ///< Guarded by commandsMutex
+	std::uint32_t statusFrames = 0; ///< Guarded by commandsMutex
+
+	/// The caller holds commandsMutex
+	void apply_due_reset()
+	{
+		if (resetDueMs && isobus::SystemTiming::get_timestamp_ms() >= *resetDueMs)
+		{
+			for (const auto &total : taskTotals)
+			{
+				implementState[total] = 0;
+			}
+			resetDueMs.reset();
+		}
+	}
 
 	std::set<Command> take_commands()
 	{
@@ -202,6 +221,7 @@ namespace
 	bool on_value_command(std::uint16_t element, std::uint16_t ddi, std::int32_t value, void *)
 	{
 		std::lock_guard<std::mutex> lock(commandsMutex);
+		apply_due_reset();
 		recorded.insert({ element, ddi, static_cast<std::uint32_t>(value) });
 		recordedInOrder.push_back({ element, ddi, static_cast<std::uint32_t>(value) });
 		const auto kept = implementKeeps.find({ element, ddi });
@@ -238,6 +258,7 @@ namespace
 	bool on_request_value(std::uint16_t element, std::uint16_t ddi, std::int32_t &value, void *)
 	{
 		std::lock_guard<std::mutex> lock(commandsMutex);
+		apply_due_reset();
 		requestsSeen[{ element, ddi }]++;
 		if (implementSilent.count({ element, ddi }) != 0)
 		{
@@ -283,6 +304,7 @@ namespace
 			step();
 			tc.request_measurement_commands();
 			tc.update();
+			tc.update_task_totals();
 			client.update();
 		}
 	}
@@ -342,6 +364,10 @@ protected:
 			recordedInOrder.clear();
 			implementState.clear();
 			implementKeeps.clear();
+			taskTotals.clear();
+			noticeDelayMs = 0;
+			resetDueMs.reset();
+			statusFrames = 0;
 			implementSilent.clear();
 			requestsSeen.clear();
 		}
@@ -441,6 +467,7 @@ protected:
 	{
 		constexpr std::uint8_t PF_PROCESS_DATA = 0xCB;
 		constexpr std::uint8_t TC_ADDRESS = 0xF7;
+		constexpr std::uint8_t COMMAND_REQUEST_VALUE = 0x02;
 		constexpr std::uint8_t COMMAND_TC_STATUS = 0x0E;
 		if (1 != frame.channel || !frame.isExtendedFrame || 8 != frame.dataLength || PF_PROCESS_DATA != ((frame.identifier >> 16) & 0xFF) || TC_ADDRESS != (frame.identifier & 0xFF))
 		{
@@ -450,12 +477,28 @@ protected:
 		std::lock_guard<std::mutex> lock(commandsMutex);
 		if (COMMAND_TC_STATUS == command)
 		{
+			statusFrames++;
 			const bool active = 0 != (frame.data[4] & 0x01);
 			if (active != totalsActiveSeen)
 			{
 				totalsActiveSeen = active;
 				runningMeasurements.clear();
+				if (active && noticeDelayMs != 0)
+				{
+					resetDueMs = isobus::SystemTiming::get_timestamp_ms() + noticeDelayMs;
+				}
+				else if (active)
+				{
+					for (const auto &total : taskTotals)
+					{
+						implementState[total] = 0;
+					}
+				}
 			}
+		}
+		else if (COMMAND_REQUEST_VALUE == command)
+		{
+			valueRequests++;
 		}
 		else if (command >= 4 && command <= 8)
 		{
@@ -463,6 +506,18 @@ protected:
 			std::copy(std::begin(frame.data), std::end(frame.data), bytes.begin());
 			runningMeasurements.insert(bytes);
 		}
+	}
+
+	void set_notice_delay(std::uint32_t ms)
+	{
+		std::lock_guard<std::mutex> lock(commandsMutex);
+		noticeDelayMs = ms;
+	}
+
+	std::uint32_t status_frames()
+	{
+		std::lock_guard<std::mutex> lock(commandsMutex);
+		return statusFrames;
 	}
 
 	std::set<std::array<std::uint8_t, 8>> running_measurements()
@@ -477,8 +532,15 @@ protected:
 		return totalsActiveSeen;
 	}
 
+	std::uint32_t value_requests()
+	{
+		std::lock_guard<std::mutex> lock(commandsMutex);
+		return valueRequests;
+	}
+
 	std::set<std::array<std::uint8_t, 8>> runningMeasurements;
 	bool totalsActiveSeen = false;
+	std::uint32_t valueRequests = 0; ///< Request value commands from the TC. Guarded by commandsMutex
 	isobus::NAME clientNAME{ 0 };
 	std::shared_ptr<isobus::InternalControlFunction> tcCF;
 	std::shared_ptr<isobus::InternalControlFunction> clientCF;
@@ -596,7 +658,7 @@ TEST_P(VirtualImplement, FieldOpenAndCloseKeepTheMeasurements)
 	for (const bool active : { true, false })
 	{
 		const char *label = active ? "field open" : "field closed";
-		tc->set_task_totals_active(active);
+		tc->set_open_field(active ? "North" : "");
 		pump(1000);
 		EXPECT_EQ(active, totals_active_seen()) << label;
 		EXPECT_EQ(measurements, running_measurements()) << label;
@@ -869,7 +931,7 @@ TEST_P(TrackControl, FieldOpenAndCloseKeepTheTrackControlMeasurements)
 	for (const bool active : { true, false })
 	{
 		const char *label = active ? "field open" : "field closed";
-		tc->set_task_totals_active(active);
+		tc->set_open_field(active ? "North" : "");
 		pump(1000);
 		EXPECT_EQ(active, totals_active_seen()) << label;
 		EXPECT_EQ(measurements, running_measurements()) << label;
@@ -882,7 +944,8 @@ TEST_P(TrackControl, LateLoopSendsTheMeasurementsAfterTheStatus)
 	const auto measurements = running_measurements();
 	ASSERT_FALSE(measurements.empty());
 
-	tc->set_task_totals_active(true);
+	tc->set_open_field("North");
+	tc->update_task_totals();
 	tc->request_measurement_commands();
 	for (int i = 0; i < 40; i++)
 	{
@@ -1223,6 +1286,7 @@ protected:
 			if (!quiet)
 			{
 				tc->update_rate_setpoints(); // as the app's main loop: not while the TC is quiet
+				tc->update_task_totals();
 			}
 			if (client)
 			{
@@ -1996,7 +2060,7 @@ TEST_F(RateImplement, FieldOpenAndCloseKeepTheRateMeasurements)
 	for (const bool active : { true, false })
 	{
 		const char *label = active ? "field open" : "field closed";
-		tc->set_task_totals_active(active);
+		tc->set_open_field(active ? "North" : "");
 		pump(1000);
 		EXPECT_EQ(active, totals_active_seen()) << label;
 		EXPECT_EQ(measurements, running_measurements()) << label;
@@ -3141,6 +3205,207 @@ TEST_F(RateAutoRule, OtherTypeIsNotCounted)
 	EXPECT_EQ("", warning());
 }
 
+// One implement with DDI 116 (settable) and DDI 271 (not settable) as totals on its boom, collected per AgOpenGPS field.
+class TotalsImplement : public ImplementOnBus
+{
+protected:
+	void SetUp() override
+	{
+		ImplementOnBus::SetUp();
+		if (HasFatalFailure())
+		{
+			return;
+		}
+		{
+			std::lock_guard<std::mutex> lock(commandsMutex);
+			taskTotals = { { BOOM_ELEMENT_NUMBER, 116 } };
+		}
+		connect(build_totals_pool(), 2);
+	}
+
+	std::shared_ptr<isobus::DeviceDescriptorObjectPool> build_totals_pool()
+	{
+		auto pool = std::make_shared<isobus::DeviceDescriptorObjectPool>(3);
+		const std::array<std::uint8_t, 7> localization = { 'e', 'n', 0x50, 0x00, 0x55, 0x55, 0xFF };
+		bool ok = pool->add_device("Test implement", "1.0", "1", "TEST1", localization, {}, clientNAME.get_full_name());
+		ok = ok && pool->add_device_element("Device", 0, 0, Element::Type::Device, DEVICE_ELEMENT_ID);
+		ok = ok && pool->add_device_element("Boom", BOOM_ELEMENT_NUMBER, DEVICE_ELEMENT_ID, Element::Type::Function, BOOM_ID);
+		for (std::uint8_t i = 0; i < 2; i++)
+		{
+			ok = ok && pool->add_device_element("Section", static_cast<std::uint16_t>(BOOM_ELEMENT_NUMBER + 1 + i), BOOM_ID, Element::Type::Section, SECTION_ID + i);
+		}
+
+		std::uint16_t nextId = PROCESS_DATA_ID;
+		auto add_process_data = [&](std::uint16_t ddi, bool settable, Trigger trigger) {
+			const std::uint16_t id = nextId++;
+			const std::uint8_t properties = settable ? static_cast<std::uint8_t>(Properties::Settable) : 0;
+			ok = ok && pool->add_device_process_data("PD", ddi, isobus::NULL_OBJECT_ID, properties, static_cast<std::uint8_t>(trigger), id);
+			std::static_pointer_cast<Element>(pool->get_object_by_id(BOOM_ID))->add_reference_to_child_object(id);
+		};
+		add_process_data(160, true, Trigger::OnChange);
+		add_process_data(290, true, Trigger::OnChange);
+		add_process_data(116, true, Trigger::Total);
+		add_process_data(271, false, Trigger::Total);
+		EXPECT_TRUE(ok) << "could not build the pool";
+		return pool;
+	}
+
+	std::int32_t implement_state(std::uint16_t element, std::uint16_t ddi)
+	{
+		std::lock_guard<std::mutex> lock(commandsMutex);
+		apply_due_reset();
+		return implementState[{ element, ddi }];
+	}
+
+	// What the store holds for DDI 116 on the boom in the last period of the first task.
+	std::int32_t stored_116()
+	{
+		const auto tasks = tc->get_task_store().tasks;
+		if (tasks.empty())
+		{
+			return -1;
+		}
+		for (const auto &total : tasks.front().periods.back().values)
+		{
+			if (BOOM_ELEMENT_NUMBER == total.element && 116 == total.ddi)
+			{
+				return total.value;
+			}
+		}
+		return -1;
+	}
+};
+
+TEST_F(TotalsImplement, TheTcAnnouncesDocumentation)
+{
+	EXPECT_TRUE(client->get_connected_tc_option_supported(isobus::TaskControllerClient::ServerOptions::SupportsDocumentation));
+}
+
+TEST_F(TotalsImplement, TotalsFollowTheField)
+{
+	tc->set_open_field("North");
+	pump(1500);
+	set_implement_state(BOOM_ELEMENT_NUMBER, 116, 1234);
+	tc->set_open_field("");
+	pump(1500);
+	EXPECT_EQ(1234, stored_116()) << "the total at the end of the field";
+
+	set_implement_state(BOOM_ELEMENT_NUMBER, 116, 0);
+	tc->set_open_field("North");
+	pump(2000);
+	EXPECT_EQ(1234, implement_state(BOOM_ELEMENT_NUMBER, 116)) << "put back when the field is opened again";
+	for (const auto &command : take_commands_in_order())
+	{
+		EXPECT_NE(271, command.ddi) << "a total that can't be set is never commanded";
+	}
+}
+
+// A late main loop: the bit changed, but the stack has not sent the status yet, so no final request may go out.
+TEST_F(TotalsImplement, FinalRequestsWaitForTheStatus)
+{
+	tc->set_open_field("North");
+	pump(1500);
+	tc->set_open_field("");
+	tc->update_task_totals();
+	tc->request_measurement_commands();
+	const std::uint32_t before = value_requests();
+	for (int i = 0; i < 150; i++)
+	{
+		step();
+		tc->update_task_totals();
+	}
+	EXPECT_EQ(before, value_requests());
+	EXPECT_TRUE(totals_active_seen());
+
+	pump(2500);
+	EXPECT_GT(value_requests(), before);
+	EXPECT_FALSE(totals_active_seen());
+	EXPECT_FALSE(tc->get_task_store().tasks.front().periods.back().stop.empty());
+}
+
+TEST_F(TotalsImplement, TheTotalsBitCanStayOnWithAClosedField)
+{
+	tc->set_open_field("");
+	pump(1000);
+	ASSERT_FALSE(totals_active_seen());
+	tc->set_totals_active_without_task(true);
+	pump(1000);
+	EXPECT_TRUE(totals_active_seen());
+	tc->set_totals_active_without_task(false);
+	pump(1000);
+	EXPECT_FALSE(totals_active_seen());
+}
+
+TEST_F(TotalsImplement, AReconnectedImplementGetsItsTotalBack)
+{
+	tc->set_open_field("North");
+	pump(1500);
+	set_implement_state(BOOM_ELEMENT_NUMBER, 116, 1234);
+	pump(TaskTotals::POLL_INTERVAL_MS + 1000);
+	ASSERT_EQ(1234, stored_116()) << "the poll took the total";
+
+	const auto partnerCF = tc->get_clients().begin()->first;
+	std::vector<std::uint8_t> binaryPool;
+	build_totals_pool()->generate_binary_object_pool(binaryPool);
+	isobus::TaskControllerServer::ObjectPoolActivationError activationError;
+	isobus::TaskControllerServer::ObjectPoolErrorCodes poolError;
+	std::uint16_t parentObject = 0;
+	std::uint16_t faultyObject = 0;
+	tc->on_client_timeout(partnerCF);
+	set_implement_state(BOOM_ELEMENT_NUMBER, 116, 0);
+	tc->store_device_descriptor_object_pool(partnerCF, binaryPool, false);
+	ASSERT_TRUE(tc->activate_object_pool(partnerCF, activationError, poolError, parentObject, faultyObject));
+	pump(2000);
+	EXPECT_EQ(1234, implement_state(BOOM_ELEMENT_NUMBER, 116));
+}
+
+// The changed status waits the stack's interval after the last one; an implement that reads the bit in a 100 ms loop still has to get its set after it acts on the bit.
+TEST_F(TotalsImplement, AnImplementThatReadsTheBitLateGetsItsTotalBack)
+{
+	tc->set_open_field("North");
+	pump(1500);
+	set_implement_state(BOOM_ELEMENT_NUMBER, 116, 1234);
+	tc->set_open_field("");
+	pump(1500);
+	ASSERT_EQ(1234, stored_116());
+
+	set_notice_delay(100);
+	const std::uint32_t frames = status_frames();
+	for (int i = 0; i < 300 && status_frames() == frames; i++)
+	{
+		pump(10);
+	}
+	ASSERT_NE(frames, status_frames());
+	tc->set_open_field("North");
+	pump(2000);
+	EXPECT_EQ(1234, implement_state(BOOM_ELEMENT_NUMBER, 116));
+	EXPECT_TRUE(tc->take_refused_restores().empty());
+	pump(TaskTotals::POLL_INTERVAL_MS + 1000);
+	EXPECT_EQ(1234, stored_116());
+}
+
+// Busy statuses go out every 200 ms while the stack handles another client's commands; they must not hold the totals back.
+TEST_F(TotalsImplement, BusyStatusesDontHoldTheTotalBack)
+{
+	tc->set_open_field("North");
+	pump(1500);
+	set_implement_state(BOOM_ELEMENT_NUMBER, 116, 1234);
+	tc->set_open_field("");
+	pump(1500);
+	ASSERT_EQ(1234, stored_116());
+
+	tc->set_open_field("North");
+	for (int i = 0; i < 15; i++)
+	{
+		pump(200);
+		tc->set_command_busy(i % 2 == 0);
+	}
+	EXPECT_EQ(1234, implement_state(BOOM_ELEMENT_NUMBER, 116));
+	tc->set_command_busy(false);
+	pump(500);
+	EXPECT_TRUE(tc->take_refused_restores().empty());
+}
+
 // All-off and the developer-mode demand on the 18-section condensed pool.
 class SectionOverrides : public VirtualImplement
 {
@@ -3370,6 +3635,67 @@ TEST(GeometryRequests, AllAnswersSettleAtOnce)
 	state.next_geometry_command(10000);
 	state.on_geometry_answer(67, 0);
 	EXPECT_TRUE(state.is_geometry_settled(10001));
+}
+
+// An implement stops its measurements when a field opens or closes: every change threshold goes again, but one still
+// in the queue goes only once, and the values are not asked for again
+TEST(GeometryRequests, ChangeThresholdsAreQueuedAgain)
+{
+	ClientState state;
+	state.queue_geometry_command({ 67, 0, false });
+	state.queue_geometry_command({ 67, 0, true });
+	state.queue_geometry_command({ 68, 0, true });
+	state.next_geometry_command(10000);
+	state.on_geometry_answer(67, 0);
+	ASSERT_EQ((GeometryCommand{ 67, 0, true }), *state.next_geometry_command(10001).send);
+
+	state.requeue_geometry_change_thresholds();
+	EXPECT_EQ(0u, state.get_unanswered_geometry_requests());
+	const auto second = state.next_geometry_command(11251);
+	ASSERT_TRUE(second.send);
+	EXPECT_EQ((GeometryCommand{ 68, 0, true }), *second.send);
+	const auto third = state.next_geometry_command(12501);
+	ASSERT_TRUE(third.send);
+	EXPECT_EQ((GeometryCommand{ 67, 0, true }), *third.send);
+	EXPECT_FALSE(state.next_geometry_command(13751).send);
+}
+
+// A width change is still followed after a field opens or closes
+TEST_F(ImplementOnBus, FieldOpenAndCloseKeepTheWidthMeasurements)
+{
+	const PoolCase plough = { .name = "width_on_change", .sections = 2, .boomSettable = { 160, 290 }, .boomReadOnly = { 67, 161 }, .perSection = 67 };
+	connect(build_pool(plough, clientNAME), plough.sections);
+	pump(6000); // the thresholds go one at a time, 1.25 s apart when the client doesn't acknowledge them
+	const auto measurements = running_measurements();
+	const auto widths = std::count_if(measurements.begin(), measurements.end(), [](const auto &bytes) { return 67 == (bytes[2] | (bytes[3] << 8)); });
+	EXPECT_EQ(3, widths) << "the boom and both sections";
+
+	for (const bool active : { true, false })
+	{
+		tc->set_open_field(active ? "North" : "");
+		pump(6000);
+		EXPECT_EQ(active, totals_active_seen());
+		EXPECT_EQ(measurements, running_measurements()) << (active ? "field open" : "field closed");
+	}
+}
+
+// The boom reports the section states, which must not make its own width the last section's
+TEST_F(ImplementOnBus, BoomWidthIsNotTheLastSectionsWidth)
+{
+	const PoolCase plough = { .name = "boom_width", .sections = 2, .boomSettable = { 160, 290 }, .boomReadOnly = { 67, 161 }, .perSection = 67 };
+	set_implement_state(1, 67, 6000);
+	set_implement_state(2, 67, 3000);
+	set_implement_state(3, 67, 3000);
+	connect(build_pool(plough, clientNAME), plough.sections);
+	client->on_value_changed_trigger(1, 161);
+	pump(500);
+	set_implement_state(1, 67, 5000);
+	client->on_value_changed_trigger(1, 67);
+	pump(500);
+	const auto state = tc->get_clients().begin()->second;
+	EXPECT_EQ(5000, state.get_geometry_value(67, 1));
+	EXPECT_EQ(3000, state.get_section_width_mm(0));
+	EXPECT_EQ(3000, state.get_section_width_mm(1));
 }
 
 // The Kverneland plough sends its -2000 mm X offset as 63536

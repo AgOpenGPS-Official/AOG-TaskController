@@ -46,6 +46,8 @@ struct UiInputs
 	std::optional<std::uint32_t> aogSilentMs; ///< nullopt: never seen
 	bool aogSendsFieldName = false;
 	std::string fieldName; ///< UTF-8, empty: none open
+	bool taskRunning = false;
+	bool workingWithoutTask = false; ///< an implement has been working with no task to record it
 	bool sectionDemandArriving = false;
 	bool anySectionAsked = false; ///< a section setpoint is on
 	std::optional<std::int32_t> xteRaw; ///< DDI 513 as received
@@ -71,7 +73,7 @@ struct UiInputs
 
 struct UiStatus
 {
-	UiRow aog, implement, sectionControl, field, guidance, sectionsOn, header;
+	UiRow aog, implement, sectionControl, field, task, guidance, sectionsOn, header;
 	std::string problem; ///< empty: no problem box
 	std::string homeHint;
 	std::string sectionsHint;

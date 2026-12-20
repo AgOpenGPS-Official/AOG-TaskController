@@ -71,6 +71,7 @@ protected:
 		EXPECT_TRUE(status.aog.text.size() <= RowAogValue_LEN) << label;
 		EXPECT_TRUE(status.sectionControl.text.size() <= RowSectionControlValue_LEN) << label;
 		EXPECT_TRUE(status.field.text.size() <= RowFieldValue_LEN) << label;
+		EXPECT_TRUE(status.task.text.size() <= RowTaskValue_LEN) << label;
 		EXPECT_TRUE(status.guidance.text.size() <= RowGuidanceValue_LEN) << label;
 		EXPECT_TRUE(status.sectionsOn.text.size() <= RowSectionsOnValue_LEN) << label;
 		EXPECT_TRUE(status.header.text.size() <= HeaderStatus_LEN) << label;
@@ -161,6 +162,27 @@ TEST_F(UiStatusTest, FieldRow)
 	check_row(compute_ui_status(in).field, "Unknown", UiColour::Grey, "lost");
 	in.aogSilentMs.reset();
 	check_row(compute_ui_status(in).field, "Unknown", UiColour::Grey, "never seen");
+}
+
+TEST_F(UiStatusTest, TaskRow)
+{
+	UiInputs in = working_inputs();
+	check_row(compute_ui_status(in).task, "None running", UiColour::Grey, "none");
+	in.taskRunning = true;
+	check_row(compute_ui_status(in).task, "Running", UiColour::Green, "running");
+	in.workingWithoutTask = true;
+	check_row(compute_ui_status(in).task, "None, work not recorded", UiColour::Amber, "unrecorded beats running");
+
+	in = working_inputs();
+	in.aogSendsFieldName = false;
+	check_row(compute_ui_status(in).task, "Not recorded", UiColour::Grey, "older AgOpenGPS");
+	in.taskRunning = true;
+	check_row(compute_ui_status(in).task, "Running", UiColour::Green, "older AgOpenGPS with a task running");
+	expect_texts_fit(in, "task row");
+
+	in = working_inputs();
+	in.workingWithoutTask = true;
+	expect_texts_fit(in, "unrecorded");
 }
 
 TEST_F(UiStatusTest, GuidanceRow)
@@ -261,6 +283,13 @@ TEST_F(UiStatusTest, Header)
 	in.sections[0] = SectionView::On;
 	in.workingWithoutDemand = true;
 	check_row(compute_ui_status(in).header, "Problem", UiColour::Red, "working without demand alone");
+
+	in = working_inputs();
+	in.sections[0] = SectionView::On;
+	in.workingWithoutTask = true;
+	check_row(compute_ui_status(in).header, "No task", UiColour::Amber, "unrecorded alone");
+	in.tecuClaimFailed = true;
+	check_row(compute_ui_status(in).header, "Problem", UiColour::Red, "a fault beats unrecorded");
 }
 
 TEST_F(UiStatusTest, ProblemOrder)
@@ -286,6 +315,19 @@ TEST_F(UiStatusTest, ProblemOrder)
 	in = working_inputs();
 	in.aogSilentMs.reset();
 	EXPECT_EQ("", compute_ui_status(in).problem) << "never seen is not a problem";
+}
+
+TEST_F(UiStatusTest, WorkingWithoutDemandText)
+{
+	UiInputs in = working_inputs();
+	in.workingWithoutDemand = true;
+	EXPECT_EQ("The implement is working, but\nAgOpenGPS asks for no sections.\nIs section Auto on in AgOpenGPS?", compute_ui_status(in).problem) << "field open";
+	expect_texts_fit(in, "field open");
+
+	in.sectionDemandArriving = false;
+	in.fieldName.clear();
+	EXPECT_EQ("The implement is working, but\nno field is open in AgOpenGPS.\nThe work is not recorded.", compute_ui_status(in).problem) << "no field open";
+	expect_texts_fit(in, "no field open");
 }
 
 TEST_F(UiStatusTest, MismatchText)
@@ -387,6 +429,17 @@ TEST_F(UiStatusTest, Hint)
 	status = compute_ui_status(in);
 	EXPECT_EQ("", status.homeHint) << "no home hint while a problem shows";
 	EXPECT_EQ("", status.sectionsHint) << "no sections hint while a problem shows";
+}
+
+TEST_F(UiStatusTest, UnrecordedHint)
+{
+	UiInputs in = working_inputs();
+	in.workingWithoutTask = true;
+	EXPECT_EQ("The implement is working, but no task is running.\nOpen a field in AgOpenGPS to record the work.", compute_ui_status(in).homeHint);
+	expect_texts_fit(in, "unrecorded hint");
+
+	in.implementPresent = false;
+	EXPECT_EQ("Waiting for an implement to connect.", compute_ui_status(in).homeHint) << "no implement comes first";
 }
 
 TEST_F(UiStatusTest, DeveloperHint)

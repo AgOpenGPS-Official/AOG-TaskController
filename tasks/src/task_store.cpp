@@ -53,7 +53,7 @@ namespace
 				json values = json::array();
 				for (const TotalValue &value : period.values)
 				{
-					values.push_back({ { "device", value.device }, { "element", value.element }, { "ddi", value.ddi }, { "value", value.value } });
+					values.push_back({ { "device", value.device }, { "element", value.element }, { "ddi", value.ddi }, { "value", value.value }, { "settable", value.settable } });
 				}
 				periods.push_back({ { "start", period.start }, { "stop", period.stop }, { "values", values } });
 			}
@@ -93,7 +93,8 @@ namespace
 					loadedPeriod.values.push_back({ device,
 					                                value.at("element").get<std::uint16_t>(),
 					                                value.at("ddi").get<std::uint16_t>(),
-					                                value.at("value").get<std::int32_t>() });
+					                                value.at("value").get<std::int32_t>(),
+					                                value.value("settable", true) });
 				}
 			}
 			// A period still running when the file was written was cut short by the program ending

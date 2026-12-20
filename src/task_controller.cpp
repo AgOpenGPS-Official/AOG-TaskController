@@ -417,7 +417,23 @@ void ClientState::queue_geometry_command(const GeometryCommand &command)
 	{
 		unansweredGeometryRequests.insert({ command.ddi, command.element });
 	}
+	else if (std::find(geometryChangeThresholds.begin(), geometryChangeThresholds.end(), command) == geometryChangeThresholds.end())
+	{
+		geometryChangeThresholds.push_back(command);
+	}
 	geometryQueue.push_back(command);
+}
+
+void ClientState::requeue_geometry_change_thresholds()
+{
+	for (const auto &command : geometryChangeThresholds)
+	{
+		// One in flight may have reached the implement before it stopped its measurements, so it goes again too
+		if (std::find(geometryQueue.begin(), geometryQueue.end(), command) == geometryQueue.end())
+		{
+			geometryQueue.push_back(command);
+		}
+	}
 }
 
 GeometryStep ClientState::next_geometry_command(std::uint32_t nowMs)
@@ -961,6 +977,7 @@ MyTCServer::MyTCServer(std::shared_ptr<isobus::InternalControlFunction> internal
                        64, // AOG limits to 16 sections of unique width but can be 64 by using zones
                        64, // 64 channels for position based control
                        isobus::TaskControllerOptions()
+                         .with_documentation() // We collect the task totals
                          .with_implement_section_control() // We support section control
                          .with_tc_geo_without_position_based_control(tcGeo), // the TC sends rate setpoints (RateController's map)
                        version)
@@ -1343,6 +1360,7 @@ bool MyTCServer::activate_object_pool(std::shared_ptr<isobus::ControlFunction> p
 	}
 
 	clients[partnerCF] = state;
+	taskTotals.client_connected(partnerCF->get_NAME().get_full_name(), clients[partnerCF].get_pool());
 	log("TC Server") << "Client " << partnerCF->get_NAME().get_full_name() << " registered successfully with "
 	                 << static_cast<int>(state.get_number_of_sections()) << " sections." << std::endl;
 	update_aog_section_maps();
@@ -1357,6 +1375,7 @@ bool MyTCServer::change_designator(std::shared_ptr<isobus::ControlFunction>, std
 bool MyTCServer::deactivate_object_pool(std::shared_ptr<isobus::ControlFunction> partnerCF)
 {
 	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
+	taskTotals.client_left(partnerCF->get_NAME().get_full_name());
 	if (clients.erase(partnerCF) > 0)
 	{
 		match_rate_elements_after_client_change(); // an Auto element held back by this implement's may resolve now		update_aog_section_maps(); // the strips may change without this implement
@@ -1368,6 +1387,7 @@ bool MyTCServer::deactivate_object_pool(std::shared_ptr<isobus::ControlFunction>
 bool MyTCServer::delete_device_descriptor_object_pool(std::shared_ptr<isobus::ControlFunction> partnerCF, ObjectPoolDeletionErrors &)
 {
 	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
+	taskTotals.client_left(partnerCF->get_NAME().get_full_name());
 	if (clients.erase(partnerCF) > 0)
 	{
 		match_rate_elements_after_client_change();
@@ -1409,6 +1429,7 @@ void MyTCServer::on_client_timeout(std::shared_ptr<isobus::ControlFunction> part
 {
 	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
 	log("TC Server") << "Client " << partner->get_NAME().get_full_name() << " has timed out!" << std::endl;
+	taskTotals.client_left(partner->get_NAME().get_full_name());
 	if (clients.erase(partner) > 0)
 	{
 		match_rate_elements_after_client_change();
@@ -1777,6 +1798,8 @@ bool MyTCServer::on_value_command(std::shared_ptr<isobus::ControlFunction> partn
 
 	// actual rates and totals of the rate elements, for RateController (PGN 0xF5)
 	clients[partner].store_rate_value(elementNumber, dataDescriptionIndex, processDataValue, std::max<std::uint32_t>(isobus::SystemTiming::get_timestamp_ms(), 1));
+
+	taskTotals.on_value(partner->get_NAME().get_full_name(), elementNumber, dataDescriptionIndex, processDataValue);
 
 	return true;
 }
@@ -3423,19 +3446,21 @@ void MyTCServer::resend_measurements_after_totals_change()
 	if (get_task_totals_active() != lastTaskTotalsActive)
 	{
 		lastTaskTotalsActive = get_task_totals_active();
-		statusSentBeforeTotalsChange = lastStatusMessageTimestamp_ms;
+		statusSentBeforeTotalsChange = lastStatusMessageSentTimestamp_ms;
 	}
-	if (quiet || !statusSentBeforeTotalsChange || (lastStatusMessageTimestamp_ms == *statusSentBeforeTotalsChange))
+	if (quiet || !statusSentBeforeTotalsChange || (lastStatusMessageSentTimestamp_ms == *statusSentBeforeTotalsChange))
 	{
 		return;
 	}
 	statusSentBeforeTotalsChange.reset();
+	totalsBitStatusSent_ms = lastStatusMessageSentTimestamp_ms;
 	for (auto &[client, state] : clients)
 	{
 		for (const auto &subscription : state.get_measurement_subscriptions())
 		{
 			send_subscription(client, subscription);
 		}
+		state.requeue_geometry_change_thresholds(); // sent one at a time by send_geometry_values()
 		state.rateSubscribed = false;
 		update_rate_subscriptions(client, state);
 	}
@@ -3608,6 +3633,94 @@ void MyTCServer::set_ground_speed_mm_s(std::int32_t speedMmPerSecond)
 	groundSpeedMmPerSecond = speedMmPerSecond;
 }
 
+void MyTCServer::load_tasks(const std::filesystem::path &directory)
+{
+	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
+	taskTotals.load(directory);
+}
+
+void MyTCServer::set_open_field(const std::string &name)
+{
+	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
+	taskTotals.set_open_field(name);
+}
+
+void MyTCServer::set_totals_active_without_task(bool on)
+{
+	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
+	taskTotals.set_active_without_task(on);
+}
+
+void MyTCServer::update_task_totals()
+{
+	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
+	if (statusSentBeforeTotalsChange)
+	{
+		return;
+	}
+	if (totalsBitStatusSent_ms)
+	{
+		if (!isobus::SystemTiming::time_expired_ms(*totalsBitStatusSent_ms, TaskTotals::STATUS_SENT_MS))
+		{
+			return;
+		}
+		totalsBitStatusSent_ms.reset();
+	}
+	for (const auto &message : taskTotals.update(isobus::SystemTiming::get_timestamp_ms()))
+	{
+		for (const auto &client : clients)
+		{
+			if (client.first->get_NAME().get_full_name() != message.client)
+			{
+				continue;
+			}
+			if (message.setValue)
+			{
+				if (!send_set_value(client.first, message.ddi, message.element, *message.setValue))
+				{
+					taskTotals.set_not_sent(message.client, message.element, message.ddi);
+				}
+			}
+			else
+			{
+				send_request_value(client.first, message.ddi, message.element);
+			}
+			break;
+		}
+	}
+	set_task_totals_active(taskTotals.is_active());
+}
+
+std::vector<std::uint64_t> MyTCServer::take_refused_restores()
+{
+	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
+	return taskTotals.take_refused_restores();
+}
+
+TaskStore MyTCServer::get_task_store() const
+{
+	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
+	return taskTotals.get_store();
+}
+
+std::optional<ShownTask> MyTCServer::shown_task() const
+{
+	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
+	return taskTotals.shown_task();
+}
+
+bool MyTCServer::set_task_finished(std::size_t index, bool finished)
+{
+	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
+	return taskTotals.set_task_finished(index, finished);
+}
+
+std::map<std::size_t, std::string> MyTCServer::read_times() const
+{
+	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
+	return taskTotals.read_times();
+}
+
 std::vector<RateChannelActuals> MyTCServer::get_rate_channel_actuals()
 {
 	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
@@ -3659,6 +3772,7 @@ std::vector<RateChannelActuals> MyTCServer::get_rate_channel_actuals()
 
 		for (auto &client : clients)
 		{
+			const std::uint64_t name = client.first->get_NAME().get_full_name();
 			for (auto &element : client.second.get_rate_elements_mutable())
 			{
 				if (element.channel != channel)
@@ -3718,12 +3832,13 @@ std::vector<RateChannelActuals> MyTCServer::get_rate_channel_actuals()
 					actuals.dvpText = element.dvpText;
 				}
 
-				// values the implement only sends on request (none while quiet: implements are reconnecting)
+				// values the implement only sends on request (none while quiet: implements are reconnecting; a total only
+				// when the task totals aren't collecting it, as an answer carries no request and ours could take this one's)
 				if (element.pollActual && !quiet && client.second.rateSubscribed)
 				{
 					send_request_value(client.first, element.actualDdi, element.elementNumber);
 				}
-				if (element.pollTotal && !quiet && client.second.rateSubscribed)
+				if (element.pollTotal && !quiet && client.second.rateSubscribed && taskTotals.allow_request_elsewhere(name, element.totalElement, element.totalDdi, now))
 				{
 					send_request_value(client.first, element.totalDdi, element.totalElement);
 				}
@@ -3731,7 +3846,7 @@ std::vector<RateChannelActuals> MyTCServer::get_rate_channel_actuals()
 				{
 					send_request_value(client.first, static_cast<std::uint16_t>(isobus::DataDescriptionIndex::ActualWorkingWidth), element.widthElement);
 				}
-				if (element.hasArea && element.pollArea && !quiet && client.second.rateSubscribed)
+				if (element.hasArea && element.pollArea && !quiet && client.second.rateSubscribed && taskTotals.allow_request_elsewhere(name, element.areaElement, static_cast<std::uint16_t>(isobus::DataDescriptionIndex::TotalArea), now))
 				{
 					send_request_value(client.first, static_cast<std::uint16_t>(isobus::DataDescriptionIndex::TotalArea), element.areaElement);
 				}

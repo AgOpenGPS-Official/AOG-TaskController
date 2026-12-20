@@ -180,6 +180,23 @@ UiStatus compute_ui_status(const UiInputs &in)
 		out.field = { "None open", UiColour::Grey };
 	}
 
+	if (in.workingWithoutTask)
+	{
+		out.task = { "None, work not recorded", UiColour::Amber };
+	}
+	else if (in.taskRunning)
+	{
+		out.task = { "Running", UiColour::Green };
+	}
+	else if (in.sectionDemandArriving && !in.aogSendsFieldName)
+	{
+		out.task = { "Not recorded", UiColour::Grey };
+	}
+	else
+	{
+		out.task = { "None running", UiColour::Grey };
+	}
+
 	if (!connected || !in.xteRaw)
 	{
 		out.guidance = { "Unknown", UiColour::Grey };
@@ -221,6 +238,10 @@ UiStatus compute_ui_status(const UiInputs &in)
 	{
 		out.header = { "Problem", UiColour::Red };
 	}
+	else if (in.workingWithoutTask)
+	{
+		out.header = { "No task", UiColour::Amber };
+	}
 	else if (in.sectionControlOn && connected && reportedOn > 0)
 	{
 		out.header = { "Working", UiColour::Green };
@@ -245,6 +266,10 @@ UiStatus compute_ui_status(const UiInputs &in)
 	else if (mismatched > 0)
 	{
 		out.problem = mismatch_problem(in.sections, in.developerMode);
+	}
+	else if (in.workingWithoutDemand && connected && !in.sectionDemandArriving)
+	{
+		out.problem = "The implement is working, but\nno field is open in AgOpenGPS.\nThe work is not recorded.";
 	}
 	else if (in.workingWithoutDemand)
 	{
@@ -296,6 +321,10 @@ UiStatus compute_ui_status(const UiInputs &in)
 		else if (!in.implementPresent)
 		{
 			out.homeHint = "Waiting for an implement to connect.";
+		}
+		else if (in.workingWithoutTask)
+		{
+			out.homeHint = "The implement is working, but no task is running.\nOpen a field in AgOpenGPS to record the work.";
 		}
 		else if (!in.sectionControlOn)
 		{

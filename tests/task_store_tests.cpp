@@ -75,6 +75,27 @@ TEST_F(TaskStoreTest, SavedTasksLoadAgain)
 	EXPECT_TRUE(loaded.tasks[1].periods.empty());
 }
 
+TEST_F(TaskStoreTest, TheSettableFlagIsKept)
+{
+	TaskStore store;
+	store.devices.push_back({ 1, "31303054534554", "<DVC/>" });
+	store.tasks.push_back({ "North", false, { { "T1", "T2", { { 0, 1, 116, 5, true }, { 0, 1, 271, 7, false } } } } });
+	ASSERT_TRUE(store.save(path, "T2"));
+
+	TaskStore loaded;
+	ASSERT_TRUE(loaded.load(path));
+	const std::vector<TotalValue> &values = loaded.tasks.at(0).periods.at(0).values;
+	ASSERT_EQ(2u, values.size());
+	EXPECT_TRUE(values[0].settable);
+	EXPECT_FALSE(values[1].settable);
+
+	write_file(path, R"({"saved":"T2","devices":[{"name":"0000000000000001","structureLabel":"31303054534554","xml":"<DVC/>"}],"tasks":[{"field":"North","finished":false,"periods":[{"start":"T1","stop":"T2","values":[{"device":0,"element":1,"ddi":116,"value":5}]}]}]})");
+	TaskStore older;
+	ASSERT_TRUE(older.load(path));
+	ASSERT_EQ(1u, older.tasks.at(0).periods.at(0).values.size());
+	EXPECT_TRUE(older.tasks[0].periods[0].values[0].settable);
+}
+
 TEST_F(TaskStoreTest, ARunningTaskIsClosedAtTheLastWrite)
 {
 	TaskStore store;
