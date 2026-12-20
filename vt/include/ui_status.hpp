@@ -46,6 +46,8 @@ struct UiInputs
 	std::optional<std::uint32_t> aogSilentMs; ///< nullopt: never seen
 	bool aogSendsFieldName = false;
 	std::string fieldName; ///< UTF-8, empty: none open
+	bool taskRunning = false;
+	bool workingWithoutTask = false; ///< an implement has been working with no task to record it
 	bool sectionDemandArriving = false;
 	bool anySectionAsked = false; ///< a section setpoint is on
 	std::optional<std::int32_t> xteRaw; ///< DDI 513 as received
@@ -67,7 +69,7 @@ struct UiInputs
 
 struct UiStatus
 {
-	UiRow aog, implement, sectionControl, field, guidance, sectionsOn, header;
+	UiRow aog, implement, sectionControl, field, task, guidance, sectionsOn, header;
 	std::string problem; ///< empty: no problem box
 	std::string homeHint;
 	std::string sectionsHint;
@@ -147,3 +149,78 @@ std::string offset_text(std::optional<std::int32_t> boomX, std::optional<std::in
 /// @brief Names a device class.
 /// @returns the isobus.net device class short name, "Implement" for an unknown class
 const char *device_class_name(std::uint8_t deviceClass);
+
+inline constexpr std::size_t DEVICE_ROWS_PER_PAGE = 6;
+inline constexpr std::uint8_t PRIMARY_TECU_ADDRESS = 240; ///< the only address a Tractor ECU can have
+
+enum class DevicePicture : std::uint8_t
+{
+	TaskController,
+	Tractor,
+	Terminal,
+	Seeder,
+	Sprayer,
+	Spreader,
+	Cultivator,
+	Implement
+};
+
+/// @brief A control function of another ECU on the bus, from its address claim
+struct BusDevice
+{
+	std::uint8_t address = 0;
+	std::uint8_t functionCode = 0;
+	std::uint8_t functionInstance = 0;
+	std::uint8_t deviceClass = 0;
+	std::uint16_t manufacturer = 0;
+	std::uint8_t industryGroup = 2; ///< function codes above 127 mean something else in each industry group and device class
+};
+
+/// @brief An implement connected to this task controller
+struct ImplementEntry
+{
+	std::uint8_t address = 0;
+	std::string name; ///< UTF-8
+	std::uint8_t deviceClass = 0;
+	std::uint8_t sections = 0;
+	std::string software; ///< UTF-8, empty: not given
+	std::string fault; ///< UTF-8, empty: working
+};
+
+enum class OwnTecu : std::uint8_t
+{
+	Running,
+	TurnedOff,
+	ClaimFailed,
+	LostAddress ///< it had address 240, then another Tractor ECU took it
+};
+
+struct DevicesInputs
+{
+	std::optional<std::uint8_t> tcAddress; ///< ours, nullopt: no address claimed
+	std::uint8_t tcFunctionInstance = 0; ///< ours; 0 is the primary task controller (ISO 11783-10)
+	std::uint8_t tcVersion = 4;
+	OwnTecu tecu = OwnTecu::Running;
+	std::string speedText; ///< what our Tractor ECU sends
+	std::optional<std::uint8_t> vtAddress; ///< the VT we use
+	std::string vtVersion;
+	std::string vtScreen;
+	std::vector<ImplementEntry> implements;
+	std::vector<BusDevice> others; ///< every other ECU's control function, implements and our VT included
+};
+
+struct DeviceRow
+{
+	DevicePicture picture = DevicePicture::Implement;
+	UiColour colour = UiColour::Grey;
+	std::string name, lineA, lineB; ///< UTF-8
+};
+
+/// @brief One row per device: this task controller, its Tractor ECU, the implements and the VT first, then the
+/// other task controllers, Tractor ECUs, VTs and ECUs on the bus. The primary task controller and Tractor ECU
+/// are the ones with function instance 0. When another task controller is number 1 as well, our row is red.
+std::vector<DeviceRow> device_rows(const DevicesInputs &in);
+/// @returns at least 1
+std::size_t device_page_count(std::size_t rows);
+/// @returns "Devices", or "Devices 1/2" when there is more than one page
+std::string devices_title(std::size_t page, std::size_t pages);

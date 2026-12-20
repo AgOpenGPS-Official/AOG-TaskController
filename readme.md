@@ -114,7 +114,7 @@ AOG-TaskController reads its configuration from a `settings.json` file located i
 
 ### Virtual Terminal compatibility
 
-The VT object pool is embedded in the executable and automatically scales from its authored 480-pixel data mask and 80-pixel softkey designator to the connected terminal. It uses six virtual navigation softkeys. A VT with fewer than six physical keys must support softkey paging. The smallest supported data mask is 400 pixels: on a smaller one, some text is cut off.
+The VT object pool is embedded in the executable and automatically scales from its authored 480-pixel data mask and 80-pixel softkey designator to the connected terminal. It uses six virtual navigation softkeys, seven while RateController is connected. A VT with fewer physical keys must support softkey paging. The smallest supported data mask is 400 pixels: on a smaller one, some text is cut off.
 
 The application logs the detected VT version, screen size, softkey dimensions, and virtual/physical softkey counts. If a detected VT does not connect within 30 seconds, check those values and clear the terminal's stored/cached object pools before retrying.
 
@@ -125,6 +125,7 @@ The application logs the detected VT version, screen size, softkey dimensions, a
 - **Maximum Sections:** 64 (supports both individual sections and zone-based control)
 - **Section Control:** Generation 1 (TC-SC) with support for DDI 160/161/290
 - **Track Control:** Level 1 — negotiates the level with the implement (DDI 505/506) and switches its track control on and off (DDI 515) together with AgOpenGPS's Auto command
+- **Totals:** collects each implement's totals per AgOpenGPS field, sets them back when the field is opened again, and exports them as ISOXML in `TASKDATA/TASKDATA.XML` next to `settings.json`. Needs an AgOpenGPS version that sends the field name
 
 ### Guidance data sent to implements
 

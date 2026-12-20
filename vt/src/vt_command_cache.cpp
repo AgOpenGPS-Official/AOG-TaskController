@@ -66,6 +66,11 @@ bool VtCommandCache::active_mask(std::uint16_t mask)
 	return true;
 }
 
+bool VtCommandCache::soft_key_mask(std::uint16_t dataMask, std::uint16_t softKeyMask)
+{
+	return send_if_changed(softKeyMasks, dataMask, softKeyMask, [&] { return client->send_change_softkey_mask(isobus::VirtualTerminalClient::MaskType::DataMask, dataMask, softKeyMask); });
+}
+
 void VtCommandCache::remember_number(std::uint16_t id, std::uint32_t value)
 {
 	numbers[id] = value;
@@ -85,6 +90,7 @@ void VtCommandCache::reset()
 	positions.clear();
 	sizes.clear();
 	visibility.clear();
+	softKeyMasks.clear();
 	activeMask = 0;
 }
 

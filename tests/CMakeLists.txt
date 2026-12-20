@@ -84,6 +84,37 @@ aog_tc_add_test(
   LIBRARIES
   Threads::Threads)
 
+aog_tc_add_test(
+  task_store_tests
+  SOURCES
+  task_store_tests.cpp
+  ${AOG_TC_ROOT}/tasks/src/task_store.cpp
+  ${AOG_TC_ROOT}/src/config_file.cpp
+  ${AOG_TC_ROOT}/src/async_log.cpp
+  LIBRARIES
+  Threads::Threads
+  nlohmann_json::nlohmann_json
+  INCLUDES
+  ${AOG_TC_ROOT}/tasks/include)
+
+aog_tc_add_test(
+  task_totals_tests
+  SOURCES
+  task_totals_tests.cpp
+  ${AOG_TC_ROOT}/tasks/src/task_totals.cpp
+  ${AOG_TC_ROOT}/tasks/src/task_store.cpp
+  ${AOG_TC_ROOT}/tasks/src/isoxml_export.cpp
+  ${AOG_TC_ROOT}/src/config_file.cpp
+  ${AOG_TC_ROOT}/src/async_log.cpp
+  LIBRARIES
+  ${STACK_LIBS}
+  Threads::Threads
+  nlohmann_json::nlohmann_json
+  INCLUDES
+  ${AOG_TC_ROOT}/tasks/include
+  DEFINITIONS
+  PROJECT_VERSION="${PROJECT_VERSION}")
+
 aog_tc_add_test(element_hierarchy_tests SOURCES element_hierarchy_tests.cpp
                 LIBRARIES ${STACK_LIBS})
 
@@ -104,6 +135,32 @@ aog_tc_add_test(
   ${AOG_TC_ROOT}/vt/src/ui_status.cpp
   INCLUDES
   ${AOG_TC_ROOT}/vt/include
+  ${AOG_TC_ROOT}/vt/pool)
+
+aog_tc_add_test(
+  rate_page_tests
+  SOURCES
+  rate_page_tests.cpp
+  ${AOG_TC_ROOT}/vt/src/ui_status.cpp
+  ${AOG_TC_ROOT}/vt/src/rate_page.cpp
+  LIBRARIES
+  ${STACK_LIBS}
+  INCLUDES
+  ${AOG_TC_ROOT}/vt/include
+  ${AOG_TC_ROOT}/tasks/include
+  ${AOG_TC_ROOT}/vt/pool)
+
+aog_tc_add_test(
+  task_page_tests
+  SOURCES
+  task_page_tests.cpp
+  ${AOG_TC_ROOT}/vt/src/ui_status.cpp
+  ${AOG_TC_ROOT}/vt/src/task_page.cpp
+  LIBRARIES
+  ${STACK_LIBS}
+  INCLUDES
+  ${AOG_TC_ROOT}/vt/include
+  ${AOG_TC_ROOT}/tasks/include
   ${AOG_TC_ROOT}/vt/pool)
 
 aog_tc_add_test(
@@ -128,19 +185,27 @@ aog_tc_add_test(
 # A stack TaskControllerClient connected to MyTCServer over a virtual CAN bus on
 # a fake clock, one parameterized case per pool shape. The TC reads its settings
 # from the config directory, so it gets one of its own instead of the
-# developer's.
+# developer's, with a folder in it for each test process. The tests mostly wait,
+# so ctest -j 12 is much faster than one at a time.
 aog_tc_add_test(
   tc_virtual_implement_tests
   SOURCES
   tc_virtual_implement_tests.cpp
+  timer_resolution.cpp
   ${AOG_TC_ROOT}/src/task_controller.cpp
   ${AOG_TC_ROOT}/src/settings.cpp
+  ${AOG_TC_ROOT}/src/config_file.cpp
+  ${AOG_TC_ROOT}/tasks/src/task_store.cpp
+  ${AOG_TC_ROOT}/tasks/src/isoxml_export.cpp
+  ${AOG_TC_ROOT}/tasks/src/task_totals.cpp
   ${AOG_TC_ROOT}/src/async_log.cpp
   LIBRARIES
   ${STACK_LIBS}
   isobus::HardwareIntegration
   Threads::Threads
   nlohmann_json::nlohmann_json
+  INCLUDES
+  ${AOG_TC_ROOT}/tasks/include
   DEFINITIONS
   PROJECT_VERSION="${PROJECT_VERSION}"
   PROJECT_NAME="${PROJECT_NAME}"
@@ -149,6 +214,10 @@ aog_tc_add_test(
   60
   ENVIRONMENT
   "XDG_CONFIG_HOME=${CMAKE_CURRENT_BINARY_DIR}/tc_virtual_implement_config")
+if(WIN32)
+  # winmm: timeBeginPeriod (timer_resolution.cpp).
+  target_link_libraries(tc_virtual_implement_tests PRIVATE winmm)
+endif()
 
 # The real pool must pass, and a deliberately broken one must be caught.
 aog_tc_add_test(
@@ -160,3 +229,15 @@ aog_tc_add_test(
   DEFINITIONS
   AOG_TC_IOP_PATH="${AOG_TC_IOP_SOURCE}"
   MALFORMED_IOP_PATH="${CMAKE_CURRENT_LIST_DIR}/testdata/malformed_pool.iop")
+
+aog_tc_add_test(
+  isoxml_export_tests
+  SOURCES
+  isoxml_export_tests.cpp
+  ${AOG_TC_ROOT}/tasks/src/isoxml_export.cpp
+  LIBRARIES
+  ${STACK_LIBS}
+  INCLUDES
+  ${AOG_TC_ROOT}/tasks/include
+  DEFINITIONS
+  PROJECT_VERSION="1.2.3")

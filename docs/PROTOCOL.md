@@ -59,7 +59,7 @@ Source byte identifies the logical sender of a frame. The conventions used today
 | Source | Logical sender |
 |---|---|
 | `0x7C` (124) | **GPS data from AgIO's NMEA parser** — sends PGN `0xD6` only (see §2.5). Not a separate device: AgIO builds this frame from the receiver's NMEA sentences. |
-| `0x70` (112) | **RateController** — rate setpoints and DDI 158 on `0xF2`, rate channel info on `0xF4`. Accepted only from this source |
+| `0x70` (112) | **RateController** — rate setpoints and DDI 158 on `0xF2`, rate channel info on `0xF4`, rate source choices on `0xF7`. Accepted only from this source |
 | `0x7F` (127) | **AgIO / AgValonia** (the GUI/host application) |
 | `0x80` (128) | **AOG-TaskController** itself |
 
@@ -84,7 +84,7 @@ The matched address is only what the TC shows as its IP; the socket itself liste
 
 ### 2.5 PGNs inbound (client → TC)
 
-All PGNs sent **by AgIO/AgValonia to the TC** use source `0x7F`, except `0xD6` (GPS/IMU data), which AgIO's NMEA parser sends with source `0x7C`. RateController's rate setpoints, DDI 158 and `0xF4` use source `0x70` and are ignored from any other source. AOG's own `0xF4` (Guidance Track Context, source `0x7F`, forwarded by AgIO) is ignored by the TC.
+All PGNs sent **by AgIO/AgValonia to the TC** use source `0x7F`, except `0xD6` (GPS/IMU data), which AgIO's NMEA parser sends with source `0x7C`. RateController's rate setpoints, DDI 158, `0xF4` and `0xF7` use source `0x70` and are ignored from any other source. AOG's own `0xF4` (Guidance Track Context, source `0x7F`, forwarded by AgIO) is ignored by the TC.
 
 | PGN | Name | Length | Payload |
 |---|---|---|---|
@@ -93,9 +93,10 @@ All PGNs sent **by AgIO/AgValonia to the TC** use source `0x7F`, except `0xD6` (
 | `0xE5` (229) | Section states (64 sections) | 8 | Bitfield: bit `8·j + i` of byte `j` is section `(8j + i)` ON/OFF |
 | `0xF1` (241) | Section control mode | 1 | `[mode]` where `1` = enabled, `0` = disabled |
 | `0xF2` (242) | Process data | 6 or 7 | `[DDI_lo, DDI_hi, val0, val1, val2, val3]` — DDI is little-endian `uint16`; value is little-endian `int32`. Rate setpoints add `[channel]` (see below) |
-| `0xF3` (243) | Field name | variable | The open field's name as raw UTF-8; empty = field closed. |
+| `0xF3` (243) | Field name | variable | The open field's name as raw UTF-8; empty = field closed. Starts, resumes or pauses the field's task. |
 | `0xF4` (244) | Guidance track context (from AgIO, source `0x7F`) | 12 | Real-time AB-line/track guidance state, announced to implements as DDI 507-513 — see §5.4.1. |
 | `0xF4` (244) | Rate channel info | 3 + name | `[channel, DDI_lo, DDI_hi, name...]` — from RateController (source `0x70`); see "Rate channel info" below |
+| `0xF7` (247) | Rate source choice | 14 (15 accepted) | `[NAME u64, element u16, DDI u16, mode, source]` — from RateController (source `0x70`); see "Rate source choice" below |
 
 #### `0xC9` — Subnet detection
 
@@ -141,7 +142,7 @@ Wraps a single ISO 11783 DDI/value pair. The TC currently dispatches on these DD
 
 **Rate setpoints (DDI 1/6/11).** Sent by RateController (source `0x70`; DDI 1/6/11 and 158 from any other source are ignored) while its VR (Rx) button is on, one message per product, every 1 s and on change, in the DDI's ISO unit (e.g. 1 L/ha = 100 mm³/m² = DDI 1 value `10000` at 0.01 mm³/m² per bit). An optional 7th byte is the **rate channel**, `1`–`5` (RateController's product + 1); without it, channel 1. Other channel numbers are ignored.
 
-- When a DDOP is activated, the TC lists every element with a settable DDI 1, 6 or 11 (log tag `[Rate]`) and matches each to a channel (see "Rate channel info"). For each it also finds DDI 158 (prescription control state), 287 (setpoint prescription mode, settable) and 288 (actual prescription mode) on the element or its nearest parent, and the default rate (DDI 3 / 8 / 13, a property, or process data the TC asks for and then on change). 158, 288 and a process-data default rate are asked for on change; a new default rate is sent at once to that element only while it is on its default rate (DEFAULT, FALLBACK, BLOCKED, NOT_RELEASED). **Nothing is sent to the implement for rates until RateController is heard** (any `0xF2` or `0xF4`): these subscriptions and requests, and those for the actual rate, total, width and area, go out then (and at once for an implement that connects later). The matches are logged at activation; on AOG an element without a channel ("no RC product of this type", "assignment needed") is shown only once RC's channel info is all in (2.5 s after RC is first heard), once per activation. An AOG user without RateController sees and sends nothing for rates.
+- When a DDOP is activated, the TC lists every element with a settable DDI 1, 6 or 11 (log tag `[Rate]`) and matches each to a channel (see "Rate channel info"). For each it also finds DDI 158 (prescription control state), 287 (setpoint prescription mode, settable) and 288 (actual prescription mode) on the element or its nearest parent, and the default rate (DDI 3 / 8 / 13, a property, or process data the TC asks for and then on change). 158, 288 and a process-data default rate are asked for on change; a new default rate is sent at once to that element only while it is on its default rate (DEFAULT, FALLBACK, BLOCKED, NOT_RELEASED). **Nothing is sent to the implement for rates until RateController is heard** (any `0xF2` or `0xF4`): these subscriptions and requests, and those for the actual rate, total, width and area, go out then (and at once for an implement that connects later). A process-data default that hasn't arrived is asked for again every 1 s for 10 s from the first request, then every 10 s until it does (logged once at 10 s); an implement may not answer just after its pool is activated. This is per element of each connected implement, and it stops when the implement disconnects. The matches are logged at activation; on AOG an element without a channel ("no RC product of this type", "assignment needed") is shown only once RC's channel info is all in (2.5 s after RC is first heard), once per activation. An AOG user without RateController sees and sends nothing for rates.
 - A setpoint goes only to elements on the channel's DDI that take RateController's rate (STARTING or ACTIVE below), when it changes and then every 1 s. Negative values are sent as 0.
 
 **Prescription request (DDI 158).** `[0x9E, 0x00][int32 0, 1 or 2][channel]`. RateController sends `0` every 1 s per product while VR is off (only a change acts), `1` once for "Ask again", and `2` (**OffMap**) every 1 s while VR is on and the product is off the map (no zone; only the first acts). `0` is a real hand-back: 158 = 0 to the implement, which runs its own rate (normal under ISO, not a fault). **OffMap is a RateController command value only: it is never sent as, or to be read as, ISO DDI 158 = 2 (error).** The TC keeps 158 = 1 and sends 287 = 2 (Prescription Default) with the element's default rate as the setpoint; the implement applies it and reports 288 = 1.
@@ -178,6 +179,12 @@ A new field name also switches section control on, as if AOG's SC button was pre
 
 The TC maps each field name to a persistent 16-bit index, stored one `index,name` line per field in `field_registry.csv` next to `settings.json`. The index is folded into the upper 16 bits of DDI 508 (see `0xF4`), so a track's reference line ID stays unique across fields.
 
+**Task totals.** A new field name starts a task for that field, or resumes the one it already has. An empty payload pauses it. The TC Status task totals active bit is 1 while a task runs. When it goes to 1, implements set their settable totals to 0 (ISO 11783-10 6.8.3.1); on a resume the TC then sets each one back to its stored value. If an implement doesn't take that value, the TC adds it to what the implement reports from then on.
+
+While the field is open the TC requests every total with the Total trigger method once a minute, and once more after it closes, for at most 15 s. They are stored per field in `tasks.json` (see §3). An implement whose DDOP can't be exported as valid ISOXML, for example one that uses an element number twice, is left out. From a sender without `0xF3` the bit stays 1 and no totals are stored.
+
+A task goes on each time its field opens again, until the operator finishes it on the VT's Task page. Finishing doesn't stop a task whose field is open: it stops when the field closes, and the next time that field opens a new task starts. "Keep task open" takes the finish back.
+
 #### `0xF4` — Guidance track context
 
 Sent by AgIO from source `0x7F`. A `0xF4` from RateController (source `0x70`) is rate channel info, below.
@@ -208,9 +215,37 @@ Sent by RateController (source `0x70`) for each rate channel while any of its pr
 | 1–2 | DDI | The channel's type: `1` volume, `6` mass, `11` count per area. `0` = channel not in use |
 | 3.. | Name | RateController's product name, UTF-8, 0–24 bytes, not NUL-terminated |
 
-**Matching (interim, automatic).** Each rate element goes on the channel of the same type (DDI). Several elements may share a channel (e.g. a split bin). An element with no channel of its type, or with two or more channels of its type (e.g. seed and fertiliser both by mass), is on no channel and gets no setpoint: two channels of one type need an assignment, which isn't available yet. Without channel info (an older sender), a channel's type is taken from its setpoints.
+**Matching.** Each rate element has a rate source, chosen by the operator (`0xF7`, or a rate source page through the same TC call) and stored per implement:
+- **Auto** (the default): the channel of the same type (DDI). An element with no channel of its type, or with two or more (e.g. seed and fertiliser both by mass), is on no channel and gets no setpoint: two channels of one type need a choice ("choose a source"). Auto never puts two elements of one type on one channel, on any connected implement: while another element of the same type is on Auto too, both are on no channel ("choose a source"); while another element has that channel chosen as its source, this one is on no channel ("Source n already feeds <label>"). The operator (or RateController, `0xF7`) chooses; a choice is always taken. While its implement is applying, an element on Auto keeps the channel it is on when another implement connects or a second channel of its type appears, and is matched again once the implement stops applying ("choose a source. It keeps Source n until it stops applying"). It doesn't keep a channel that another element has chosen, as both would get its rate. An element on no channel can still get one while applying.
+- **Source n:** channel `n` while it is announced with the element's type; else no channel ("Source n not available").
+- **None:** no channel: the implement uses its own rate.
 
-Matching runs when a DDOP is activated and whenever a channel's type changes. An element that leaves a channel goes OFF (its 158 = 0 once no element under it wants the TC's rate, else BLOCKED; it stays under its 158, so the hand-back is confirmed; without 158, its default rate once, else no setpoint); one that joins a channel with a current setpoint (VR on) goes STARTING at once, and one that joins a channel that is off the map goes DEFAULT. Every result is logged (`[Rate] Element 7 "Bin 1" (DDI 6) -> channel 1 "Fert"`) and shown on AgOpenGPS's map as a hardware message (`0xDD`, info).
+Several elements may share a channel when chosen (a group: side by side, each the channel's full rate). Without channel info (an older sender), a channel's type is taken from its setpoints.
+
+**After RateController starts or comes back** (first heard, heard again after 3 s of silence, or its `0xF4` comes from another port) an element on Auto gets no new channel until the info of all 5 channels has arrived, or for 2.5 s with a sender that doesn't announce them all. Until then another channel could look like the only one of its type: RateController first sends only channel 1 with DDI 0, and the TC still has the channels from before. An element keeps a channel it is on while that is announced with its type, and chosen sources aren't affected. A channel that isn't announced again in that time, while others are, is taken as not in use.
+
+Matching runs for every implement when a DDOP is activated, when an implement goes away, whenever a channel's type changes, once RateController's channels are known after it starts or comes back, when an element's rate source changes, and when an implement with an element kept on its channel while applying stops applying. An element that leaves a channel goes OFF (its 158 = 0 once no element under it wants the TC's rate, else BLOCKED; it stays under its 158, so the hand-back is confirmed; without 158, its default rate once, else no setpoint); one that joins a channel with a current setpoint (VR on) goes STARTING at once, and one that joins a channel that is off the map goes DEFAULT. Every result is logged (`[Rate] Element 7 "Bin 1" (DDI 6) -> channel 1 "Fert"`) and shown on AgOpenGPS's map as a hardware message (`0xDD`, info).
+
+#### `0xF7` — Rate source choice
+
+Sent by RateController (source `0x70`) when the operator chooses a rate source for one element of an implement (the element as listed in `0xF6`).
+
+| Byte | Field | Notes |
+|---|---|---|
+| 0–7 | Implement NAME | `uint64`, little-endian, as in `0xF6` |
+| 8–9 | Element | Element number, little-endian |
+| 10–11 | DDI | The element's rate DDI (`1`, `6` or `11`), little-endian; must match the element's |
+| 12 | Mode | `0` Auto, `1` Source, `2` None; other values are ignored |
+| 13 | Source | Mode 1: the channel, `1`–`5`; else ignored |
+| 14 | (old share) | Optional; ignored. Older RateController versions send it |
+
+There is no reply: the changed row goes back in `0xF6` at once, and every choice is logged with its result (`[Rate] RateController: element 7 (DDI 6) of <NAME> -> Source 2: done`). The results:
+- **Done.** The choice is stored and matching runs again (an element that leaves its channel goes OFF or BLOCKED as above; one that joins goes STARTING or DEFAULT).
+- **Unchanged.** Already the element's choice.
+- **Refused while applying.** A change of source (mode or channel) is refused while the implement is applying (its work state, or any section, reported on): the row stays as it was.
+- **Not found.** No such implement, element or DDI, or Source with a channel outside `1`–`5`.
+
+**Stored per implement** in `<config>/<NAME>/rate_assignments.json` (NAME as a decimal number), saved on each change and loaded when the implement's DDOP is activated. Only elements that aren't on Auto are listed: element, DDI, designator, mode (`none` / `source`), source and `sourceName` (for the reader only: the number is what counts). A `share` written by an older version is ignored. An entry for an element that isn't in the pool now (or whose rate DDI changed) is kept in the file with a log line, and that element is on Auto meanwhile: when it comes back with the same element number and DDI it gets its choice again, not Auto. The file is written to a temporary file and renamed, so a failed write leaves the old one; a designator that isn't valid UTF-8 is written with U+FFFD (only the element number and DDI are matched). A file that can't be read leaves every element on Auto.
 
 ### 2.6 PGNs outbound (TC → client)
 
@@ -221,6 +256,7 @@ All PGNs sent **by the TC to AgIO/AgValonia** use source `0x80`.
 | `0xDD` (221) | Hardware message | 2 + T | On event | `[duration, colour, text0, text1, ...]` — `T` = UTF-8 text bytes |
 | `0xF0` (240) | Section heartbeat / state | 2 + ⌈N/8⌉ | 100 ms | `[mode, num_sections, byte0, byte1, ...]` |
 | `0xF5` (245) | Rate channel actuals, to RateController | 35 + n | 1 s per channel | See "Rate channel actuals" below. Sent to RateController's address, not broadcast |
+| `0xF6` (246) | Implement list, to RateController | 4, or 24 + text | On change and every 2 s | One message per rate element. See "Implement list" below. Sent to RateController's address, not broadcast |
 
 #### `0xF5` — Rate channel actuals
 
@@ -232,7 +268,7 @@ What the implement reports for each RateController rate channel (see `0xF4`), so
 | 1–2 | Actual rate DDI | `2` volume, `7` mass, `12` count per area (the setpoint DDI + 1) |
 | 3–6 | Rate | `int32`, raw in that DDI's unit, from the channel's elements that reported in the last 3 s, or at any time while connected for one reporting on change only (see "Several elements on one channel") |
 | 7–8 | Total DDI | `351` (mL), `352` (g) or `82` (count); `0` = no total |
-| 9–12 | Total | `int32`: sum of the elements' application totals in that unit (a total on a shared parent element counted once; DDI 80 (L) and 81 (kg) are converted to mL and g) |
+| 9–12 | Total | `int32`: sum of the elements' application totals in that unit (a total on a shared parent element counted once; DDI 80 (L) and 81 (kg) are converted to mL and g). Drops to 0 when a field's task starts; when one resumes it drops to 0, then jumps to the restored value (see `0xF3`), or stays at the implement's own count when it doesn't take that value |
 | 13 | Elements | Elements matched to the channel |
 | 14 | Flags | bit 0 rate valid, bit 1 total valid, bits 2–3 DDI 158 as reported (0 off, 1 on, 2 error, 3 not installed; with several elements, 1 only if every element with 158 reports 1, else the lowest other value), bit 4 channel has 158, bit 5 no reply to 158 (any element), bit 6 width valid, bit 7 area valid |
 | 15 | Prescription mode | DDI 288 as the first element with it reports it (1 TC rate, 2 manual, 3 peer, 4/5 max/min override); `0` = unknown or not present |
@@ -243,7 +279,7 @@ What the implement reports for each RateController rate channel (see `0xF4`), so
 | 29–32 | Rate DVP scale | `float32`, little-endian: the Device Value Presentation of the setpoint rate of the first element on the channel that declares one; shown value = raw × scale (the DVP offset is not sent). `0` = no DVP |
 | 33 | DVP text length | `n`, 0–32 |
 | 34… | DVP text | `n` bytes: the DVP's unit text as the implement shows it (e.g. `US Gal/ac`, `Imp Gal/ha`, `kg/ha`), trailing spaces removed. Empty = the implement declares no presentation: use byte 28 (the VT's units) instead |
-| 34 + n | States | Each bit set while **at least one** of the channel's elements is in that case (see "Prescription states" below): bit 0 blocked, bit 1 not released, bit 2 held rate, bit 3 no 158, keeps the last rate, bit 4 share kept, bit 5 confirming 158, bits 6–7 reserved (0). `0` for a channel without elements |
+| 34 + n | States | Each bit set while **at least one** of the channel's elements is in that case (see "Prescription states" below): bit 0 blocked, bit 1 not released, bit 2 held rate, bit 3 no 158, keeps the last rate, bit 4 not used (0), bit 5 confirming 158, bits 6–7 reserved (0). `0` for a channel without elements |
 
 The frame is 35 + n bytes. A receiver should check that the length is at least 34 + byte 33 before reading the DVP text, and read the states byte only when the length is at least 35 + byte 33 (a TC from before this byte sends 34 + n: read it as 0). Bytes after the ones a receiver knows are ignored, so fields can be added at the end.
 
@@ -252,17 +288,14 @@ The frame is 35 + n bytes. A receiver should check that the length is at least 3
 - **Not released:** the TC sent 158 = 0 and the implement answered 1 or 2: it keeps prescription control. Rate as blocked. The TC doesn't resend the OFF by itself; a later 0 or 3 from the implement ends it.
 - **Held rate:** a blocked or not-released element has no default rate, so the implement keeps applying the TC's last setpoint.
 - **No 158, keeps the last rate:** an element without DDI 158 and without a default rate was handed back or lost RateController. The TC stops sending setpoints (it never sends 0 as a hand-back), so the implement keeps the last rate. Also an alert on AgOpenGPS's map, once per element.
-- **Share kept:** an element with a share below 100% of its product stays on the TC's rate (its default × share) when its channel wants the implement's own rate.
 - **Confirming 158:** a 158 command (ON or OFF) is waiting for its answer (see "Confirming 158"), before "no reply" (flags bit 5). A receiver should wait rather than call a mismatch a refusal.
 
 **Several elements on one channel.** A channel may drive several elements (e.g. two bins on one boom, or two implements). For now:
-- **Rate:** the mean of the elements that reported in the last 3 s (an element reporting on change only counts with its last value while it is connected: a steady rate isn't sent again; the same for totals).
+- **Rate:** of the elements that reported in the last 3 s, weighted by each element's width (elements on one channel are side by side, each at the full rate: 6 m at 100 and 12 m at 130 give 120); the plain mean when any of them has a width of 0 or none (the width as under "Width": its DDI 67, else its implement's sections on) (an element reporting on change only counts with its last value while it is connected: a steady rate isn't sent again; the same for totals).
 - **Total:** the sum (a total on a shared parent element counted once).
 - **158 / no reply / 288:** as in the flags row and byte 15; 158 and no reply come from the 158 each element is under (one shared 158 counts once in effect: every element under it reports the same).
 - **Width and area:** see "Width and area" below.
 - **Default rate and DVP:** the first element that declares one.
-
-How the rate, width and area combine is left open until elements can be assigned to channels individually (each with a share of the channel's rate). Those rules may change then, but the frame layout will not.
 
 **Rate DVP.** Read from the implement's DDOP when its rate elements are found, so a change of unit on the implement arrives with its next DDOP upload (on RateController's board: at master off after the operator changes the product's unit). Logged per element (`[Rate] Rate element 20 "Prod1": DDI 1 (…), DVP "US Gal/ac" x 1.06907e-05`, or `no DVP`).
 
@@ -274,6 +307,31 @@ How the rate, width and area combine is left open until elements can be assigned
 - Logged per channel when they become valid or are lost, on a width change over 1 %, and at most every 30 s while the area changes (`[Rate] Channel 1: width 30480 mm, area 0.84 ha`).
 
 **Subscriptions.** For each rate element the TC looks for its actual rate DDI (on the element) and an application total of the same kind (DDI 351 or 80 for volume, 352 or 81 for mass, 82 for count; on the element, else the nearest parent element that has one). Each is asked for every 1 s by time-interval measurement command if the DDOP offers that trigger, else on change, else the TC requests the value every second. Each element's result is logged (`[Rate] Element 20 "Rate 1": actual DDI 2 every 1 s, total DDI 351 on element 20 every 1 s`, then `width DDI 67 on element 1 on change, area DDI 116 on element 20 every 1 s`).
+
+#### `0xF6` — Implement list
+
+Every rate element of every connected implement, with its rate source and state, so RateController can show them and send `0xF7`. One message per element, sent while RateController sends `0xF4` (to the address and port the last `0xF4` came from, as `0xF5`): the whole list when any row changes (checked every 250 ms, at once after a `0xF7`) and every 2 s. With no rate elements, one message of 4 bytes with rows `0`.
+
+| Byte | Field | Notes |
+|---|---|---|
+| 0–1 | Generation | `uint16`, little-endian: changes whenever any row's content changes. A receiver keeps the rows of one generation and starts over on a new one |
+| 2 | Row | `0`–`rows − 1` |
+| 3 | Rows | Rate elements in the list (at most 255); `0` = none (no bytes follow) |
+| 4–11 | Implement NAME | `uint64`, little-endian: the implement's ISO NAME, as `0xF7` sends it back |
+| 12–13 | Element | Element number, little-endian |
+| 14–15 | DDI | The element's rate DDI: `1` volume, `6` mass, `11` count per area |
+| 16 | Mode | `0` Auto, `1` Source, `2` None (see `0xF7`) |
+| 17 | Source | The chosen channel `1`–`5` (mode 1), else `0` |
+| 18 | Resolved | The channel that drives the element now, `0` = none |
+| 19 | Rx state | `0` Off, `1` Starting, `2` Active, `3` Refused, `4` Fallback, `5` Default, `6` Blocked, `7` Not released (see "Channel states") |
+| 20 | Flags | bit 0 applying (a source change would be refused), bit 1 not installed (the implement reports 158 = 3), bit 2 held rate (blocked or not released without a default rate), bits 3–7 reserved (0) |
+| 21 | Implement no. | `1`-based position among the connected implements |
+| 22 | (old share) | Always 100; kept so the frame layout doesn't change |
+| 23 | Designator length | `d`, 0–32 |
+| 24… | Designator | `d` bytes: the element's DDOP designator, UTF-8, cut on a character boundary |
+| 24 + d… | Implement name | To the end of the frame, 0–32 bytes: the implement's DDOP device designator, UTF-8 |
+
+The frame is 24 + d + the name's length. The name runs to the end of the frame, so new fields can't be added after it.
 
 #### `0xDD` — Hardware message
 
@@ -355,6 +413,17 @@ The TC reads `settings.json` from a per-user config directory:
 
 Unknown keys are ignored. Settings updates are written to a temporary file and atomically renamed over `settings.json`; the previous file is preserved if writing fails.
 
+### Task files
+
+The totals the TC collects per field (see `0xF3`) are kept next to `settings.json`:
+
+| File | Contents |
+|---|---|
+| `tasks.json` | One task per field, with a period for each time the field was open: start, stop and the implements' totals. Read at start-up. |
+| `TASKDATA/TASKDATA.XML` | The same tasks, implements and totals as ISOXML (ISO 11783-10, version 3.3), for farm management software. The TC only writes it. |
+
+Both are saved once a minute while a field is open and when it closes. A `tasks.json` that can't be read is renamed to `tasks.json.<Unix time>.bad` and the TC starts with an empty one.
+
 ---
 
 ## 4. Command-line reference
@@ -403,6 +472,7 @@ Common NAME fields: Industry Group `2` (Agricultural), Device Class `0`, Manufac
 | GNSS Quality (DDI 514, via `0xCB00` Process Data) | 250 ms | TC | GPS fix quality from AgIO (PGN `0xD6`, see §2.5), sent to each client whose DDOP declares DDI 514 as settable. Falls back to `1` if `0xD6` has never arrived, and to `0` once it stops arriving (see §2.5). |
 | Guidance track data (DDI 507-513, via `0xCB00` Process Data) | 250 ms, while AOG has a valid track | TC | Track number, adjacent tracks, reference line, swath width and line deviation from AOG's PGN `0xF4`/`0xF2`, sent to each client whose DDOP declares them as settable. See §5.4.1. |
 | Track control level and state (DDI 506, 515, via `0xCB00` Process Data) | Level whenever the implement's DDI 505 changes the answer; state together with DDI 160 | TC | The track control level the TC picked, then the on/off state — only to clients that completed the negotiation. See §5.4.2. |
+| Task totals (via `0xCB00` Process Data) | While a field is open: once a minute, at its start and after its end | TC | Requests each total with the Total trigger method, and on a resume sets the settable ones to their stored values. See `0xF3`. |
 
 The TC also receives all ISOBUS Process Data (PGN 0xCB00) and Section Control commands from connected implements.
 
@@ -420,7 +490,7 @@ The TC also receives all ISOBUS Process Data (PGN 0xCB00) and Section Control co
 | Capability | Value |
 |---|---|
 | ISO 11783-10 version | 2 (Second Edition) |
-| Generation | 1 (TC-SC), plus TRACK (Track Control) Level 1 |
+| Functionalities | TC-BAS generation 1 (totals per field, see `0xF3`; also the documentation bit in the Version message), TC-SC generation 1, plus TRACK (Track Control) Level 1 |
 | Max booms | 1 |
 | Max sections | 64 |
 | Supported DDIs | 160 / 161 / 290 (condensed section setpoint and actual states); 505 / 506 / 515 (track control, see §5.4.2); 507-511 / 513 / 514 (guidance data, see §5.4.1); plus speed/distance/guidance DDIs from the tractor side |
@@ -457,13 +527,13 @@ Only DDI 515 (`TrackControlState`: `0` = manual/off, `1` = automatic/on) depends
 
 ### 5.5 Virtual Terminal UI
 
-The VT object pool in `vt/pool/AOG_TC.iop` and its header `vt/pool/AOG_TC.iop.h` (object IDs and string capacities) are embedded into the executable at build time, so deployment does not require a separate `.iop` file. Both files are generated and are not edited by hand.
+The VT object pool in `vt/pool/AOG_TC.iop` and its header `vt/pool/AOG_TC.iop.h` (object IDs and string capacities) are embedded into the executable at build time, so deployment does not require a separate `.iop` file. Both files are generated by `vt/pool/build_pool.py` and are not edited by hand: change the script, run `uv run vt/pool/build_pool.py` (it needs the DejaVu Sans Bold font) and commit the script with both files.
 
 The pool was authored for a 480-pixel data mask and an 80-pixel softkey designator. The client asks AgIsoStack to scale both before initialization, and includes that scaling contract in the VT cache version so a terminal cannot reuse a pool cached by an older unscaled build. The UI defines six virtual navigation softkeys; terminals with fewer than six physical softkeys must support paging.
 
 At connection, the TC logs the VT version, screen dimensions, softkey dimensions, and virtual/physical softkey counts. It warns when fewer than six virtual softkeys are available. If a VT address is detected but the client has not connected after 30 seconds, it logs the reported capabilities and recovery guidance. Clear the terminal's stored/cached object pools first when diagnosing an upload failure, because stale pools and full non-volatile pool storage can prevent an otherwise compatible upload.
 
-Holding the Settings soft key for 5 seconds turns developer mode on or off. While it is on, the TC ignores the sections, section control and speed from AgOpenGPS: the speed sent on the bus is the test speed set on the Settings page, and a tap on a section on the Sections page switches it. Guidance, GNSS quality, distance and the field name still come from AgOpenGPS. Every page header turns navy and the Working Set tile blue. The test speed is only sent when the TC's own Tractor ECU is running. Developer mode is refused, and ends, while AgOpenGPS or another Tractor ECU (PGN 65096 or 65097) reports more than 1 km/h. It also ends after 10 minutes without a key press on the VT, is off at every start and turns off whenever the VT disconnects.
+Holding the Settings soft key for 5 seconds turns developer mode on or off. While it is on, the TC ignores the sections, section control and speed from AgOpenGPS: the speed sent on the bus is the test speed set on the Settings page, and a tap on a section on the Sections page switches it. The task totals active bit stays 1 without an open field too, as some implements only switch sections while a task runs. Guidance, GNSS quality, distance and the field name still come from AgOpenGPS. Every page header turns navy and the Working Set tile blue. The test speed is only sent when the TC's own Tractor ECU is running. Developer mode is refused, and ends, while AgOpenGPS or another Tractor ECU (PGN 65096 or 65097) reports more than 1 km/h. It also ends after 10 minutes without a key press on the VT, is off at every start and turns off whenever the VT disconnects.
 
 ### 5.6 Tractor Facilities (PGN 65033)
 

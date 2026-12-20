@@ -71,6 +71,7 @@ protected:
 		EXPECT_TRUE(status.aog.text.size() <= RowAogValue_LEN) << label;
 		EXPECT_TRUE(status.sectionControl.text.size() <= RowSectionControlValue_LEN) << label;
 		EXPECT_TRUE(status.field.text.size() <= RowFieldValue_LEN) << label;
+		EXPECT_TRUE(status.task.text.size() <= RowTaskValue_LEN) << label;
 		EXPECT_TRUE(status.guidance.text.size() <= RowGuidanceValue_LEN) << label;
 		EXPECT_TRUE(status.sectionsOn.text.size() <= RowSectionsOnValue_LEN) << label;
 		EXPECT_TRUE(status.header.text.size() <= HeaderStatus_LEN) << label;
@@ -163,6 +164,27 @@ TEST_F(UiStatusTest, FieldRow)
 	check_row(compute_ui_status(in).field, "Unknown", UiColour::Grey, "never seen");
 }
 
+TEST_F(UiStatusTest, TaskRow)
+{
+	UiInputs in = working_inputs();
+	check_row(compute_ui_status(in).task, "None running", UiColour::Grey, "none");
+	in.taskRunning = true;
+	check_row(compute_ui_status(in).task, "Running", UiColour::Green, "running");
+	in.workingWithoutTask = true;
+	check_row(compute_ui_status(in).task, "None, work not recorded", UiColour::Amber, "unrecorded beats running");
+
+	in = working_inputs();
+	in.aogSendsFieldName = false;
+	check_row(compute_ui_status(in).task, "Not recorded", UiColour::Grey, "older AgOpenGPS");
+	in.taskRunning = true;
+	check_row(compute_ui_status(in).task, "Running", UiColour::Green, "older AgOpenGPS with a task running");
+	expect_texts_fit(in, "task row");
+
+	in = working_inputs();
+	in.workingWithoutTask = true;
+	expect_texts_fit(in, "unrecorded");
+}
+
 TEST_F(UiStatusTest, GuidanceRow)
 {
 	UiInputs in = working_inputs();
@@ -247,6 +269,13 @@ TEST_F(UiStatusTest, Header)
 	in.sections[0] = SectionView::On;
 	in.workingWithoutDemand = true;
 	check_row(compute_ui_status(in).header, "Problem", UiColour::Red, "working without demand alone");
+
+	in = working_inputs();
+	in.sections[0] = SectionView::On;
+	in.workingWithoutTask = true;
+	check_row(compute_ui_status(in).header, "No task", UiColour::Amber, "unrecorded alone");
+	in.tecuClaimFailed = true;
+	check_row(compute_ui_status(in).header, "Problem", UiColour::Red, "a fault beats unrecorded");
 }
 
 TEST_F(UiStatusTest, ProblemOrder)
@@ -272,6 +301,19 @@ TEST_F(UiStatusTest, ProblemOrder)
 	in = working_inputs();
 	in.aogSilentMs.reset();
 	EXPECT_EQ("", compute_ui_status(in).problem) << "never seen is not a problem";
+}
+
+TEST_F(UiStatusTest, WorkingWithoutDemandText)
+{
+	UiInputs in = working_inputs();
+	in.workingWithoutDemand = true;
+	EXPECT_EQ("The implement is working, but\nAgOpenGPS asks for no sections.\nIs section Auto on in AgOpenGPS?", compute_ui_status(in).problem) << "field open";
+	expect_texts_fit(in, "field open");
+
+	in.sectionDemandArriving = false;
+	in.fieldName.clear();
+	EXPECT_EQ("The implement is working, but\nno field is open in AgOpenGPS.\nThe work is not recorded.", compute_ui_status(in).problem) << "no field open";
+	expect_texts_fit(in, "no field open");
 }
 
 TEST_F(UiStatusTest, MismatchText)
@@ -373,6 +415,17 @@ TEST_F(UiStatusTest, Hint)
 	status = compute_ui_status(in);
 	EXPECT_EQ("", status.homeHint) << "no home hint while a problem shows";
 	EXPECT_EQ("", status.sectionsHint) << "no sections hint while a problem shows";
+}
+
+TEST_F(UiStatusTest, UnrecordedHint)
+{
+	UiInputs in = working_inputs();
+	in.workingWithoutTask = true;
+	EXPECT_EQ("The implement is working, but no task is running.\nOpen a field in AgOpenGPS to record the work.", compute_ui_status(in).homeHint);
+	expect_texts_fit(in, "unrecorded hint");
+
+	in.implementPresent = false;
+	EXPECT_EQ("Waiting for an implement to connect.", compute_ui_status(in).homeHint) << "no implement comes first";
 }
 
 TEST_F(UiStatusTest, DeveloperHint)
@@ -706,4 +759,214 @@ TEST_F(UiStatusTest, Capacity)
 	expect_texts_fit(in, "PC off the subnet, lost");
 	in.aogSilentMs.reset();
 	expect_texts_fit(in, "PC off the subnet, never seen");
+}
+
+namespace
+{
+	DevicesInputs one_implement_bus()
+	{
+		DevicesInputs in;
+		in.tcAddress = 247;
+		in.speedText = "12.3 km/h";
+		in.vtAddress = 38;
+		in.vtVersion = "4";
+		in.vtScreen = "Screen 480 × 480 · 64 soft keys";
+		in.implements.push_back({ 129, "Seeder", 4, 1, "E_COM_UD_DEMO,1.1", "" });
+		in.others.push_back({ 38, 29, 0, 0, 1407 });
+		in.others.push_back({ 129, 128, 0, 4, 89 });
+		return in;
+	}
+
+	std::vector<std::string> names(const std::vector<DeviceRow> &rows)
+	{
+		std::vector<std::string> result;
+		for (const auto &row : rows)
+		{
+			result.push_back(row.name);
+		}
+		return result;
+	}
+} // namespace
+
+TEST(DeviceRows, OneImplementFitsOnOnePage)
+{
+	const auto rows = device_rows(one_implement_bus());
+	EXPECT_EQ((std::vector<std::string>{ "Task controller", "Tractor ECU", "Seeder", "Virtual terminal" }), names(rows));
+	EXPECT_EQ("Primary task controller", rows[0].lineB);
+	EXPECT_EQ(UiColour::Green, rows[0].colour);
+	EXPECT_EQ("This program · address 240", rows[1].lineA);
+	EXPECT_EQ("Primary Tractor ECU · sends 12.3 km/h", rows[1].lineB);
+	EXPECT_EQ("Connected to this task controller · address 129", rows[2].lineA);
+	EXPECT_EQ(DevicePicture::Seeder, rows[2].picture);
+	EXPECT_EQ(1u, device_page_count(rows.size()));
+	EXPECT_EQ("Devices", devices_title(0, 1));
+}
+
+TEST(DeviceRows, AnotherTaskControllerIsPrimary)
+{
+	DevicesInputs in = one_implement_bus();
+	in.tcAddress = 128;
+	in.tcFunctionInstance = 1;
+	in.others.push_back({ 247, 130, 0, 0, 33 });
+	const auto rows = device_rows(in);
+	EXPECT_EQ(UiColour::Red, rows[0].colour);
+	EXPECT_EQ("This program · address 128 · TC version 4", rows[0].lineA);
+	EXPECT_EQ("Not primary: TC number 1 is maker 33 at 247", rows[0].lineB);
+	ASSERT_EQ(5u, rows.size());
+	EXPECT_EQ("Other task controller", rows[4].name);
+	EXPECT_EQ("Address 247 · maker 33 · TC number 1", rows[4].lineA);
+	EXPECT_EQ("Primary task controller", rows[4].lineB);
+	EXPECT_EQ(UiColour::Amber, rows[4].colour);
+}
+
+TEST(DeviceRows, TractorEcuOfTheTractorIsPrimary)
+{
+	DevicesInputs in = one_implement_bus();
+	in.tecu = OwnTecu::TurnedOff;
+	in.others.push_back({ 240, 134, 0, 0, 33 });
+	const auto rows = device_rows(in);
+	EXPECT_EQ(UiColour::Grey, rows[1].colour);
+	EXPECT_EQ("This program: turned off in Settings", rows[1].lineA);
+	EXPECT_EQ("Primary: maker 33 at address 240", rows[1].lineB);
+	EXPECT_EQ("Other Tractor ECU", rows.back().name);
+	EXPECT_EQ("Primary Tractor ECU", rows.back().lineB);
+
+	in.others.pop_back();
+	EXPECT_EQ("No primary Tractor ECU on the bus", device_rows(in)[1].lineB);
+	in.tecu = OwnTecu::ClaimFailed;
+	EXPECT_EQ(UiColour::Red, device_rows(in)[1].colour);
+}
+
+TEST(DeviceRows, OtherDevicesGoAfterOursAndTurnThePage)
+{
+	DevicesInputs in = one_implement_bus();
+	in.implements.push_back({ 130, "Front tank", 5, 0, "", "" });
+	in.others.push_back({ 130, 128, 0, 5, 89 });
+	in.others.push_back({ 39, 29, 1, 0, 89 });
+	in.others.push_back({ 135, 128, 0, 4, 89 });
+	in.others.push_back({ 248, 130, 1, 0, 89 });
+	const auto rows = device_rows(in);
+	EXPECT_EQ((std::vector<std::string>{ "Task controller", "Tractor ECU", "Seeder", "Front tank", "Virtual terminal", "Other task controller", "Other virtual terminal", "Seeder" }), names(rows));
+	EXPECT_EQ("Spreader · 0 sections", rows[3].lineB);
+	EXPECT_EQ("Not primary", rows[5].lineB);
+	EXPECT_EQ(UiColour::Grey, rows[5].colour);
+	EXPECT_EQ("Not used by this task controller", rows[6].lineB);
+	EXPECT_EQ("Address 135 · maker 89 · function 128", rows[7].lineA);
+	EXPECT_EQ("Not connected to this task controller", rows[7].lineB);
+	EXPECT_EQ(2u, device_page_count(rows.size()));
+	EXPECT_EQ("Devices 2/2", devices_title(1, 2));
+}
+
+TEST(DeviceRows, TextsFit)
+{
+	DevicesInputs in = one_implement_bus();
+	in.tcAddress.reset();
+	in.speedText = "Rev 12.3 km/h";
+	in.others.push_back({ 247, 130, 31, 0, 2047 });
+	in.others.push_back({ 240, 134, 7, 0, 2047 });
+	in.others.push_back({ 252, 29, 31, 0, 2047 });
+	in.others.push_back({ 253, 255, 0, 27, 2047 });
+	for (const auto &row : device_rows(in))
+	{
+		EXPECT_LE(to_latin1(row.name).size(), static_cast<std::size_t>(DevName0_LEN)) << row.name;
+		EXPECT_LE(to_latin1(row.lineA).size(), static_cast<std::size_t>(DevLineA0_LEN)) << row.lineA;
+		EXPECT_LE(to_latin1(row.lineB).size(), static_cast<std::size_t>(DevLineB0_LEN)) << row.lineB;
+	}
+	EXPECT_LE(devices_title(9, 10).size(), static_cast<std::size_t>(DevicesTitle_LEN));
+
+	// Our TC as TC number 32, with and without another primary, and our Tractor ECU pushed off 240
+	in.tcAddress = 253;
+	in.tcFunctionInstance = 31;
+	in.tecu = OwnTecu::LostAddress;
+	in.others.push_back({ 253, 130, 0, 0, 2047 });
+	for (int withPrimary = 0; withPrimary < 2; ++withPrimary)
+	{
+		for (const auto &row : device_rows(in))
+		{
+			EXPECT_LE(to_latin1(row.lineA).size(), static_cast<std::size_t>(DevLineA0_LEN)) << row.lineA;
+			EXPECT_LE(to_latin1(row.lineB).size(), static_cast<std::size_t>(DevLineB0_LEN)) << row.lineB;
+		}
+		in.others.pop_back();
+	}
+}
+
+// ISO 11783-10 6.7 / 11783-9 4.4.2.1: primary is function instance 0, not the preferred address
+TEST(DeviceRows, PrimaryGoesByFunctionInstance)
+{
+	DevicesInputs in = one_implement_bus();
+	in.tcFunctionInstance = 1; // our TC is number 2, yet holds 247
+	in.others.push_back({ 128, 130, 0, 0, 33 });
+	auto rows = device_rows(in);
+	EXPECT_EQ(UiColour::Red, rows[0].colour);
+	EXPECT_EQ("Not primary: TC number 1 is maker 33 at 128", rows[0].lineB);
+	ASSERT_EQ("Other task controller", rows.back().name);
+	EXPECT_EQ("Address 128 · maker 33 · TC number 1", rows.back().lineA);
+	EXPECT_EQ("Primary task controller", rows.back().lineB);
+	EXPECT_EQ(UiColour::Amber, rows.back().colour);
+
+	in.others.pop_back();
+	EXPECT_EQ("Not primary: it is TC number 2", device_rows(in)[0].lineB);
+
+	// Another TC at 247 that is TC number 2 is not primary, and ours (number 1) is
+	in.tcFunctionInstance = 0;
+	in.tcAddress = 128;
+	in.others.push_back({ 247, 130, 1, 0, 33 });
+	rows = device_rows(in);
+	EXPECT_EQ(UiColour::Green, rows[0].colour);
+	EXPECT_EQ("Primary task controller", rows[0].lineB);
+	EXPECT_EQ("Address 247 · maker 33 · TC number 2", rows.back().lineA);
+	EXPECT_EQ("Not primary", rows.back().lineB);
+	EXPECT_EQ(UiColour::Grey, rows.back().colour);
+
+	// A Tractor ECU at 240 with instance 1 is not primary
+	in.others.back() = { 240, 134, 1, 0, 33 };
+	in.tecu = OwnTecu::TurnedOff;
+	rows = device_rows(in);
+	EXPECT_EQ("No primary Tractor ECU on the bus", rows[1].lineB);
+	EXPECT_EQ("Not primary", rows.back().lineB);
+}
+
+TEST(DeviceRows, AnotherTaskControllerNumber1MakesOursRed)
+{
+	DevicesInputs in = one_implement_bus();
+	in.tcAddress = 128; // both are TC number 1, the other one holds 247
+	in.others.push_back({ 247, 130, 0, 0, 33 });
+	auto rows = device_rows(in);
+	EXPECT_EQ(UiColour::Red, rows[0].colour);
+	EXPECT_EQ("TC number 1 is also used by maker 33 at 247", rows[0].lineB);
+	ASSERT_EQ("Other task controller", rows.back().name);
+	EXPECT_EQ("Primary task controller", rows.back().lineB);
+	EXPECT_EQ(UiColour::Amber, rows.back().colour);
+
+	// The longest maker code and address still fit line 2
+	in.others.back() = { 253, 130, 0, 0, 2047 };
+	const std::string longest = device_rows(in)[0].lineB;
+	EXPECT_LE(to_latin1(longest).size(), static_cast<std::size_t>(DevLineB0_LEN)) << longest;
+}
+
+TEST(DeviceRows, LostTractorEcuAddressIsNotPrimary)
+{
+	DevicesInputs in = one_implement_bus();
+	in.tecu = OwnTecu::LostAddress;
+	in.others.push_back({ 240, 134, 0, 0, 33 });
+	const auto rows = device_rows(in);
+	EXPECT_EQ(UiColour::Red, rows[1].colour);
+	EXPECT_EQ("This program: lost address 240 to another ECU", rows[1].lineA);
+	EXPECT_EQ("Primary: maker 33 at address 240", rows[1].lineB);
+	EXPECT_EQ("Other Tractor ECU", rows.back().name);
+	EXPECT_EQ("Primary Tractor ECU", rows.back().lineB);
+}
+
+// Function codes above 127 depend on industry group and device class (ISO 11783-1 Annex B)
+TEST(DeviceRows, FunctionCodesAbove127NeedDeviceClass0)
+{
+	DevicesInputs in = one_implement_bus();
+	in.implements.push_back({ 131, "Sprayer", 6, 8, "", "" });
+	in.others.push_back({ 131, 130, 0, 6, 89 }); // sprayer product pressure, connected to us
+	in.others.push_back({ 140, 130, 0, 1, 33 }); // tractor rear hitch
+	in.others.push_back({ 141, 134, 0, 0, 33, 1 }); // industry group 1 (on-highway)
+	const auto rows = device_rows(in);
+	EXPECT_EQ((std::vector<std::string>{ "Task controller", "Tractor ECU", "Seeder", "Sprayer", "Virtual terminal", "Tractor", "Implement" }), names(rows));
+	EXPECT_EQ("Address 140 · maker 33 · function 130", rows[5].lineA);
+	EXPECT_EQ("Address 141 · maker 33 · function 134", rows[6].lineA);
 }

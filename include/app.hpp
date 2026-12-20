@@ -16,6 +16,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -99,6 +100,11 @@ private:
 	void process_vt_events();
 	void handle_vt_soft_key(std::uint16_t objectID);
 	void handle_vt_numeric_value(std::uint16_t objectID, std::uint32_t value);
+	/// @brief Moves the source of a rate page row to the next choice of the cycle
+	/// @param row the row as the operator saw it, 0 to RATE_ROWS_PER_PAGE - 1
+	void change_rate_source(std::size_t row);
+	/// @brief Finishes the task the page last showed, or keeps it open when it already was finished; logs it and adds an event
+	void toggle_shown_task_finished();
 	void try_start_vt_client();
 	void handle_vt_disconnected();
 	void log_vt_capabilities();
@@ -124,7 +130,12 @@ private:
 	/// @param sections the number of sections to lay out, at most 64
 	void layout_vt_bars(std::uint8_t sections);
 	void update_vt_events();
-	void update_vt_devices(const UiStatus &status, ClientState *implement, const std::shared_ptr<isobus::ControlFunction> &implementCF);
+	/// @brief Sends the rows, warning and paging of the rate page, and remembers the rows sent
+	void update_vt_rate();
+	/// @brief Sends the texts of the task page, and remembers the task they show
+	void update_vt_task();
+	/// @param clients the snapshot update_vt_pages() took, which implement points into
+	void update_vt_devices(const UiStatus &status, std::map<std::shared_ptr<isobus::ControlFunction>, ClientState> &clients, const ClientState *implement);
 	void update_vt_settings();
 
 	void send_hardware_message(const std::string &text, std::uint8_t duration, std::uint8_t color);
@@ -211,6 +222,7 @@ private:
 	std::atomic<std::uint8_t> vtUnits{ 0xFF };
 	std::uint8_t vtUnitsLogged = 0xFF;
 	std::uint32_t lastVtUnitsRequestMs = 0;
+	std::uint8_t vtUnitsRequests = 0; ///< Requests sent while the VT's units aren't known, counted to 10
 	static void on_language_command(const isobus::CANMessage &message, void *parent);
 	static void on_tractor_speed(const isobus::CANMessage &message, void *parent);
 	void update_vt_units();
@@ -219,6 +231,20 @@ private:
 
 	/// @brief Sends each rate channel's actual rate and total to RateController (PGN 0xF5), once a second
 	void send_rate_actuals();
+
+	/// @brief Sends the implement list to RateController (PGN 0xF6, one message per rate element): at once when it
+	/// changed, else every IMPLEMENT_LIST_RESEND_MS
+	void send_implement_list();
+	/// @brief RateController's rate source choice for an element (PGN 0xF7)
+	void on_rate_assignment(std::span<const std::uint8_t> data);
+	std::vector<std::vector<std::uint8_t>> implementRows; ///< The list last sent, each row from byte 4 on
+	std::uint16_t implementListGeneration = 0; ///< Changes whenever a row's content changes
+	std::uint32_t lastImplementListSentMs = 0;
+	std::uint32_t lastImplementListCheckMs = 0; ///< 0 = check at the next update (set after a 0xF7)
+	bool implementListSent = false; ///< The current list has gone to this RC at least once
+	static constexpr std::uint32_t IMPLEMENT_LIST_CHECK_MS = 250;
+	static constexpr std::uint32_t IMPLEMENT_LIST_RESEND_MS = 2000;
+	static constexpr std::size_t IMPLEMENT_TEXT_MAX = 32; ///< Designator and implement name, bytes
 
 	bool tractorFacilitiesSentOnPowerUp = false;
 
@@ -240,11 +266,21 @@ private:
 	bool tecuClaimFailed = false; ///< Stays set for the VT; tecuAddressClaimFailed is cleared once the banner went out
 	std::map<std::uint64_t, ImplementSnapshot> implementSnapshots;
 	std::uint16_t vtDataMask = 0; ///< The data mask to show when no alarm is up
+	std::size_t devicesPage = 0; ///< The Devices page shown, wraps around
 	std::uint8_t barSections = 0xFF; ///< The section count the bars are laid out for, 0xFF = not laid out
 	std::uint16_t barMask = 0; ///< The data mask whose bar was last brought up to date
 	std::uint32_t lastBarUpdateMs = 0;
 	bool alarmShown = false;
 	bool alarmRaisedThisLoss = false;
+	std::size_t ratePage = 0;
+	std::vector<RateAssignmentRow> rateShown; ///< The rows as last sent, so a press acts on the row the operator saw
+	RateAssignmentRow ratePressed; ///< The row whose hint the operator asked for, ddi 0 when none
+	std::string rateRefusal; ///< Why the last source change was refused, empty when it wasn't
+	std::uint32_t rateRefusedMs = 0;
+	std::size_t taskPage = 0; ///< The Task page shown, wraps around
+	std::optional<ShownTask> taskShown; ///< As last sent, so the button acts on the task the operator saw
+	bool taskShownFinished = false;
+	std::string taskShownField; ///< UTF-8
 	SectionMismatchTracker mismatchTracker;
 	EventList events;
 	bool aogSeen = false;
