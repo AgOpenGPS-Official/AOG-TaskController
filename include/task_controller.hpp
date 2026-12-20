@@ -418,6 +418,9 @@ public:
 	/// @brief Commands every section off on every client in automatic. Clients in manual are left alone.
 	/// @details AOG's next section demand turns sections on again.
 	void turn_all_sections_off();
+	/// @brief Turns every section off once when AOG's section demand stops arriving (field closed, AOG stopped). Implements
+	/// in automatic would otherwise keep the last setpoint. Call every update.
+	void check_section_demand_lost();
 
 	/// @brief Sets whether implements are switched to section control when they connect (settings: sectionControlOnConnect).
 	/// @details When on, section control starts enabled for implements that connect before AOG asks for a state.
@@ -677,6 +680,9 @@ private:
 	void apply_track_control_state(std::shared_ptr<isobus::ControlFunction> client, ClientState &state, bool enabled);
 	/// @brief Whether AOG's last section demand is newer than SECTION_DEMAND_TIMEOUT_MS. Caller must hold clientsMutex.
 	bool is_section_demand_current() const;
+	/// @brief Sets every section setpoint from AOG's demand (all off when it is not current) and sends them all, changed or
+	/// not. Caller must hold clientsMutex.
+	void send_setpoints_from_demand(std::shared_ptr<isobus::ControlFunction> client, ClientState &state);
 	/// @brief Sends the sections that differ from demand (missing entries count as off). Caller must hold clientsMutex.
 	void send_changed_setpoints(const std::vector<bool> &demand);
 	bool is_ddi_settable(std::shared_ptr<isobus::ControlFunction> client, std::uint16_t ddi);
@@ -700,6 +706,7 @@ private:
 	static constexpr std::uint32_t SECTION_DEMAND_TIMEOUT_MS = 2000; ///< AOG sends PGN 229 every frame while a field is open
 	std::vector<bool> aogSectionDemand; ///< Last section states from AOG (PGN 229). Guarded by clientsMutex
 	std::uint32_t lastSectionDemandMs = 0; ///< When AOG's section demand was last received, 0 = never. Guarded by clientsMutex
+	bool sectionDemandArriving = false; ///< For check_section_demand_lost(): the demand was current at the last check. Guarded by clientsMutex
 	std::array<RateChannel, MAX_RATE_CHANNELS> rateChannels; ///< Rate setpoints from RateController, index = channel - 1. Guarded by clientsMutex
 	std::vector<std::string> pendingRateMessages; ///< Element-to-channel changes for AOG's hardware message. Guarded by clientsMutex
 	std::vector<std::string> pendingRateAlerts; ///< Refused / no reply / fallback, for AOG's alarm hardware message. Guarded by clientsMutex

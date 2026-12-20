@@ -1005,6 +1005,7 @@ bool Application::update()
 	{
 		tcServer->request_measurement_commands();
 		tcServer->update_rate_setpoints();
+		tcServer->check_section_demand_lost();
 		// element-to-channel changes, on AOG's map; one banner, as a second would replace the first
 		std::string rateMessage;
 		for (const auto &message : tcServer->take_rate_messages())
