@@ -3041,6 +3041,24 @@ TaskStore MyTCServer::get_task_store() const
 	return taskTotals.get_store();
 }
 
+std::optional<ShownTask> MyTCServer::shown_task() const
+{
+	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
+	return taskTotals.shown_task();
+}
+
+bool MyTCServer::set_task_finished(std::size_t index, bool finished)
+{
+	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
+	return taskTotals.set_task_finished(index, finished);
+}
+
+std::map<std::size_t, std::string> MyTCServer::read_times() const
+{
+	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
+	return taskTotals.read_times();
+}
+
 std::vector<RateChannelActuals> MyTCServer::get_rate_channel_actuals()
 {
 	std::lock_guard<std::recursive_mutex> lock(clientsMutex);

@@ -183,6 +183,8 @@ The TC maps each field name to a persistent 16-bit index, stored one `index,name
 
 While the field is open the TC requests every total with the Total trigger method once a minute, and once more after it closes, for at most 15 s. They are stored per field in `tasks.json` (see §3). An implement whose DDOP can't be exported as valid ISOXML, for example one that uses an element number twice, is left out. From a sender without `0xF3` the bit stays 1 and no totals are stored.
 
+A task goes on each time its field opens again, until the operator finishes it on the VT's Task page. Finishing doesn't stop a task whose field is open: it stops when the field closes, and the next time that field opens a new task starts. "Keep task open" takes the finish back.
+
 #### `0xF4` — Guidance track context
 
 Sent by AgIO from source `0x7F`. A `0xF4` from RateController (source `0x70`) is rate channel info, below.

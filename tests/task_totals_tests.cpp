@@ -15,6 +15,7 @@
 constexpr std::uint32_t STEP_MS = 10;
 constexpr std::uint32_t POLL_MS = TaskTotals::POLL_INTERVAL_MS;
 constexpr std::uint32_t TIMEOUT_MS = TaskTotals::RESPONSE_TIMEOUT_MS;
+constexpr std::uint32_t CLOSE_MS = 2 * TIMEOUT_MS + 500;
 constexpr std::uint64_t SPRAYER = 0xA00C8400073FFFC7;
 constexpr std::uint64_t SPREADER = 0xA00C8400073FFFC8;
 
@@ -222,6 +223,18 @@ protected:
 		taskTotals.set_open_field("North");
 		run(STEP_MS);
 		implements[SPRAYER].totals[ddi] = value;
+	}
+
+	void open_field(const std::string &name)
+	{
+		taskTotals.set_open_field(name);
+		run(1000);
+	}
+
+	void close_field()
+	{
+		taskTotals.set_open_field("");
+		run(CLOSE_MS);
 	}
 
 	const Task &last_task() const
@@ -1340,4 +1353,138 @@ TEST_F(TaskTotalsTest, AnAverageThatCouldntBeSentGivesWayToTheImplementsOwn)
 	implements[SPRAYER].totals[262] = 135;
 	run(POLL_MS + 2000);
 	EXPECT_EQ(135, total(SPRAYER, 262));
+}
+
+TEST_F(TaskTotalsTest, NoTaskIsShownAtFirst)
+{
+	EXPECT_FALSE(taskTotals.shown_task().has_value());
+}
+
+TEST_F(TaskTotalsTest, TheRunningTaskIsShown)
+{
+	connect(SPRAYER, { { 116, true } });
+	open_field("A");
+	close_field();
+	open_field("B");
+
+	const auto shown = taskTotals.shown_task();
+	ASSERT_TRUE(shown.has_value());
+	EXPECT_EQ(1u, shown->index);
+	EXPECT_TRUE(shown->running);
+}
+
+TEST_F(TaskTotalsTest, TheLastStoppedTaskIsShownWhenNoFieldIsOpen)
+{
+	connect(SPRAYER, { { 116, true } });
+	open_field("A");
+	close_field();
+	open_field("B");
+	close_field();
+	open_field("A");
+	close_field();
+
+	const auto shown = taskTotals.shown_task();
+	ASSERT_TRUE(shown.has_value());
+	EXPECT_EQ(0u, shown->index);
+	EXPECT_FALSE(shown->running);
+}
+
+TEST_F(TaskTotalsTest, FinishingWhileTheFieldIsOpenChangesNothingUntilItCloses)
+{
+	connect(SPRAYER, { { 116, true } });
+	open_field("A");
+	const auto edgeCount = edges.size();
+
+	EXPECT_TRUE(taskTotals.set_task_finished(0, true));
+	run(1000);
+	EXPECT_TRUE(taskTotals.is_active());
+	EXPECT_EQ(edgeCount, edges.size());
+
+	close_field();
+	open_field("A");
+	ASSERT_EQ(2u, taskTotals.get_store().tasks.size());
+	EXPECT_TRUE(taskTotals.get_store().tasks[0].finished);
+}
+
+TEST_F(TaskTotalsTest, KeepingItOpenAgainResumesTheSameTask)
+{
+	connect(SPRAYER, { { 116, true } });
+	open_field("A");
+	EXPECT_TRUE(taskTotals.set_task_finished(0, true));
+	EXPECT_TRUE(taskTotals.set_task_finished(0, false));
+	close_field();
+	open_field("A");
+
+	ASSERT_EQ(1u, taskTotals.get_store().tasks.size());
+	EXPECT_EQ(2u, taskTotals.get_store().tasks[0].periods.size());
+}
+
+TEST_F(TaskTotalsTest, AnUnknownTaskIsRefused)
+{
+	EXPECT_FALSE(taskTotals.set_task_finished(5, true));
+
+	connect(SPRAYER, { { 116, true } });
+	open_field("A");
+	EXPECT_FALSE(taskTotals.set_task_finished(1, true));
+}
+
+TEST_F(TaskTotalsTest, TheFlagIsSavedAtOnce)
+{
+	taskTotals.load(directory);
+	connect(SPRAYER, { { 116, true } });
+	open_field("A");
+	ASSERT_TRUE(taskTotals.set_task_finished(0, true));
+
+	TaskStore saved;
+	ASSERT_TRUE(saved.load(directory / "tasks.json"));
+	ASSERT_EQ(1u, saved.tasks.size());
+	EXPECT_TRUE(saved.tasks[0].finished);
+}
+
+TEST_F(TaskTotalsTest, NotSettableValuesAreFlagged)
+{
+	connect(SPRAYER, { { 116, true }, { 271, false } });
+	open_field("A");
+	run(2000);
+
+	const std::vector<TotalValue> &values = last_task().periods.back().values;
+	ASSERT_EQ(2u, values.size());
+	for (const TotalValue &value : values)
+	{
+		EXPECT_EQ(value.ddi == 116, value.settable) << "DDI " << value.ddi;
+	}
+}
+
+TEST_F(TaskTotalsTest, AStoredValueTakesTheSettableFlagOfItsTotal)
+{
+	TaskStore stored;
+	stored.devices.push_back({ SPRAYER, "31303054534554", "<DVC/>" });
+	stored.tasks.push_back({ "North", false, { { "T1", "T2", { { 0, 1, 271, 800 } } } } });
+	ASSERT_TRUE(stored.save(directory / "tasks.json", "T2"));
+	taskTotals.load(directory);
+	ASSERT_TRUE(taskTotals.get_store().tasks[0].periods[0].values[0].settable);
+	connect(SPRAYER, { { 271, false } });
+
+	taskTotals.set_open_field("North");
+	run(2000);
+	ASSERT_EQ(1u, taskTotals.get_store().tasks.size());
+	ASSERT_EQ(1u, last_task().periods.back().values.size());
+	EXPECT_FALSE(last_task().periods.back().values[0].settable);
+}
+
+TEST_F(TaskTotalsTest, ReadTimesListConnectedImplements)
+{
+	connect(SPRAYER, { { 116, true } });
+	auto times = taskTotals.read_times();
+	ASSERT_EQ(1u, times.size());
+	EXPECT_TRUE(times.at(0).empty());
+
+	open_field("A");
+	run(2000);
+	times = taskTotals.read_times();
+	ASSERT_EQ(1u, times.size());
+	EXPECT_FALSE(times.at(0).empty());
+
+	taskTotals.client_left(SPRAYER);
+	EXPECT_TRUE(taskTotals.read_times().empty());
 }

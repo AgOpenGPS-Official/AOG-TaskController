@@ -523,6 +523,13 @@ public:
 	/// @brief Returns a copy, so the result stays valid after clientsMutex is released
 	TaskStore get_task_store() const;
 
+	/// @brief See TaskTotals::shown_task()
+	std::optional<ShownTask> shown_task() const;
+	/// @brief See TaskTotals::set_task_finished()
+	bool set_task_finished(std::size_t index, bool finished);
+	/// @brief See TaskTotals::read_times()
+	std::map<std::size_t, std::string> read_times() const;
+
 	/// @brief Starts watching for clients that talk to us as if connected although we do not know them.
 	/// See find_stale_clients(). Call once, after initialize().
 	void start_stale_client_detection();

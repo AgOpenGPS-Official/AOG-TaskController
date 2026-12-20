@@ -16,6 +16,12 @@
 #include <string>
 #include <vector>
 
+struct ShownTask
+{
+	std::size_t index; ///< In TaskStore::tasks
+	bool running;
+};
+
 class TaskTotals
 {
 public:
@@ -54,6 +60,14 @@ public:
 	/// @brief Keeps the bit on while no field is open: some implements only switch sections while a task runs
 	void set_active_without_task(bool on);
 	bool is_active() const; ///< What the TC Status task totals active bit should be
+	/// @returns the running task, else the one that stopped last; nothing when there is none
+	std::optional<ShownTask> shown_task() const;
+	/// @brief Sets or clears the task's finished flag and saves at once. While its field is open the task goes on: a
+	/// finished task is not resumed the next time its field opens
+	/// @returns false when there is no such task
+	bool set_task_finished(std::size_t index, bool finished);
+	/// @returns the last read time per device index of every connected implement
+	std::map<std::size_t, std::string> read_times() const;
 	/// @returns false while that total is collected: send no request for it then. Else notes the request, as its
 	/// answer, which looks the same, could otherwise be taken for the answer to a restore's
 	bool allow_request_elsewhere(std::uint64_t name, std::uint16_t element, std::uint16_t ddi, std::uint32_t nowMs);
@@ -101,6 +115,7 @@ private:
 		std::uint32_t lastMissed = 0;
 		std::optional<std::uint32_t> setSentMs; ///< Nothing more is sent until SET_APPLIED_MS after it
 		bool refusedListed = false;
+		std::string lastRead; ///< Local time of the last value, empty before the first
 	};
 
 	bool step(std::uint32_t nowMs, std::vector<Message> &messages);

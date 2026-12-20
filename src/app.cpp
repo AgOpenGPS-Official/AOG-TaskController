@@ -911,6 +911,8 @@ void Application::enter_developer_mode()
 	barSections = 0xFF;
 	// The check is paused while on, so a warning from before would stay; after leaving it starts again
 	events.resolve("wwd");
+	events.resolve("unrecorded");
+	sectionDemand.forget_unrecorded();
 	for (const auto &client : tcServer->get_clients())
 	{
 		sectionDemand.forget(client.first->get_NAME().get_full_name());
@@ -1697,6 +1699,8 @@ void Application::check_section_demand()
 	{
 		return;
 	}
+	bool workingNow = false;
+	bool demandWarned = false;
 	for (const auto &client : tcServer->get_clients())
 	{
 		auto &state = client.second;
@@ -1705,6 +1709,7 @@ void Application::check_section_demand()
 		{
 			actual.push_back(SectionState::ON == state.get_section_actual_state(i));
 		}
+		workingNow = workingNow || (actual.end() != std::find(actual.begin(), actual.end(), true));
 		const auto warning = sectionDemand.check_working(client.first->get_NAME().get_full_name(),
 		                                                 format_hex_address(client.first->get_address()),
 		                                                 state.is_section_control_enabled(),
@@ -1723,6 +1728,20 @@ void Application::check_section_demand()
 			                      20,
 			                      HW_MSG_ALERT);
 		}
+		demandWarned = demandWarned || sectionDemand.is_warned(client.first->get_NAME().get_full_name());
+	}
+
+	const auto shown = tcServer->shown_task();
+	const bool recorded = !aogSendsFieldName || !openFieldName.empty() || (shown && shown->running);
+	const auto unrecorded = sectionDemand.check_unrecorded(workingNow, recorded, nowMs);
+	if (SectionDemand::Warning::Cleared == unrecorded)
+	{
+		events.resolve("unrecorded");
+	}
+	else if (SectionDemand::Warning::Raised == unrecorded && !demandWarned)
+	{
+		// The no-sections-asked event already names this cause
+		add_event({ "", "Working, no task running", "Open a field in AgOpenGPS to record it", UiColour::Amber, "unrecorded", true });
 	}
 }
 
