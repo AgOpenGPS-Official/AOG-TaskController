@@ -113,6 +113,7 @@
 #define KeyRate 5005
 #define KeyAlarmHome 5006
 #define KeyAllOff 5007
+#define KeyTask 5008
 #define SoftKeyMaskMain 4000
 #define SoftKeyMaskRate 4001
 #define SoftKeyMaskAlarm 4100
@@ -138,6 +139,20 @@
 #define RateAskAgainGroup 10546
 #define RateWarning 10547
 #define MaskRate 1005
+#define TaskTitle 10601
+#define TaskField 10602
+#define TaskState 10603
+#define TaskStarted 10604
+#define TaskImplement 10605
+#define TaskTotal0 10606
+#define TaskValue0 10616
+#define TaskTotalRow0 10626
+#define TaskFinishText 10636
+#define TaskFinish 10637
+#define TaskFinishGroup 10638
+#define MaskTask 1006
+#define RowTaskDot 10639
+#define RowTaskValue 10641
 
 #define HeaderStatus_LEN 10
 #define ProblemText_LEN 175
@@ -175,6 +190,15 @@
 #define RateNow0_LEN 34
 #define RatePageText_LEN 7
 #define RateWarning_LEN 168
+#define TaskTitle_LEN 20
+#define TaskField_LEN 37
+#define TaskState_LEN 37
+#define TaskStarted_LEN 56
+#define TaskImplement_LEN 37
+#define TaskTotal0_LEN 27
+#define TaskValue0_LEN 16
+#define TaskFinishText_LEN 15
+#define RowTaskValue_LEN 25
 
 #define ProblemText_COLS 35
 #define HomeHint_COLS 56
@@ -206,3 +230,6 @@
 #define RateElementButton0_COUNT 8
 #define RateSourceButton0_COUNT 8
 #define RateRow0_COUNT 8
+#define TaskTotal0_COUNT 10
+#define TaskValue0_COUNT 10
+#define TaskTotalRow0_COUNT 10

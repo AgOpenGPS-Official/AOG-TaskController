@@ -143,6 +143,10 @@ def draw_alloff(d, S, fg):
     d.rectangle([7*S, 35*S, 53*S, 37*S], fill=fg)
     L(d, S, [(14,38),(46,10)], (204,0,0), 9)
     L(d, S, [(14,38),(46,10)], fg, 4)
+def draw_task(d, S, fg):
+    d.rectangle([17*S, 9*S, 43*S, 38*S], outline=fg, width=3*S)
+    d.rectangle([24*S, 6*S, 36*S, 12*S], fill=fg)
+    L(d, S, [(23,24),(28,30),(37,18)], fg, 4)
 
 def pic_img(w, ht, draw_fn):
     S = 4; im = Image.new('RGB', (w*S, ht*S), (255,255,255)); draw_fn(ImageDraw.Draw(im), S)
@@ -297,16 +301,19 @@ def build():
     ProblemBox = new('ProblemBox', container, 448, 100, 1, [(ProblemRect, 0, 0), (ProblemText, 12, 8)])
 
     ROWS = {}
-    for x, name in (('Aog', 'AgOpenGPS'), ('Implement', 'Implement'), ('SectionControl', 'Section\ncontrol'),
-                    ('Field', 'Field'), ('Guidance', 'Guidance'), ('SectionsOn', 'Sections on')):
+    def add_row(x, name):
         two = '\n' in name  # 14 columns leave a 10 px gap before the bold value
         ROWS[x] = (dot('Row%sDot' % x, 20, FillGrey, LineSep), label(112, 26 if two else 14, F_LABEL, name, multi=two),
-                   out('Row%sValue' % x, 300, 20, F_VALUE), 6 if two else 12)
-    def rows(names, y):
+                   out('Row%sValue' % x, 300, 20, F_VALUE), -3 if two else 3)
+    for x, name in (('Aog', 'AgOpenGPS'), ('Implement', 'Implement'), ('SectionControl', 'Section\ncontrol'),
+                    ('Field', 'Field'), ('Guidance', 'Guidance'), ('SectionsOn', 'Sections on')):
+        add_row(x, name)
+    def rows(names, y, step=38):
         ch = []
+        top = (step - 20) // 2
         for x in names:
             d, lab, val, ly = ROWS[x]
-            ch += [(d, 16, y + 9), (lab, 42, y + ly), (val, 164, y + 10), (SEP, 16, y + 38)]; y += 38
+            ch += [(d, 16, y + top), (lab, 42, y + top + ly), (val, 164, y + top + 1), (SEP, 16, y + step)]; y += step
         return ch
 
     def glyphs(prefix, H, W=70):
@@ -334,7 +341,9 @@ def build():
     HomeSpeed = out('HomeSpeed', 208, 28, F_BIG, just=2)
     HomeWidth = out('HomeWidth', 448, 18, F_HINT, just=1)
     HomeHint = out('HomeHint', 448, 40, F_HINT, just=1, multi=True)
-    home = (hdr('AOG Task Controller') + rows(('Aog', 'Implement', 'SectionControl', 'Field', 'Guidance'), 50) +
+    HOME_STEP = 32  # Six rows; the fifth, Task, is added at the end
+    home = (hdr('AOG Task Controller') + rows(('Aog', 'Implement', 'SectionControl', 'Field'), 50, HOME_STEP) +
+            rows(('Guidance',), 50 + 5 * HOME_STEP, HOME_STEP) +
             [(PicTractor, 212, 244), (HomeSectionsCount, 16, 262), (HomeSpeed, 256, 256), (BOOM, 16, 300),
              (HomeWidth, 16, 342), (HomeHint, 16, 384)] + slots('Home', 306) + [(ProblemBox, 16, 372)])
 
@@ -441,8 +450,9 @@ def build():
         else:
             pic = icons[name] = new(None, picture, icon(fn, caption, (255,255,255), (204,0,0) if name == 'KeyAllOff' else (51,51,51)), 80)
         key_ids[name] = new(name, key, RED if name == 'KeyAllOff' else DARK, code + 1, [(pic, 0, 0)], fixed=5000 + code)
-    new('SoftKeyMaskMain', skmask, DARK, [key_ids[k[0]] for k in key_defs[:5]], fixed=4000)
-    new('SoftKeyMaskRate', skmask, DARK, [key_ids[k[0]] for k in key_defs[:6]], fixed=4001)
+    KeyTask = P.alloc('KeyTask', fixed=5008)  # Added after the task page: its picture's ID must not move the others
+    new('SoftKeyMaskMain', skmask, DARK, [key_ids[k[0]] for k in key_defs[:5]] + [KeyTask], fixed=4000)
+    new('SoftKeyMaskRate', skmask, DARK, [key_ids[k[0]] for k in key_defs[:5]] + [KeyTask, key_ids['KeyRate']], fixed=4001)
     new('SoftKeyMaskAlarm', skmask, DARK, [key_ids['KeyAlarmHome'], key_ids['KeyAllOff']], fixed=4100)
 
     masks = {'MaskHome': home, 'MaskSettings': settings, 'MaskDevices': devices, 'MaskSections': sections, 'MaskEvents': events}
@@ -478,6 +488,35 @@ def build():
     masks['MaskRate'] = rate
     new('MaskRate', mask, WHITE, 4000, rate, fixed=1005)
 
+    # Objects added from here on start at 10600, so the IDs above never move
+    assert P.nxt <= 10600, P.nxt
+    P.nxt = 10600
+    P.add(KeyTask, key(KeyTask, DARK, 9, [(new(None, picture, icon(draw_task, 'Task'), 80), 0, 0)]))
+
+    # One implement per page, ten totals each; more go on further pages ("Task 1/2")
+    TaskTitle = out('TaskTitle', 320, 28, F_TITLE, initial='Task')
+    TaskField = out('TaskField', 448, 20, F_VALUE)
+    TaskState = out('TaskState', 448, 20, F_VALUE)
+    TaskStarted = out('TaskStarted', 448, 14, F_LABEL)
+    TaskImplement = out('TaskImplement', 448, 20, F_VALUE)
+    TaskTotal0 = out('TaskTotal0', 216, 14, F_LABEL, n=10)
+    TaskValue0 = out('TaskValue0', 200, 20, F_VALUE, just=2, n=10)
+    TaskTotalRow0 = P.alloc('TaskTotalRow0', 10)
+    for k in range(10):
+        P.add(TaskTotalRow0 + k, container(TaskTotalRow0 + k, 432, 22, 1, [(TaskTotal0 + k, 0, 5), (TaskValue0 + k, 232, 2)]))
+    TaskFinishText = out('TaskFinishText', 184, 20, F_VALUE, just=1, initial='Finish task')
+    TaskFinish = new('TaskFinish', button, 192, 40, LIGHT, 40, 0, [(TaskFinishText, 0, 6)])
+    TaskFinishGroup = new('TaskFinishGroup', container, 192, 40, 1, [(TaskFinish, 0, 0)])
+    task = [(HEADER_BAR, 0, 0), (TaskTitle, 12, 10), (HeaderDot, 336, 14), (HeaderStatus, 358, 12),
+            (TaskField, 16, 54), (TaskState, 16, 78), (TaskStarted, 16, 102), (SEP, 16, 122), (TaskImplement, 16, 130)]
+    task += [(TaskTotalRow0 + k, 32, 156 + 22*k) for k in range(10)] + [(SEP, 16, 382), (TaskFinishGroup, 144, 420)]
+    masks['MaskTask'] = task
+    new('MaskTask', mask, WHITE, 4000, task, fixed=1006)
+
+    add_row('Task', 'Task')
+    home += rows(('Task',), 50 + 4 * HOME_STEP, HOME_STEP)
+    P.objs[P.names['MaskHome']] = mask(P.names['MaskHome'], WHITE, 4000, home)
+
     check(P, masks)
     return P
 
@@ -487,20 +526,22 @@ KeyHome KeySections KeyDevices KeyEvents KeySettings KeyRate KeyAlarmHome KeyAll
 FillGreen FillGrey FillRed FillAmber FillWhite FillDark LineGrey1 LineGrey2 LineRed1 LineRed2
 FontNumberLarge FontNumberSmall TileDot HeaderDot HeaderStatus ProblemBox ProblemText
 RowAogDot RowAogValue RowImplementDot RowImplementValue RowSectionControlDot RowSectionControlValue RowFieldDot RowFieldValue
-RowGuidanceDot RowGuidanceValue RowSectionsOnDot RowSectionsOnValue
+RowGuidanceDot RowGuidanceValue RowTaskDot RowTaskValue RowSectionsOnDot RowSectionsOnValue
 HomeSectionsCount HomeSpeed HomeWidth HomeHint HomeSlot0 SectionsName SectionsOffset SectionsWidth SectionsHint SectionsSlot0
 SectionsNumber0 DeveloperTapLayer TapButton0 HeaderBar FillDeveloper SetHint EventDot0 EventTime0 EventTitle0 EventDetail0 EventActive0
 DevicesTitle DevDot0 DevPicture0 DevName0 DevLineA0 DevLineB0 DevSeparator0 PicTractor PicTaskController PicTerminal
 PicSeeder PicSprayer PicSpreader PicCultivator PicImplement
 SetScOnConnect SetScOnField SetTecu SetTecuDetail SetNmea SetAbout1 SetAbout2 DeveloperGroup TestSpeed AlarmText
-MaskRate SoftKeyMaskRate RateElement0 RateType0 RateSource0 RateNow0 RateElementButton0 RateSourceButton0 RateRow0 RatePrev RateNext RatePageText RatePaging RateAskAgain RateAskAgainGroup RateWarning'''.split()
+MaskRate SoftKeyMaskRate RateElement0 RateType0 RateSource0 RateNow0 RateElementButton0 RateSourceButton0 RateRow0 RatePrev RateNext RatePageText RatePaging RateAskAgain RateAskAgainGroup RateWarning
+MaskTask KeyTask TaskTitle TaskField TaskState TaskStarted TaskImplement TaskTotal0 TaskValue0 TaskTotalRow0 TaskFinish TaskFinishText TaskFinishGroup'''.split()
 for _p in ('Home', 'Sections'):
     REQUIRED += [_p + 'Glyph' + g + s for g in ('On', 'Off', 'ShouldOn', 'ShouldOff', 'Manual') for s in ('', 'Block')]
     REQUIRED += [_p + 'GlyphShouldOnMark', _p + 'GlyphShouldOffMark']
 ARRAYS = {'HomeSlot0': 64, 'SectionsSlot0': 64, 'SectionsNumber0': 64, 'TapButton0': 64,
           'EventDot0': 8, 'EventTime0': 8, 'EventTitle0': 8, 'EventDetail0': 8, 'EventActive0': 8,
           'DevDot0': 6, 'DevPicture0': 6, 'DevName0': 6, 'DevLineA0': 6, 'DevLineB0': 6, 'DevSeparator0': 5,
-          'RateElement0': 8, 'RateType0': 8, 'RateSource0': 8, 'RateNow0': 8, 'RateElementButton0': 8, 'RateSourceButton0': 8, 'RateRow0': 8}
+          'RateElement0': 8, 'RateType0': 8, 'RateSource0': 8, 'RateNow0': 8, 'RateElementButton0': 8, 'RateSourceButton0': 8, 'RateRow0': 8,
+          'TaskTotal0': 10, 'TaskValue0': 10, 'TaskTotalRow0': 10}
 MULTILINE = {'ProblemText', 'HomeHint', 'SectionsHint', 'SectionsOffset', 'AlarmText', 'RateNow0', 'RateWarning'}
 
 

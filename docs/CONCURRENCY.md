@@ -48,12 +48,13 @@ from main, it runs on main. Read the code, not the comments around it.
 
 ## What's protected today
 
-- **`MyTCServer::clients` / `uploadedPools` and the section-control fields**: guarded by `MyTCServer::clientsMutex` (recursive,
+- **`MyTCServer::clients` / `uploadedPools`, the section-control fields and `taskTotals`**: guarded by `MyTCServer::clientsMutex` (recursive,
   since these methods call each other, e.g. `update_section_states()` → `send_section_setpoint_states()`).
   Only main takes it today. It stays for a host that calls these methods from another thread; it
   does not cover the inherited `TaskControllerServer` methods or objects shared through the pools. A new method that reads or writes `clients` takes it at the top,
   like the others. `get_clients()` returns a copy, so the result stays valid after the lock is
-  released.
+  released. Saving the task totals holds it across the disk write, once a minute and when a field
+  closes, on main.
 - **`Settings`**: every accessor takes `settingsMutex`. Saves hold that mutex across the disk
   write; they all run on main.
 
