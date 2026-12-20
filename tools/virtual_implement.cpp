@@ -23,10 +23,10 @@
  *
  * The implement does what the TC asks, like a machine with section valves would:
  * - Section states (DDI 290) and the work state (DDI 289) come back as the actual values (DDI 161, 141) after a delay,
- *   --section_delay_ms=<ms> (default 500, 0 for at once). A newer setpoint replaces one still waiting.
+ *   --section_delay_ms=<ms> (default 500, 0 for at once). Each setpoint is applied after its own delay, in order.
  * - Section states are followed only while the element is in automatic (DDI 160 = 1). The auto/manual state is
- *   reported back. An element that was never sent DDI 160 follows the last one sent to any element; before the
- *   first one, the implement is in automatic.
+ *   reported back. Every element starts in manual until the TC sends it DDI 160 = 1. An element without DDI 160 in
+ *   the DDOP follows the last one sent to any element, and a DDOP without any DDI 160 is always in automatic.
  * - Section bits set to 11 (no change) keep the section's state.
  * - A rate setpoint comes straight back as the actual rate.
  */
@@ -44,12 +44,14 @@
 #include <chrono>
 #include <csignal>
 #include <cstdint>
+#include <deque>
 #include <fstream>
 #include <iostream>
 #include <iterator>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -64,7 +66,7 @@ namespace
 	using Trigger = isobus::task_controller_object::DeviceProcessDataObject::AvailableTriggerMethods;
 
 	constexpr std::uint16_t MANUFACTURER_AGOPENGPS = 1407;
-	constexpr std::int32_t FAN_REVOLUTIONS_PER_SECOND = 70; ///< 4200 1/min
+	constexpr std::int32_t FAN_SPEED = 70000; ///< DDI 46/47 are in 0.001/s: 70/s, which is 4200 1/min
 	std::uint32_t firstIdentity = 0x1A0000; ///< identity numbers of the virtual implements count up from here (--first_identity)
 	std::chrono::milliseconds sectionDelay{ 500 }; ///< How long sections and the work state take to follow a setpoint
 
@@ -83,6 +85,15 @@ namespace
 		running = false;
 	}
 
+	// A section or work state setpoint on its way to becoming the actual value
+	struct PendingSetpoint
+	{
+		std::uint16_t element;
+		std::uint16_t actualDdi;
+		std::int32_t setpoint;
+		std::chrono::steady_clock::time_point due;
+	};
+
 	// One task controller client and the values it reports
 	struct Implement
 	{
@@ -94,8 +105,9 @@ namespace
 		std::unique_ptr<isobus::TaskControllerClient> client;
 		std::mutex mutex;
 		std::map<std::pair<std::uint16_t, std::uint16_t>, std::int32_t> values; ///< (element number, DDI) -> value
-		std::map<std::pair<std::uint16_t, std::uint16_t>, std::pair<std::int32_t, std::chrono::steady_clock::time_point>> pending; ///< (element, actual DDI) -> value and when it applies
-		std::int32_t lastSectionControlState = 1; ///< The last DDI 160 sent to any element
+		std::deque<PendingSetpoint> pending; ///< Oldest first. The delay is the same for all, so this is also the order they are due
+		std::set<std::uint16_t> sectionControlElements; ///< The elements with DDI 160 in the DDOP
+		std::int32_t lastSectionControlState = 0; ///< The last DDI 160 sent to any element, manual before the first one
 	};
 
 	bool is_condensed_setpoint(std::uint16_t ddi)
@@ -104,11 +116,26 @@ namespace
 		return ddi >= first && ddi < first + 16;
 	}
 
-	// Whether an element follows section setpoints: its own DDI 160, else the last one sent. Caller holds the mutex.
+	bool is_condensed_actual(std::uint16_t ddi)
+	{
+		const auto first = static_cast<std::uint16_t>(DDI::ActualCondensedWorkState1_16);
+		return ddi >= first && ddi < first + 16;
+	}
+
+	// Whether an element follows section setpoints: its own DDI 160 when the DDOP has one there (manual until the TC
+	// sends it), else the last one sent to any element. Caller holds the mutex.
 	bool is_automatic(const Implement &implement, std::uint16_t element)
 	{
+		if (implement.sectionControlElements.empty())
+		{
+			return true; // The DDOP has no auto/manual state
+		}
+		if (0 == implement.sectionControlElements.count(element))
+		{
+			return 1 == implement.lastSectionControlState;
+		}
 		const auto found = implement.values.find({ element, static_cast<std::uint16_t>(DDI::SectionControlState) });
-		return 1 == ((found != implement.values.end()) ? found->second : implement.lastSectionControlState);
+		return (found != implement.values.end()) && (1 == found->second);
 	}
 
 	// Each 2-bit section state from the setpoint, except 11 (no change), which keeps the current state
@@ -181,6 +208,47 @@ namespace
 		return false;
 	}
 
+	// The elements with DDI 160 in the DDOP
+	std::set<std::uint16_t> find_section_control_elements(const Implement &implement)
+	{
+		std::set<std::uint16_t> result;
+		for (std::uint32_t i = 0; i < implement.pool->size(); i++)
+		{
+			const auto object = implement.pool->get_object_by_index(static_cast<std::uint16_t>(i));
+			if (object && (isobus::task_controller_object::ObjectTypes::DeviceElement == object->get_object_type()))
+			{
+				const auto element = std::static_pointer_cast<Element>(object)->get_element_number();
+				if (has_process_data(implement, element, static_cast<std::uint16_t>(DDI::SectionControlState)))
+				{
+					result.insert(element);
+				}
+			}
+		}
+		return result;
+	}
+
+	// Applies the setpoints whose delay has passed and returns the (element, DDI) to report. Caller holds the mutex.
+	std::set<std::pair<std::uint16_t, std::uint16_t>> take_due_setpoints(Implement &implement)
+	{
+		std::set<std::pair<std::uint16_t, std::uint16_t>> report;
+		const auto now = std::chrono::steady_clock::now();
+		while (!implement.pending.empty() && implement.pending.front().due <= now)
+		{
+			const PendingSetpoint next = implement.pending.front();
+			implement.pending.pop_front();
+			auto &value = implement.values[{ next.element, next.actualDdi }];
+			// Merged only now, so "no change" keeps what the setpoints before this one did
+			const std::int32_t applied = is_condensed_actual(next.actualDdi) ? merge_condensed(value, next.setpoint) : next.setpoint;
+			if (value != applied)
+			{
+				value = applied;
+				print_line((std::ostringstream() << "[" << implement.label << "] element " << next.element << " DDI " << next.actualDdi << " now " << applied).str());
+			}
+			report.emplace(next.element, next.actualDdi);
+		}
+		return report;
+	}
+
 	bool on_request_value(std::uint16_t element, std::uint16_t ddi, std::int32_t &value, void *parent)
 	{
 		auto *implement = static_cast<Implement *>(parent);
@@ -202,71 +270,71 @@ namespace
 			return true; // Another implement's
 		}
 		const std::uint16_t actual = actual_for(ddi);
-		const bool delayed = is_condensed_setpoint(ddi) || (static_cast<std::uint16_t>(DDI::SetpointWorkState) == ddi);
-		std::vector<std::pair<std::uint16_t, std::uint16_t>> report; // (element, DDI) to report now
+		std::set<std::pair<std::uint16_t, std::uint16_t>> report; // (element, DDI) to report now
 		{
 			std::lock_guard<std::mutex> lock(implement->mutex);
+			// The section setpoints not followed so far, in case this is a DDI 160 that turns automatic on
+			std::vector<PendingSetpoint> waiting;
+			const auto due = std::chrono::steady_clock::now() + sectionDelay;
+			if (static_cast<std::uint16_t>(DDI::SectionControlState) == ddi)
+			{
+				for (const auto &entry : implement->values)
+				{
+					if (is_condensed_setpoint(entry.first.second) && !is_automatic(*implement, entry.first.first))
+					{
+						waiting.push_back({ entry.first.first, actual_for(entry.first.second), entry.second, due });
+					}
+				}
+			}
 			const bool changed = implement->values[{ element, ddi }] != value;
 			implement->values[{ element, ddi }] = value;
 			if (changed)
 			{
 				print_line((std::ostringstream() << "[" << implement->label << "] element " << element << " DDI " << ddi << " = " << value).str());
 			}
-			const auto due = std::chrono::steady_clock::now() + sectionDelay;
 			if (static_cast<std::uint16_t>(DDI::SectionControlState) == ddi)
 			{
 				implement->lastSectionControlState = value;
-				report.emplace_back(element, ddi);
-				if (1 == value)
+				report.emplace(element, ddi);
+				// Now in automatic: follow the section setpoints the TC already sent
+				for (const auto &setpoint : waiting)
 				{
-					// Back in automatic: follow the section setpoints the TC already sent
-					for (const auto &entry : implement->values)
+					if (is_automatic(*implement, setpoint.element))
 					{
-						if (is_condensed_setpoint(entry.first.second) && is_automatic(*implement, entry.first.first))
-						{
-							const auto actualDdi = actual_for(entry.first.second);
-							implement->pending[{ entry.first.first, actualDdi }] = { merge_condensed(implement->values[{ entry.first.first, actualDdi }], entry.second), due };
-						}
+						implement->pending.push_back(setpoint);
 					}
 				}
-				else
-				{
-					// In manual the operator's switches decide, so nothing waiting goes on
-					for (auto it = implement->pending.begin(); it != implement->pending.end();)
-					{
-						it = (static_cast<std::uint16_t>(DDI::SetpointWorkState) != it->first.second && !is_automatic(*implement, it->first.first)) ? implement->pending.erase(it) : std::next(it);
-					}
-				}
+				// In manual the operator's switches decide, so no waiting section state goes on. The work state does.
+				implement->pending.erase(std::remove_if(implement->pending.begin(),
+				                                        implement->pending.end(),
+				                                        [implement](const PendingSetpoint &setpoint) {
+					                                        return is_condensed_actual(setpoint.actualDdi) && !is_automatic(*implement, setpoint.element);
+				                                        }),
+				                         implement->pending.end());
 			}
 			else if (is_condensed_setpoint(ddi))
 			{
 				if (is_automatic(*implement, element))
 				{
-					implement->pending[{ element, actual }] = { merge_condensed(implement->values[{ element, actual }], value), due };
+					implement->pending.push_back({ element, actual, value, due });
 				}
 				else if (changed)
 				{
 					print_line((std::ostringstream() << "[" << implement->label << "] element " << element << " is in manual: section setpoint not followed").str());
 				}
 			}
-			else if (delayed)
+			else if (static_cast<std::uint16_t>(DDI::SetpointWorkState) == ddi)
 			{
-				implement->pending[{ element, actual }] = { value, due };
+				implement->pending.push_back({ element, actual, value, due });
 			}
 			else if (0 != actual)
 			{
 				implement->values[{ element, actual }] = value;
-				report.emplace_back(element, actual);
+				report.emplace(element, actual);
 			}
-			if (delayed && sectionDelay.count() == 0)
+			if (sectionDelay.count() == 0)
 			{
-				// No delay: apply at once
-				for (auto it = implement->pending.begin(); it != implement->pending.end();)
-				{
-					implement->values[it->first] = it->second.first;
-					report.push_back(it->first);
-					it = implement->pending.erase(it);
-				}
+				report.merge(take_due_setpoints(*implement)); // No delay: apply at once
 			}
 		}
 		for (const auto &entry : report)
@@ -279,25 +347,10 @@ namespace
 	// Applies the actual values whose delay has passed and reports them
 	void apply_due_actuals(Implement &implement)
 	{
-		std::vector<std::pair<std::uint16_t, std::uint16_t>> report;
+		std::set<std::pair<std::uint16_t, std::uint16_t>> report;
 		{
 			std::lock_guard<std::mutex> lock(implement.mutex);
-			const auto now = std::chrono::steady_clock::now();
-			for (auto it = implement.pending.begin(); it != implement.pending.end();)
-			{
-				if (it->second.second > now)
-				{
-					++it;
-					continue;
-				}
-				if (implement.values[it->first] != it->second.first)
-				{
-					implement.values[it->first] = it->second.first;
-					print_line((std::ostringstream() << "[" << implement.label << "] element " << it->first.first << " DDI " << it->first.second << " now " << it->second.first).str());
-				}
-				report.push_back(it->first);
-				it = implement.pending.erase(it);
-			}
+			report = take_due_setpoints(implement);
 		}
 		for (const auto &entry : report)
 		{
@@ -361,16 +414,16 @@ namespace
 			initialValues[{ functionNumber, static_cast<std::uint16_t>(DDI::ActualCondensedWorkState1_16) }] = static_cast<std::int32_t>(condensed);
 		}
 
-		/// @brief A fan: a Function without sections, speed as DDI 46 (setpoint) and 47 (actual), in 1/s
-		void add_fan(std::int32_t revolutionsPerSecond)
+		/// @brief A fan: a Function without sections, speed as DDI 46 (setpoint) and 47 (actual), in 0.001/s
+		void add_fan(std::int32_t speed)
 		{
 			const std::uint16_t fanId = nextId++;
 			const std::uint16_t fanNumber = nextElement++;
 			ok = ok && pool->add_device_element("Fan", fanNumber, DEVICE_ID, Element::Type::Function, fanId);
 			add_process_data(fanId, DDI::SetpointCountPerTimeApplicationRate, true);
 			add_process_data(fanId, DDI::ActualCountPerTimeApplicationRate, false);
-			initialValues[{ fanNumber, static_cast<std::uint16_t>(DDI::SetpointCountPerTimeApplicationRate) }] = revolutionsPerSecond;
-			initialValues[{ fanNumber, static_cast<std::uint16_t>(DDI::ActualCountPerTimeApplicationRate) }] = revolutionsPerSecond;
+			initialValues[{ fanNumber, static_cast<std::uint16_t>(DDI::SetpointCountPerTimeApplicationRate) }] = speed;
+			initialValues[{ fanNumber, static_cast<std::uint16_t>(DDI::ActualCountPerTimeApplicationRate) }] = speed;
 		}
 
 		std::shared_ptr<isobus::DeviceDescriptorObjectPool> pool;
@@ -431,7 +484,7 @@ namespace
 			builder.add_product("Fertiliser", -1500, static_cast<std::uint16_t>(DDI::SetpointMassPerAreaApplicationRate), { 4500 });
 			builder.add_product("Seed", -2500, static_cast<std::uint16_t>(DDI::SetpointCountPerAreaApplicationRate), rows);
 			builder.add_product("Micro fertiliser", -2400, static_cast<std::uint16_t>(DDI::SetpointMassPerAreaApplicationRate), rows);
-			builder.add_fan(FAN_REVOLUTIONS_PER_SECOND);
+			builder.add_fan(FAN_SPEED);
 			implement.pool = builder.pool;
 			implement.values = builder.initialValues;
 			return builder.ok;
@@ -462,7 +515,7 @@ namespace
 			builder.add_product("Fertiliser", -1500, static_cast<std::uint16_t>(DDI::SetpointMassPerAreaApplicationRate), { 3000, 3000 });
 			builder.add_product("Seed", -2500, static_cast<std::uint16_t>(DDI::SetpointCountPerAreaApplicationRate), std::vector<std::int32_t>(8, 750));
 			builder.add_product("Micro fertiliser", -2400, static_cast<std::uint16_t>(DDI::SetpointMassPerAreaApplicationRate), std::vector<std::int32_t>(4, 1500));
-			builder.add_fan(FAN_REVOLUTIONS_PER_SECOND);
+			builder.add_fan(FAN_SPEED);
 			implement.pool = builder.pool;
 			implement.values = builder.initialValues;
 			return builder.ok;
@@ -598,6 +651,7 @@ int main(int argc, char **argv)
 		{
 			return 2;
 		}
+		implement->sectionControlElements = find_section_control_elements(*implement);
 		implements.push_back(std::move(implement));
 	}
 
