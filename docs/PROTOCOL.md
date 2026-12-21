@@ -421,10 +421,12 @@ The totals the TC collects per field (see `0xF3`) are kept next to `settings.jso
 
 | File | Contents |
 |---|---|
-| `tasks.json` | One task per field, with a period for each time the field was open: start, stop and the implements' totals. Read at start-up. |
-| `TASKDATA/TASKDATA.XML` | The same tasks, implements and totals as ISOXML (ISO 11783-10, version 3.3), for farm management software. The TC only writes it. |
+| `tasks.json` | One task per field, with a period for each time the field was open: start, stop, when each implement was connected, and the totals. Read at start-up. |
+| `TASKDATA/TASKDATA.XML` | The same tasks, implements and totals as ISOXML (ISO 11783-10, version 3.3), with a device allocation (`DAN`) for each time an implement was connected, for farm management software. The TC only writes it. |
 
 Both are saved when a field opens, once a minute while it is open, and when it closes. A `tasks.json` that can't be read is renamed to `tasks.json.<Unix time>.bad` and the TC starts with an empty one.
+
+To take the export to farm management software, close the field, wait until the VT's Task page shows PAUSED or FINISHED (the final totals take up to 15 s), then copy the whole `TASKDATA` folder to the root of a USB stick.
 
 ---
 

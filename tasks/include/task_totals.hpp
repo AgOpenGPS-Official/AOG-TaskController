@@ -134,6 +134,8 @@ private:
 	bool is_period_running() const; ///< Ends when the field closes, before the phase leaves Running
 	bool may_set(const Total &total) const;
 	TotalValue *find_stored(const Client &client, const Total &total);
+	/// @returns false for an implement that connected after the field closed: what it counted isn't this field's
+	bool took_part(const Client &client) const;
 	bool all_idle() const;
 	std::size_t total_count() const;
 	void save();

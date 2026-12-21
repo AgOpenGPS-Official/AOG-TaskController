@@ -20,11 +20,23 @@ struct TotalValue
 	bool settable = true; ///< Not settable: a lifetime total, stored but never set
 };
 
+/// One stretch in which an implement was connected while the field was open: one that comes back gets another
+struct DeviceAllocation
+{
+	std::size_t device; ///< Index in TaskStore::devices
+	std::string start;
+	std::string stop; ///< Empty while the implement is connected and the period is running
+};
+
 struct TaskPeriod
 {
 	std::string start;
 	std::string stop; ///< Empty while the period is running
 	std::vector<TotalValue> values;
+	std::vector<DeviceAllocation> allocations;
+
+	/// @brief Stops the period and the allocations that are still running
+	void close(const std::string &time);
 };
 
 struct Task

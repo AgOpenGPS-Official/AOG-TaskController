@@ -46,7 +46,7 @@ TEST_F(TaskStoreTest, SavedTasksLoadAgain)
 {
 	TaskStore store;
 	store.devices.push_back({ 0xA00C8400073FFFC7, "31303054534554", "<DVC/>" });
-	store.tasks.push_back({ "North 40", false, { { "2026-12-10T08:00:00", "2026-12-10T08:30:00", {} }, { "2026-12-10T08:45:00", "2026-12-10T09:00:00", { { 0, 1, 116, 123400 } } } } });
+	store.tasks.push_back({ "North 40", false, { { "2026-12-10T08:00:00", "2026-12-10T08:30:00", {} }, { "2026-12-10T08:45:00", "2026-12-10T09:00:00", { { 0, 1, 116, 123400 } }, { { 0, "2026-12-10T08:45:00", "2026-12-10T08:50:00" } } } } });
 	store.tasks.push_back({ "South", true, {} });
 	ASSERT_TRUE(store.save(path, "2026-12-10T09:00:00"));
 
@@ -64,6 +64,12 @@ TEST_F(TaskStoreTest, SavedTasksLoadAgain)
 	EXPECT_EQ("2026-12-10T08:30:00", loaded.tasks[0].periods[0].stop);
 	EXPECT_TRUE(loaded.tasks[0].periods[0].values.empty());
 	EXPECT_EQ("2026-12-10T09:00:00", loaded.tasks[0].periods[1].stop);
+	EXPECT_TRUE(loaded.tasks[0].periods[0].allocations.empty());
+	ASSERT_EQ(1u, loaded.tasks[0].periods[1].allocations.size());
+	const DeviceAllocation &allocation = loaded.tasks[0].periods[1].allocations[0];
+	EXPECT_EQ(0u, allocation.device);
+	EXPECT_EQ("2026-12-10T08:45:00", allocation.start);
+	EXPECT_EQ("2026-12-10T08:50:00", allocation.stop);
 	ASSERT_EQ(1u, loaded.tasks[0].periods[1].values.size());
 	const TotalValue &value = loaded.tasks[0].periods[1].values[0];
 	EXPECT_EQ(0u, value.device);
@@ -95,13 +101,15 @@ TEST_F(TaskStoreTest, TheSettableFlagIsKept)
 	ASSERT_TRUE(older.load(path));
 	ASSERT_EQ(1u, older.tasks.at(0).periods.at(0).values.size());
 	EXPECT_TRUE(older.tasks[0].periods[0].values[0].settable);
+	EXPECT_TRUE(older.tasks[0].periods[0].allocations.empty());
 }
 
 TEST_F(TaskStoreTest, ARunningTaskIsClosedAtTheLastWrite)
 {
 	TaskStore store;
 	store.tasks.push_back({ "South", false, { { "2026-12-10T07:00:00", "2026-12-10T07:30:00", {} } } });
-	store.tasks.push_back({ "North 40", false, { { "2026-12-10T08:00:00", "", {} } } });
+	store.devices.push_back({ 1, "31303054534554", "<DVC/>" });
+	store.tasks.push_back({ "North 40", false, { { "2026-12-10T08:00:00", "", {}, { { 0, "2026-12-10T08:00:00", "2026-12-10T08:20:00" }, { 0, "2026-12-10T08:30:00", "" } } } } });
 	ASSERT_TRUE(store.save(path, "2026-12-10T09:00:00"));
 
 	TaskStore loaded;
@@ -109,6 +117,9 @@ TEST_F(TaskStoreTest, ARunningTaskIsClosedAtTheLastWrite)
 	ASSERT_EQ(2u, loaded.tasks.size());
 	ASSERT_EQ(1u, loaded.tasks[1].periods.size());
 	EXPECT_EQ("2026-12-10T09:00:00", loaded.tasks[1].periods[0].stop);
+	ASSERT_EQ(2u, loaded.tasks[1].periods[0].allocations.size());
+	EXPECT_EQ("2026-12-10T08:20:00", loaded.tasks[1].periods[0].allocations[0].stop);
+	EXPECT_EQ("2026-12-10T09:00:00", loaded.tasks[1].periods[0].allocations[1].stop);
 	EXPECT_EQ(1u, loaded.interrupted);
 }
 
@@ -124,7 +135,8 @@ TEST_F(TaskStoreTest, AnUnreadableFileIsKept)
 	const char *const files[] = {
 		"{ not json",
 		"[]",
-		R"({"saved":"t","devices":[],"tasks":[{"field":"f","finished":false,"periods":[{"start":"a","stop":"b","values":[{"device":5,"element":1,"ddi":2,"value":3}]}]}]})"
+		R"({"saved":"t","devices":[],"tasks":[{"field":"f","finished":false,"periods":[{"start":"a","stop":"b","values":[{"device":5,"element":1,"ddi":2,"value":3}]}]}]})",
+		R"({"saved":"t","devices":[],"tasks":[{"field":"f","finished":false,"periods":[{"start":"a","stop":"b","allocations":[{"device":3,"start":"a","stop":"b"}],"values":[]}]}]})"
 	};
 	for (const char *original : files)
 	{

@@ -70,7 +70,7 @@ void TaskTotals::set_open_field(const std::string &name)
 	if (is_period_running() && name != store.tasks[task].field)
 	{
 		// Ended and saved at once: when AgOpenGPS exits, AgIO stops the TC a few seconds later, maybe before the final totals are in
-		store.tasks[task].periods.back().stop = localTime();
+		store.tasks[task].periods.back().close(localTime());
 		save();
 	}
 }
@@ -104,7 +104,7 @@ void TaskTotals::client_connected(std::uint64_t name, isobus::DeviceDescriptorOb
 	}
 
 	const std::string label = isoxml::structure_label_hex(pool);
-	if (client.totals.empty() || label.empty())
+	if (label.empty())
 	{
 		return;
 	}
@@ -124,7 +124,11 @@ void TaskTotals::client_connected(std::uint64_t name, isobus::DeviceDescriptorOb
 	}
 	device->xml = std::move(xml);
 	Client &added = clients[name] = std::move(client);
-	if (phase == Phase::Running || phase == Phase::Pausing)
+	if (is_period_running())
+	{
+		store.tasks[task].periods.back().allocations.push_back({ added.device, localTime(), {} });
+	}
+	if ((phase == Phase::Running || phase == Phase::Pausing) && took_part(added))
 	{
 		queue_restores(added);
 		const auto before = leftClients.find(name);
@@ -142,6 +146,16 @@ void TaskTotals::client_connected(std::uint64_t name, isobus::DeviceDescriptorOb
 void TaskTotals::client_left(std::uint64_t name)
 {
 	auto left = clients.extract(name);
+	if (left && is_period_running())
+	{
+		for (DeviceAllocation &allocation : store.tasks[task].periods.back().allocations)
+		{
+			if (allocation.device == left.mapped().device && allocation.stop.empty())
+			{
+				allocation.stop = localTime();
+			}
+		}
+	}
 	if (left && (phase == Phase::Running || phase == Phase::Pausing))
 	{
 		leftClients.insert_or_assign(name, std::move(left.mapped()));
@@ -173,7 +187,7 @@ void TaskTotals::on_value(std::uint64_t name, std::uint16_t element, std::uint16
 		client.unansweredInARow = 0;
 	}
 	listed->missed = 0;
-	if ((phase != Phase::Running && phase != Phase::Pausing) || (listed->restore && !answer))
+	if ((phase != Phase::Running && phase != Phase::Pausing) || !took_part(client) || (listed->restore && !answer))
 	{
 		return;
 	}
@@ -473,7 +487,11 @@ void TaskTotals::begin(std::uint32_t nowMs)
 	{
 		lastValues = store.tasks[task].periods.back().values;
 	}
-	store.tasks[task].periods.push_back({ localTime(), {}, std::move(lastValues) });
+	TaskPeriod &period = store.tasks[task].periods.emplace_back(TaskPeriod{ localTime(), {}, std::move(lastValues), {} });
+	for (const auto &[name, client] : clients)
+	{
+		period.allocations.push_back({ client.device, period.start, {} });
+	}
 	log("Tasks") << (resumed ? "Resumed" : "Started") << " task \"" << field << "\" with " << total_count() << " totals" << std::endl;
 	// A power cut before the first totals are in must also leave a task to report
 	save();
@@ -514,6 +532,10 @@ void TaskTotals::clear_requests()
 
 void TaskTotals::queue_totals(Client &client)
 {
+	if (!took_part(client))
+	{
+		return;
+	}
 	client.unansweredInARow = 0;
 	client.queue.resize(client.totals.size());
 	std::iota(client.queue.begin(), client.queue.end(), std::size_t{ 0 });
@@ -640,6 +662,12 @@ TotalValue *TaskTotals::find_stored(const Client &client, const Total &total)
 	std::vector<TotalValue> &values = store.tasks[task].periods.back().values;
 	const auto stored = std::find_if(values.begin(), values.end(), [&](const TotalValue &v) { return v.device == client.device && v.element == total.element && v.ddi == total.ddi; });
 	return stored != values.end() ? &*stored : nullptr;
+}
+
+bool TaskTotals::took_part(const Client &client) const
+{
+	const auto &allocations = store.tasks[task].periods.back().allocations;
+	return std::any_of(allocations.begin(), allocations.end(), [&client](const DeviceAllocation &a) { return a.device == client.device; });
 }
 
 bool TaskTotals::all_idle() const

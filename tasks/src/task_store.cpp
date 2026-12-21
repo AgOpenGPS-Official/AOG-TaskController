@@ -36,6 +36,14 @@ namespace
 		return name;
 	}
 
+	void check_device(const TaskStore &store, std::size_t device)
+	{
+		if (device >= store.devices.size())
+		{
+			throw std::out_of_range("reference to device " + std::to_string(device) + " but there are " + std::to_string(store.devices.size()));
+		}
+	}
+
 	json to_json(const TaskStore &store, const std::string &localTime)
 	{
 		json devices = json::array();
@@ -55,7 +63,12 @@ namespace
 				{
 					values.push_back({ { "device", value.device }, { "element", value.element }, { "ddi", value.ddi }, { "value", value.value }, { "settable", value.settable } });
 				}
-				periods.push_back({ { "start", period.start }, { "stop", period.stop }, { "values", values } });
+				json allocations = json::array();
+				for (const DeviceAllocation &allocation : period.allocations)
+				{
+					allocations.push_back({ { "device", allocation.device }, { "start", allocation.start }, { "stop", allocation.stop } });
+				}
+				periods.push_back({ { "start", period.start }, { "stop", period.stop }, { "allocations", allocations }, { "values", values } });
 			}
 			tasks.push_back({ { "field", task.field }, { "finished", task.finished }, { "periods", periods } });
 		}
@@ -83,13 +96,16 @@ namespace
 				TaskPeriod &loadedPeriod = loaded.periods.emplace_back();
 				loadedPeriod.start = period.at("start").get<std::string>();
 				loadedPeriod.stop = period.at("stop").get<std::string>();
+				for (const json &allocation : period.value("allocations", json::array()))
+				{
+					const std::size_t device = allocation.at("device").get<std::size_t>();
+					check_device(store, device);
+					loadedPeriod.allocations.push_back({ device, allocation.at("start").get<std::string>(), allocation.at("stop").get<std::string>() });
+				}
 				for (const json &value : period.at("values"))
 				{
 					const std::size_t device = value.at("device").get<std::size_t>();
-					if (device >= store.devices.size())
-					{
-						throw std::out_of_range("value refers to device " + std::to_string(device) + " but there are " + std::to_string(store.devices.size()));
-					}
+					check_device(store, device);
 					loadedPeriod.values.push_back({ device,
 					                                value.at("element").get<std::uint16_t>(),
 					                                value.at("ddi").get<std::uint16_t>(),
@@ -100,11 +116,23 @@ namespace
 			// A period still running when the file was written was cut short by the program ending
 			if (!loaded.periods.empty() && loaded.periods.back().stop.empty())
 			{
-				loaded.periods.back().stop = saved;
+				loaded.periods.back().close(saved);
 				store.interrupted = store.tasks.size() - 1;
 			}
 		}
 		return store;
+	}
+}
+
+void TaskPeriod::close(const std::string &time)
+{
+	stop = time;
+	for (DeviceAllocation &allocation : allocations)
+	{
+		if (allocation.stop.empty())
+		{
+			allocation.stop = time;
+		}
 	}
 }
 
