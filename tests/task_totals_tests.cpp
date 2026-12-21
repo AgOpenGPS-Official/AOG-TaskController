@@ -19,6 +19,7 @@ constexpr std::uint32_t CLOSE_MS = 2 * TIMEOUT_MS + 500;
 constexpr std::uint64_t SPRAYER = 0xA00C8400073FFFC7;
 constexpr std::uint64_t SPREADER = 0xA00C8400073FFFC8;
 constexpr std::uint16_t REQUEST_DEFAULT_DATA = 0xDFFF;
+constexpr std::uint16_t MANUFACTURER_DDI = 0xE000;
 
 class TaskTotalsTest : public testing::Test
 {
@@ -657,15 +658,18 @@ TEST_F(TaskTotalsTest, TimersSurviveTheClockWrapping)
 	EXPECT_EQ(2u, times_sent(116).size()) << "a request in each poll";
 }
 
-TEST_F(TaskTotalsTest, TheDefaultDataRequestIsNotATotal)
+TEST_F(TaskTotalsTest, TheDefaultDataRequestAndManufacturerDdisAreNotTotals)
 {
-	connect(SPRAYER, { { 116, false }, { REQUEST_DEFAULT_DATA, false, 0x1F } });
+	connect(SPRAYER, { { 116, false }, { REQUEST_DEFAULT_DATA, false, 0x1F }, { MANUFACTURER_DDI, true } });
 	implements[SPRAYER].totals[116] = 5000;
 	taskTotals.set_open_field("North");
 	run(1000 + POLL_MS + 2000);
 	EXPECT_EQ(5000, total(SPRAYER, 116));
-	EXPECT_TRUE(times_sent(REQUEST_DEFAULT_DATA).empty());
-	EXPECT_FALSE(total(SPRAYER, REQUEST_DEFAULT_DATA).has_value());
+	for (const std::uint16_t ddi : { REQUEST_DEFAULT_DATA, MANUFACTURER_DDI })
+	{
+		EXPECT_TRUE(times_sent(ddi).empty()) << "DDI " << ddi;
+		EXPECT_FALSE(total(SPRAYER, ddi).has_value()) << "DDI " << ddi;
+	}
 }
 
 TEST_F(TaskTotalsTest, AnImplementTheFileCantDescribeIsNotCollected)
