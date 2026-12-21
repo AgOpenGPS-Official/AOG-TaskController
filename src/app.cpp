@@ -1073,6 +1073,7 @@ bool Application::update()
 	if (isobus::SystemTiming::time_expired_ms(lastSectionDemandCheckMs, 1000))
 	{
 		check_section_demand();
+		check_interrupted_task();
 		lastSectionDemandCheckMs = isobus::SystemTiming::get_timestamp_ms();
 	}
 
@@ -1743,6 +1744,23 @@ void Application::check_section_demand()
 		// The no-sections-asked event already names this cause
 		add_event({ "", "Working, no task running", "Open a field in AgOpenGPS to record it", UiColour::Amber, "unrecorded", true });
 	}
+}
+
+void Application::check_interrupted_task()
+{
+	const auto field = tcServer->interrupted_field();
+	if (field.has_value() == interruptedListed)
+	{
+		return;
+	}
+	interruptedListed = field.has_value();
+	if (!interruptedListed)
+	{
+		events.resolve("interrupted");
+		return;
+	}
+	log("Tasks") << "Task \"" << *field << "\" was running when the TC last stopped" << std::endl;
+	add_event({ "", "Task was interrupted", "Open to go on: " + *field, UiColour::Amber, "interrupted", true });
 }
 
 void Application::send_task_controller_status_message()

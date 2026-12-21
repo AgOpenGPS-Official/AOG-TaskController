@@ -46,6 +46,7 @@ public:
 
 	/// @brief Loads the stored tasks and saves there from now on; without it nothing is saved. Call it before any client connects
 	void load(const std::filesystem::path &directory);
+	/// @brief When the running task's field is no longer the open one, its period ends at once; update() then collects the final totals
 	/// @param name Empty: the field was closed
 	void set_open_field(const std::string &name);
 	void client_connected(std::uint64_t name, isobus::DeviceDescriptorObjectPool &pool);
@@ -62,6 +63,8 @@ public:
 	bool is_active() const; ///< What the TC Status task totals active bit should be
 	/// @returns the running task, else the one that stopped last; nothing when there is none
 	std::optional<ShownTask> shown_task() const;
+	/// @returns the field of the task that was running when the TC last stopped. Nothing until AgOpenGPS says that no field is open, and nothing once a field has opened or the task is finished
+	std::optional<std::string> interrupted_field() const;
 	/// @brief Sets or clears the task's finished flag and saves at once. While its field is open the task goes on: a
 	/// finished task is not resumed the next time its field opens
 	/// @returns false when there is no such task
@@ -128,6 +131,7 @@ private:
 	void queue_restores(Client &client);
 	static void ask_first(Client &client, const Client &before);
 	void send_requests(std::uint32_t nowMs, std::vector<Message> &messages);
+	bool is_period_running() const; ///< Ends when the field closes, before the phase leaves Running
 	bool may_set(const Total &total) const;
 	TotalValue *find_stored(const Client &client, const Total &total);
 	bool all_idle() const;

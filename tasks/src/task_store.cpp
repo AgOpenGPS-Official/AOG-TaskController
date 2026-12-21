@@ -101,6 +101,7 @@ namespace
 			if (!loaded.periods.empty() && loaded.periods.back().stop.empty())
 			{
 				loaded.periods.back().stop = saved;
+				store.interrupted = store.tasks.size() - 1;
 			}
 		}
 		return store;

@@ -73,6 +73,7 @@ TEST_F(TaskStoreTest, SavedTasksLoadAgain)
 	EXPECT_EQ("South", loaded.tasks[1].field);
 	EXPECT_TRUE(loaded.tasks[1].finished);
 	EXPECT_TRUE(loaded.tasks[1].periods.empty());
+	EXPECT_FALSE(loaded.interrupted.has_value());
 }
 
 TEST_F(TaskStoreTest, TheSettableFlagIsKept)
@@ -99,14 +100,16 @@ TEST_F(TaskStoreTest, TheSettableFlagIsKept)
 TEST_F(TaskStoreTest, ARunningTaskIsClosedAtTheLastWrite)
 {
 	TaskStore store;
+	store.tasks.push_back({ "South", false, { { "2026-12-10T07:00:00", "2026-12-10T07:30:00", {} } } });
 	store.tasks.push_back({ "North 40", false, { { "2026-12-10T08:00:00", "", {} } } });
 	ASSERT_TRUE(store.save(path, "2026-12-10T09:00:00"));
 
 	TaskStore loaded;
 	ASSERT_TRUE(loaded.load(path));
-	ASSERT_EQ(1u, loaded.tasks.size());
-	ASSERT_EQ(1u, loaded.tasks[0].periods.size());
-	EXPECT_EQ("2026-12-10T09:00:00", loaded.tasks[0].periods[0].stop);
+	ASSERT_EQ(2u, loaded.tasks.size());
+	ASSERT_EQ(1u, loaded.tasks[1].periods.size());
+	EXPECT_EQ("2026-12-10T09:00:00", loaded.tasks[1].periods[0].stop);
+	EXPECT_EQ(1u, loaded.interrupted);
 }
 
 TEST_F(TaskStoreTest, MissingFileIsAnEmptyStore)

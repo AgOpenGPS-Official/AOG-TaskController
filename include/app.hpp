@@ -81,6 +81,8 @@ private:
 	void log_section_demand();
 	/// @brief Warns about implements working while AOG asks for none of their sections. Call every second.
 	void check_section_demand();
+	/// @brief Lists the interrupted task as an active event while there is one. Call every second.
+	void check_interrupted_task();
 
 	bool setup_can_hardware();
 	bool setup_control_functions();
@@ -186,6 +188,7 @@ private:
 	DeveloperMode developerMode;
 	std::int32_t aogSpeedMmPerS = 0; ///< AOG's last speed, also while developer mode ignores it
 	bool aogSectionControlOn = false; ///< What AOG last asked for, restored when developer mode ends
+	bool interruptedListed = false; ///< The interrupted task is an active event
 	std::string developerRefusal; ///< Shown as the Settings hint, empty: none
 	std::uint32_t lastDeveloperFeedMs = 0;
 	std::uint8_t gnssFixQuality = 0; ///< AOG fix quality (NMEA 2000 GNSS Method): 0=invalid, 1=GPS, 2=DGPS, 3=PPS, 4=RTK Fix, 5=Float, 6=Estimated, 7=Manual, 8=Simulated

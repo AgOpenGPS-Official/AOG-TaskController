@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -45,6 +46,7 @@ struct TaskStore
 {
 	std::vector<TaskDevice> devices;
 	std::vector<Task> tasks;
+	std::optional<std::size_t> interrupted; ///< The task that was still running in the loaded file. Not saved
 
 	/// @returns false when a file is there but can't be used or moved aside: then don't save over it
 	bool load(const std::filesystem::path &path);

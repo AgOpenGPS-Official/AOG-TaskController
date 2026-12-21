@@ -185,6 +185,8 @@ While the field is open the TC requests every total with the Total trigger metho
 
 A task goes on each time its field opens again, until the operator finishes it on the VT's Task page. Finishing doesn't stop a task whose field is open: it stops when the field closes, and the next time that field opens a new task starts. "Keep task open" takes the finish back.
 
+If the TC stops while a task runs (a power cut, or the PC shut down with the field open), the period ends at the last save. After the next start, once AgOpenGPS reports no open field, the VT asks the operator to open that field again or to finish the task. When AgOpenGPS still has the field open, the task just goes on.
+
 #### `0xF4` — Guidance track context
 
 Sent by AgIO from source `0x7F`. A `0xF4` from RateController (source `0x70`) is rate channel info, below.
@@ -422,7 +424,7 @@ The totals the TC collects per field (see `0xF3`) are kept next to `settings.jso
 | `tasks.json` | One task per field, with a period for each time the field was open: start, stop and the implements' totals. Read at start-up. |
 | `TASKDATA/TASKDATA.XML` | The same tasks, implements and totals as ISOXML (ISO 11783-10, version 3.3), for farm management software. The TC only writes it. |
 
-Both are saved once a minute while a field is open and when it closes. A `tasks.json` that can't be read is renamed to `tasks.json.<Unix time>.bad` and the TC starts with an empty one.
+Both are saved when a field opens, once a minute while it is open, and when it closes. A `tasks.json` that can't be read is renamed to `tasks.json.<Unix time>.bad` and the TC starts with an empty one.
 
 ---
 

@@ -67,6 +67,12 @@ void TaskTotals::load(const std::filesystem::path &directory)
 void TaskTotals::set_open_field(const std::string &name)
 {
 	wanted = name;
+	if (is_period_running() && name != store.tasks[task].field)
+	{
+		// Ended and saved at once: when AgOpenGPS exits, AgIO stops the TC a few seconds later, maybe before the final totals are in
+		store.tasks[task].periods.back().stop = localTime();
+		save();
+	}
 }
 
 void TaskTotals::client_connected(std::uint64_t name, isobus::DeviceDescriptorObjectPool &pool)
@@ -281,6 +287,15 @@ std::optional<ShownTask> TaskTotals::shown_task() const
 	return last;
 }
 
+std::optional<std::string> TaskTotals::interrupted_field() const
+{
+	if (!wanted || !wanted->empty() || !store.interrupted || store.tasks[*store.interrupted].finished)
+	{
+		return std::nullopt;
+	}
+	return store.tasks[*store.interrupted].field;
+}
+
 bool TaskTotals::set_task_finished(std::size_t index, bool finished)
 {
 	if (index >= store.tasks.size())
@@ -386,7 +401,7 @@ bool TaskTotals::step(std::uint32_t nowMs, std::vector<Message> &messages)
 			return true;
 
 		case Phase::Running:
-			if (*wanted != store.tasks[task].field)
+			if (!is_period_running())
 			{
 				active = false;
 				clear_requests();
@@ -435,6 +450,7 @@ void TaskTotals::begin(std::uint32_t nowMs)
 	phase = Phase::Starting;
 	phaseSinceMs = nowMs;
 	leftClients.clear();
+	store.interrupted.reset();
 
 	task = store.tasks.size();
 	for (std::size_t i = store.tasks.size(); i-- > 0;)
@@ -459,6 +475,8 @@ void TaskTotals::begin(std::uint32_t nowMs)
 	}
 	store.tasks[task].periods.push_back({ localTime(), {}, std::move(lastValues) });
 	log("Tasks") << (resumed ? "Resumed" : "Started") << " task \"" << field << "\" with " << total_count() << " totals" << std::endl;
+	// A power cut before the first totals are in must also leave a task to report
+	save();
 }
 
 void TaskTotals::poll(std::uint32_t nowMs)
@@ -480,7 +498,6 @@ void TaskTotals::poll(std::uint32_t nowMs)
 
 void TaskTotals::finish_pause()
 {
-	store.tasks[task].periods.back().stop = localTime();
 	save();
 	log("Tasks") << (store.tasks[task].finished ? "Finished" : "Paused") << " task \"" << store.tasks[task].field << "\" with " << total_count() << " totals" << std::endl;
 	phase = Phase::Idle;
@@ -606,6 +623,11 @@ void TaskTotals::send_requests(std::uint32_t nowMs, std::vector<Message> &messag
 		lastRequestOrTimeoutMs = nowMs;
 		messages.push_back({ name, next.element, next.ddi, std::nullopt });
 	}
+}
+
+bool TaskTotals::is_period_running() const
+{
+	return (phase == Phase::Starting || phase == Phase::Running) && store.tasks[task].periods.back().stop.empty();
 }
 
 bool TaskTotals::may_set(const Total &total) const

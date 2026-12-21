@@ -698,6 +698,7 @@ UiInputs Application::gather_ui_inputs(ClientState *implement, std::uint64_t imp
 	const std::optional<ShownTask> shown = tcServer->shown_task();
 	inputs.taskRunning = shown && shown->running;
 	inputs.workingWithoutTask = sectionDemand.is_unrecorded();
+	inputs.interruptedField = tcServer->interrupted_field().value_or("");
 	inputs.sectionDemandArriving = sectionDemand.is_arriving();
 	inputs.xteRaw = lastXteValue;
 	inputs.tcAddressOk = tcCF && tcCF->get_address_valid() && (tcCF->get_address() == PREFERRED_TC_ADDRESS);
