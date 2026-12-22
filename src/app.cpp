@@ -26,6 +26,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <filesystem>
 #include <iomanip>
 #include <iostream>
 #include <mutex>
@@ -422,7 +423,11 @@ void Application::setup_task_controller_server()
 	auto &languageInterface = tcServer->get_language_command_interface();
 	languageInterface.set_language_code(settings->get_language_code());
 	languageInterface.set_country_code(settings->get_country_code());
+	// The units are the VT's to set, not ours: the stack would broadcast its defaults (metric) at start, and a VT that takes
+	// any Language Command (AgIsoVirtualTerminal) switches to them. A request is still answered (update_vt_units).
+	languageInterface.set_send_on_address_claim(false);
 	tcServer->initialize();
+	tcServer->load_tasks(std::filesystem::path(Settings::get_filename_path("tasks.json")).parent_path());
 	tcServer->set_section_control_on_connect(settings->is_section_control_on_connect());
 	tcServer->start_stale_client_detection();
 	// An implement still connected to a previous run of the TC (a restart takes only a few seconds) would keep
@@ -575,8 +580,9 @@ void Application::on_tractor_speed(const isobus::CANMessage &message, void *pare
 	}
 }
 
-// log the VT's units on a change; while none are known, ask every 10 s (a VT started before AOG-TC sent its
-// Language Command already)
+// log the VT's units on a change; while none are known, ask (a VT started before AOG-TC sent its Language Command
+// already): every second at first, then every 10 s. Also while the TC is quiet, so they are known before an implement
+// connects and asks us for them: the answer is broadcast, and until the VT is heard it would be the defaults (metric)
 void Application::update_vt_units()
 {
 	std::uint8_t units = vtUnits;
@@ -589,8 +595,9 @@ void Application::update_vt_units()
 		            << ", volume " << Volume[(units >> 2) & 3] << ", mass " << Mass[units & 3] << " (0x" << std::hex
 		            << static_cast<int>(units) << std::dec << "), to RateController in 0xF5" << std::endl;
 	}
-	if ((0xFF == units) && tcCF && tcCF->get_address_valid() && isobus::SystemTiming::time_expired_ms(lastVtUnitsRequestMs, 10000))
+	if ((0xFF == units) && tcCF && tcCF->get_address_valid() && ((0 == vtUnitsRequests) || isobus::SystemTiming::time_expired_ms(lastVtUnitsRequestMs, (vtUnitsRequests < 10) ? 1000 : 10000)))
 	{
+		vtUnitsRequests = static_cast<std::uint8_t>(std::min(vtUnitsRequests + 1, 10));
 		lastVtUnitsRequestMs = isobus::SystemTiming::get_timestamp_ms();
 		isobus::ParameterGroupNumberRequestProtocol::request_parameter_group_number(static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::LanguageCommand), tcCF, nullptr);
 	}
@@ -645,9 +652,13 @@ void Application::setup_udp_connections()
 			{
 				const std::uint16_t ddi = static_cast<std::uint16_t>(data[1] | (data[2] << 8));
 				const std::string name(data.begin() + 3, data.end());
+				const udp::endpoint sender = udpConnections->get_last_sender();
+				if (rateControllerEndpoint && *rateControllerEndpoint != sender)
+				{
+					tcServer->on_rate_controller_restarted(); // a quick restart: no silence to see it by
+				}
 				tcServer->update_rate_channel_info(data[0], ddi, name);
 
-				const udp::endpoint sender = udpConnections->get_last_sender();
 				lastRateControllerMs = isobus::SystemTiming::get_timestamp_ms();
 				if (!rateControllerEndpoint || *rateControllerEndpoint != sender)
 				{
@@ -675,6 +686,10 @@ void Application::setup_udp_connections()
 					// [DDI 158][0 = VR off, 1 = ask again, 2 = OffMap (RC value, not ISO 158)][channel]
 					tcServer->update_rate_rx_request(channel, value);
 				}
+			}
+			else if (pgn == 0xF7 && data.size() >= 14) // 247 - Set an element's rate source: [NAME u64][element][DDI][mode][source]; a 15th byte (old share) is ignored
+			{
+				on_rate_assignment(data);
 			}
 			return;
 		}
@@ -728,8 +743,7 @@ void Application::setup_udp_connections()
 			// name at offset 5+" layout does not match what AOG actually sends — the
 			// payload was exactly N raw UTF-8 name bytes, nothing else. An empty
 			// payload means the field is closed.
-			// The stack sends the latest value, at most every 200 ms, so a close and reopen inside that window reaches clients as one unbroken 1
-			tcServer->set_task_totals_active(!data.empty());
+			tcServer->set_open_field(std::string(data.begin(), data.end()));
 			if (data.empty())
 			{
 				if (!openFieldName.empty())
@@ -893,9 +907,12 @@ void Application::enter_developer_mode()
 	set_tecu_speed(0);
 	feed_developer_demand();
 	tcServer->update_section_control_enabled(true);
+	tcServer->set_totals_active_without_task(true);
 	barSections = 0xFF;
 	// The check is paused while on, so a warning from before would stay; after leaving it starts again
 	events.resolve("wwd");
+	events.resolve("unrecorded");
+	sectionDemand.forget_unrecorded();
 	for (const auto &client : tcServer->get_clients())
 	{
 		sectionDemand.forget(client.first->get_NAME().get_full_name());
@@ -910,6 +927,7 @@ void Application::leave_developer_mode(const std::string &reason)
 	set_tecu_speed(0);
 	feed_developer_demand();
 	tcServer->update_section_control_enabled(aogSectionControlOn);
+	tcServer->set_totals_active_without_task(false);
 	log("TC") << "Developer mode off: " << reason << std::endl;
 	add_event({ "", "Developer mode off", reason, UiColour::Grey });
 }
@@ -974,6 +992,7 @@ bool Application::update()
 	udpConnections->handle_incoming_packets();
 	// Before tcServer->update(), like AOG's packets, so a late loop never finds the demand expired
 	update_developer_mode();
+	update_vt_units();
 
 	if (is_tc_quiet())
 	{
@@ -1007,12 +1026,19 @@ bool Application::update()
 			send_hardware_message(rateAlert, 10, HW_MSG_ALERT);
 		}
 		send_rate_actuals();
+		send_implement_list();
 		warn_if_late("tcServer->update()", lastTcServerUpdateCallMs, 200);
 		// Taken before update(): a reconnecting client's Working Set Master can still be queued when its
 		// first Client Task arrives, and only after update() has processed it is the client active
 		const auto staleCandidates = tcServer->take_stale_client_candidates();
 		tcServer->update();
+		tcServer->update_task_totals();
 		recover_stale_clients(staleCandidates);
+		for (const auto name : tcServer->take_refused_restores())
+		{
+			const auto snapshot = implementSnapshots.find(name);
+			add_event({ "", "Totals not restored", "TC adds them up: " + (snapshot != implementSnapshots.end() ? snapshot->second.displayName : std::string("an implement")), UiColour::Amber });
+		}
 	}
 	if (tcFunctionalities)
 		tcFunctionalities->update();
@@ -1047,6 +1073,7 @@ bool Application::update()
 	if (isobus::SystemTiming::time_expired_ms(lastSectionDemandCheckMs, 1000))
 	{
 		check_section_demand();
+		check_interrupted_task();
 		lastSectionDemandCheckMs = isobus::SystemTiming::get_timestamp_ms();
 	}
 
@@ -1272,6 +1299,138 @@ bool Application::update()
 	return true;
 }
 
+/// @brief Appends at most maxBytes of text, cut on a UTF-8 character boundary
+static void append_utf8_cut(std::vector<std::uint8_t> &out, const std::string &text, std::size_t maxBytes)
+{
+	std::size_t length = std::min(text.size(), maxBytes);
+	while ((length > 0) && (length < text.size()) && ((static_cast<std::uint8_t>(text[length]) & 0xC0) == 0x80))
+	{
+		length--; // don't split a multi-byte character
+	}
+	out.insert(out.end(), text.begin(), text.begin() + static_cast<std::ptrdiff_t>(length));
+}
+
+void Application::on_rate_assignment(std::span<const std::uint8_t> data)
+{
+	std::uint64_t clientName = 0;
+	for (std::uint8_t i = 0; i < 8; i++)
+	{
+		clientName |= static_cast<std::uint64_t>(data[i]) << (8 * i);
+	}
+	const std::uint16_t elementNumber = static_cast<std::uint16_t>(data[8] | (data[9] << 8));
+	const std::uint16_t ddi = static_cast<std::uint16_t>(data[10] | (data[11] << 8));
+	const std::uint8_t modeValue = data[12];
+	const std::uint8_t source = data[13];
+	if (modeValue > static_cast<std::uint8_t>(RateAssignMode::None))
+	{
+		log("Rate") << "RateController: element " << elementNumber << " (DDI " << ddi << "): unknown rate source mode " << int(modeValue) << ", ignored" << std::endl;
+		return;
+	}
+	const auto mode = static_cast<RateAssignMode>(modeValue);
+	const RateAssignResult result = tcServer->set_rate_assignment(clientName, elementNumber, ddi, mode, source);
+	std::string modeText = (mode == RateAssignMode::None) ? "None" : "Auto";
+	if (mode == RateAssignMode::Source)
+	{
+		modeText = "Source " + std::to_string(source);
+	}
+	const char *resultText = "not found";
+	switch (result)
+	{
+		case RateAssignResult::Done:
+			resultText = "done";
+			break;
+		case RateAssignResult::Unchanged:
+			resultText = "unchanged";
+			break;
+		case RateAssignResult::Applying:
+			resultText = "refused, implement applying";
+			break;
+		default:
+			break;
+	}
+	log("Rate") << "RateController: element " << elementNumber << " (DDI " << ddi << ") of " << clientName << " -> " << modeText << ": " << resultText << std::endl;
+	lastImplementListCheckMs = 0; // the changed row goes back at once
+}
+
+void Application::send_implement_list()
+{
+	// PGN 0xF6 to RateController, one message per rate element:
+	// [generation u16][row][rows] then [NAME u64][element u16][DDI u16][mode][source][resolved channel][Rx state 0-7]
+	// [flags: bit 0 applying, 1 not installed (158 = 3), 2 held rate][implement no.][100: was the share, kept for the frame layout][designator length]
+	// [designator][implement name]; rows 0 = no rate elements (header only)
+	if (!rateControllerEndpoint)
+	{
+		implementRows.clear();
+		implementListSent = false; // a newly linked RC gets the list at once
+		return;
+	}
+	if ((lastImplementListCheckMs != 0) && !isobus::SystemTiming::time_expired_ms(lastImplementListCheckMs, IMPLEMENT_LIST_CHECK_MS))
+	{
+		return;
+	}
+	lastImplementListCheckMs = std::max<std::uint32_t>(isobus::SystemTiming::get_timestamp_ms(), 1); // 0 means "check now"
+
+	std::vector<std::vector<std::uint8_t>> rows;
+	for (const auto &assignment : tcServer->get_rate_assignments().rows)
+	{
+		std::vector<std::uint8_t> row;
+		for (std::uint8_t i = 0; i < 8; i++)
+		{
+			row.push_back(static_cast<std::uint8_t>(assignment.clientName >> (8 * i)));
+		}
+		row.push_back(static_cast<std::uint8_t>(assignment.elementNumber & 0xFF));
+		row.push_back(static_cast<std::uint8_t>(assignment.elementNumber >> 8));
+		row.push_back(static_cast<std::uint8_t>(assignment.ddi & 0xFF));
+		row.push_back(static_cast<std::uint8_t>(assignment.ddi >> 8));
+		row.push_back(static_cast<std::uint8_t>(assignment.mode));
+		row.push_back((assignment.mode == RateAssignMode::Source) ? assignment.source : 0);
+		row.push_back(assignment.resolved);
+		row.push_back(static_cast<std::uint8_t>(assignment.rxState));
+		row.push_back(static_cast<std::uint8_t>((assignment.applying ? 0x01 : 0x00) | (assignment.notInstalled ? 0x02 : 0x00) | (assignment.heldRate ? 0x04 : 0x00)));
+		row.push_back(assignment.clientIndex);
+		row.push_back(100); // was the share: kept so RateController's parser is unchanged
+		std::vector<std::uint8_t> designator;
+		append_utf8_cut(designator, assignment.designator, IMPLEMENT_TEXT_MAX);
+		row.push_back(static_cast<std::uint8_t>(designator.size()));
+		row.insert(row.end(), designator.begin(), designator.end());
+		const auto implement = implementSnapshots.find(assignment.clientName);
+		if (implement != implementSnapshots.end())
+		{
+			append_utf8_cut(row, implement->second.displayName, IMPLEMENT_TEXT_MAX);
+		}
+		rows.push_back(std::move(row));
+	}
+
+	const bool changed = (rows != implementRows) || !implementListSent;
+	if (changed)
+	{
+		if (rows != implementRows)
+		{
+			implementListGeneration++;
+			log("Rate") << "Implement list to RateController: " << rows.size() << " rate element" << (rows.size() == 1 ? "" : "s") << ", generation " << implementListGeneration << std::endl;
+		}
+		implementRows = std::move(rows);
+	}
+	if (changed || isobus::SystemTiming::time_expired_ms(lastImplementListSentMs, IMPLEMENT_LIST_RESEND_MS))
+	{
+		lastImplementListSentMs = isobus::SystemTiming::get_timestamp_ms();
+		implementListSent = true;
+		const std::uint8_t count = static_cast<std::uint8_t>(std::min<std::size_t>(implementRows.size(), 255));
+		std::vector<std::uint8_t> payload;
+		if (count == 0)
+		{
+			payload = { static_cast<std::uint8_t>(implementListGeneration & 0xFF), static_cast<std::uint8_t>(implementListGeneration >> 8), 0, 0 };
+			udpConnections->send_to(*rateControllerEndpoint, 0x80, 0xF6, payload);
+		}
+		for (std::uint8_t i = 0; i < count; i++)
+		{
+			payload = { static_cast<std::uint8_t>(implementListGeneration & 0xFF), static_cast<std::uint8_t>(implementListGeneration >> 8), i, count };
+			payload.insert(payload.end(), implementRows[i].begin(), implementRows[i].end());
+			udpConnections->send_to(*rateControllerEndpoint, 0x80, 0xF6, payload);
+		}
+	}
+}
+
 GuidanceTrackContext Application::scoped_track_context() const
 {
 	// AOG's own guidance reference ID (see GuidanceTrackProvider) is only unique
@@ -1307,7 +1466,7 @@ void Application::send_rate_actuals()
 	// [rate DVP scale float32, 0 = none][DVP text length n, 0-32][n text bytes][states]
 	// flags: bit 0 rate valid, 1 total valid, 2-3 158 as reported, 4 has 158, 5 no reply, 6 width valid, 7 area valid
 	// states (RateChannelState, any element): bit 0 blocked, 1 not released, 2 held rate, 3 no 158 keeps the last rate,
-	// 4 share kept, 5 confirming 158
+	// 4 not used (was share kept), 5 confirming 158
 	if (rateControllerEndpoint && isobus::SystemTiming::time_expired_ms(lastRateControllerMs, RATE_CONTROLLER_TIMEOUT_MS))
 	{
 		// RateController has closed (or stopped announcing channels): stop sending to its old port. Its next
@@ -1315,7 +1474,6 @@ void Application::send_rate_actuals()
 		log("Rate") << "RateController silent for " << RATE_CONTROLLER_TIMEOUT_MS / 1000 << " s, actuals (PGN 0xF5) stopped" << std::endl;
 		rateControllerEndpoint.reset();
 	}
-	update_vt_units();
 	if (rateControllerEndpoint && isobus::SystemTiming::time_expired_ms(lastRateActualsMs, 1000))
 	{
 		lastRateActualsMs = isobus::SystemTiming::get_timestamp_ms();
@@ -1402,13 +1560,41 @@ Application::ImplementDetails Application::derive_implement_details(ClientState 
 	ImplementDetails details;
 	details.sections = state.get_number_of_sections();
 	auto &pool = state.get_pool();
-	if (auto deviceObject = pool.get_object_by_index(0))
+	// Some implements leave the designators empty (the Kverneland E-COM sim does): fall back to the root
+	// element's designator, then to the device class from the NAME the implement put in its DDOP.
+	std::string name;
+	std::uint8_t deviceClass = 0;
+	for (std::uint16_t i = 0; i < pool.size(); i++)
 	{
-		const std::string designator = deviceObject->get_designator();
-		if (!designator.empty())
+		const auto object = pool.get_object_by_index(i);
+		if (!object)
 		{
-			details.displayName = designator;
+			continue;
 		}
+		if (isobus::task_controller_object::ObjectTypes::Device == object->get_object_type())
+		{
+			const auto device = std::static_pointer_cast<isobus::task_controller_object::DeviceObject>(object);
+			deviceClass = isobus::NAME(device->get_iso_name()).get_device_class();
+			if (!device->get_designator().empty())
+			{
+				name = device->get_designator();
+				break;
+			}
+		}
+		else if (name.empty() &&
+		         isobus::task_controller_object::ObjectTypes::DeviceElement == object->get_object_type() &&
+		         isobus::task_controller_object::DeviceElementObject::Type::Device == std::static_pointer_cast<isobus::task_controller_object::DeviceElementObject>(object)->get_type())
+		{
+			name = object->get_designator();
+		}
+	}
+	if (name.empty() && pool.size() > 0)
+	{
+		name = device_class_name(deviceClass);
+	}
+	if (!name.empty())
+	{
+		details.displayName = name;
 	}
 
 	// Sections add up per boom, so an implement with two booms is as wide as its widest one
@@ -1514,6 +1700,8 @@ void Application::check_section_demand()
 	{
 		return;
 	}
+	bool workingNow = false;
+	bool demandWarned = false;
 	for (const auto &client : tcServer->get_clients())
 	{
 		auto &state = client.second;
@@ -1522,6 +1710,7 @@ void Application::check_section_demand()
 		{
 			actual.push_back(SectionState::ON == state.get_section_actual_state(i));
 		}
+		workingNow = workingNow || (actual.end() != std::find(actual.begin(), actual.end(), true));
 		const auto warning = sectionDemand.check_working(client.first->get_NAME().get_full_name(),
 		                                                 format_hex_address(client.first->get_address()),
 		                                                 state.is_section_control_enabled(),
@@ -1540,7 +1729,38 @@ void Application::check_section_demand()
 			                      20,
 			                      HW_MSG_ALERT);
 		}
+		demandWarned = demandWarned || sectionDemand.is_warned(client.first->get_NAME().get_full_name());
 	}
+
+	const auto shown = tcServer->shown_task();
+	const bool recorded = !aogSendsFieldName || !openFieldName.empty() || (shown && shown->running);
+	const auto unrecorded = sectionDemand.check_unrecorded(workingNow, recorded, nowMs);
+	if (SectionDemand::Warning::Cleared == unrecorded)
+	{
+		events.resolve("unrecorded");
+	}
+	else if (SectionDemand::Warning::Raised == unrecorded && !demandWarned)
+	{
+		// The no-sections-asked event already names this cause
+		add_event({ "", "Working, no task running", "Open a field in AgOpenGPS to record it", UiColour::Amber, "unrecorded", true });
+	}
+}
+
+void Application::check_interrupted_task()
+{
+	const auto field = tcServer->interrupted_field();
+	if (field.has_value() == interruptedListed)
+	{
+		return;
+	}
+	interruptedListed = field.has_value();
+	if (!interruptedListed)
+	{
+		events.resolve("interrupted");
+		return;
+	}
+	log("Tasks") << "Task \"" << *field << "\" was running when the TC last stopped" << std::endl;
+	add_event({ "", "Task was interrupted", "Open to go on: " + *field, UiColour::Amber, "interrupted", true });
 }
 
 void Application::send_task_controller_status_message()
