@@ -139,6 +139,14 @@ private:
 	/// @param clients the snapshot update_vt_pages() took, which implement points into
 	void update_vt_devices(const UiStatus &status, std::map<std::shared_ptr<isobus::ControlFunction>, ClientState> &clients, const ClientState *implement);
 	void update_vt_settings();
+	/// @brief The generic settings editor on the Settings page: a list of settings.json keys, one input and Save
+	/// @param full true on the first run after the VT connects, when the list items are sent
+	void update_vt_settings_editor(bool full);
+	void handle_vt_editor_value(std::uint16_t objectID, std::uint32_t value);
+	void handle_vt_editor_text(const std::string &value);
+	void save_editor_setting();
+	/// @brief Hands a setting saved from the editor to the part of the TC that already runs with the old value
+	void apply_saved_setting(const std::string &key);
 
 	void send_hardware_message(const std::string &text, std::uint8_t duration, std::uint8_t color);
 	ImplementDetails derive_implement_details(ClientState &state) const;
@@ -178,6 +186,11 @@ private:
 	};
 	std::vector<SettingsKeyEvent> pendingSettingsKey; ///< Timestamped in the listener, so a late main loop can't stretch a hold
 	std::map<std::uint16_t, std::uint32_t> pendingVtValues; ///< Latest value per config object
+	std::optional<std::string> pendingVtEditorText; ///< Latest text typed into the settings editor
+	std::size_t editorIndex = 0; ///< Selected row of Settings::editable_settings()
+	std::optional<std::int64_t> editorNumber; ///< Typed into the editor, not saved yet
+	std::optional<std::string> editorText; ///< Typed into the editor, not saved yet
+	std::string editorStatus; ///< Shown in place of the current value after Save, until the next edit
 	std::uint8_t nmea2000SequenceIdentifier = 0;
 	std::uint32_t lastJ1939SpeedTransmit = 0;
 	std::uint32_t lastTCStatusTransmit = 0;

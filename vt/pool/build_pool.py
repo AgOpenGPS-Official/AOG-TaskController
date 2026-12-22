@@ -31,6 +31,8 @@ DARK = c(51,51,51); MID = c(102,102,102); GREY = c(153,153,153); LIGHT = c(204,2
 GREEN = c(0,153,51); RED = c(204,0,0); AMBER = c(204,102,0)
 
 # font size code -> (char width, char height); only the four sizes the pool uses
+SET_KEYS = 24  # list items for Settings::editable_settings(); the app removes the unused ones
+SET_VALUE_STRING_LEN = 16  # SET_VALUE_STRING_LENGTH in app_vt.cpp
 FONT_PX = {2: (8, 12), 3: (12, 16), 5: (16, 24), 6: (24, 32)}
 
 Pic = namedtuple('Pic', 'w h raw')
@@ -74,6 +76,10 @@ def boolean(i, w, font, value):
     ref(font); return h(i,7) + struct.pack('<BHHHBBB', LIGHT, w, font, NULL, value, 1, 0)
 def inum(i, w, ht, font, value, mx, scale, decimals):
     ref(font); return h(i,9) + struct.pack('<HHBHBHIIIifBBBBB', w, ht, LIGHT, font, 0, NULL, value, 0, mx, 0, scale, decimals, 0, 2, 1, 0)
+def istring(i, w, ht, font, length, just=0):
+    ref(font); return h(i,8) + struct.pack('<HHBHHBHBB', w, ht, LIGHT, font, NULL, 0, NULL, just, length) + b' ' * length + struct.pack('<BB', 1, 0)
+def ilist(i, w, ht, items):
+    ref(*items); return h(i,10) + struct.pack('<HHHBBBB', w, ht, NULL, 0, len(items), 1, 0) + b''.join(struct.pack('<H', k) for k in items)
 def text(i, w, ht, font, s, just, opts):
     ref(font); v = s.encode('latin-1')
     return h(i,11) + struct.pack('<HHBHBHBH', w, ht, WHITE, font, opts, NULL, just, len(v)) + v + b'\x00'
@@ -425,15 +431,30 @@ def build():
     y += 8; group('Send to the implement')
     setting('Speed (Tractor ECU)', SetTecu, SetTecuDetail)
     setting('GPS course and speed (NMEA 2000)', SetNmea, label(392, 14, F_LABEL, 'Needs the Tractor ECU'))
-    y += 8; group('About')
-    settings += [(SetAbout1, 16, y + 2), (SetAbout2, 16, y + 24),
-                 (out('SetHint', 448, 14, F_HINT, just=1), 16, y + 50)]
+    # Generic editor for the settings.json keys: the app fills the list and shows the input that matches the key's type
+    y += 8; group('Advanced (settings.json)')
+    SetKeyItem0 = out('SetKeyItem0', 440, 20, F_VALUE, n=SET_KEYS)
+    SetKeyList = new('SetKeyList', ilist, 448, 28, [SetKeyItem0 + k for k in range(SET_KEYS)])
+    SetValueBool = new('SetValueBool', boolean, 28, F_VALUE, 0)
+    SetValueNumber = new('SetValueNumber', inum, 156, 28, F_VALUE, 0, 65535, 1.0, 0)
+    SetValueString = new('SetValueString', istring, 156, 28, F_VALUE, SET_VALUE_STRING_LEN)
+    SetValueBoolGroup = new('SetValueBoolGroup', container, 156, 30, 1, [(SetValueBool, 0, 0)])
+    SetValueNumberGroup = new('SetValueNumberGroup', container, 156, 30, 1, [(SetValueNumber, 0, 0)])
+    SetValueStringGroup = new('SetValueStringGroup', container, 156, 30, 1, [(SetValueString, 0, 0)])
+    SetSave = new('SetSave', button, 80, 30, LIGHT, 1, 0, [(label(72, 16, F_VALUE, 'Save', 1), 0, 3)])
+    settings += [(SetKeyList, 16, y), (SetValueBoolGroup, 16, y + 32), (SetValueNumberGroup, 16, y + 32), (SetValueStringGroup, 16, y + 32),
+                 (out('SetValueDetail1', 200, 14, F_LABEL), 180, y + 34), (out('SetValueDetail2', 200, 14, F_LABEL), 180, y + 48),
+                 (SetSave, 384, y + 32)]
+    y += 64
+    settings += [(SetAbout1, 16, y), (SetAbout2, 16, y + 20),
+                 (out('SetHint', 448, 14, F_HINT, just=1), 16, y + 34)]
     TestSpeed = new('TestSpeed', inum, 80, 22, F_VALUE, 0, 300, 0.1, 1)
     DeveloperGroup = new('DeveloperGroup', container, 448, 62, 1, [
         (label(448, 14, F_GROUP, 'Developer mode'), 0, 0), (label(280, 20, F_VALUE, 'Test speed'), 0, 23), (TestSpeed, 300, 20),
         (label(48, 20, F_VALUE, 'km/h'), 388, 23),
         (label(448, 14, F_LABEL, 'Hold Settings 5 s to leave.'), 0, 45)])
-    settings.append((DeveloperGroup, 16, 384))
+    settings.append((DeveloperGroup, 16, y + 48))
+    assert y + 48 + 62 <= 480, y
 
     AlarmText = out('AlarmText', 448, 120, F_VALUE, just=1, multi=True)
     alarm_ch = [(new(None, rect, 480, 44, FillRed, LineSep), 0, 0), (label(400, 28, F_TITLE, 'Alarm'), 12, 9),
@@ -533,6 +554,7 @@ DevicesTitle DevDot0 DevPicture0 DevName0 DevLineA0 DevLineB0 DevSeparator0 PicT
 PicSeeder PicSprayer PicSpreader PicCultivator PicImplement
 SetScOnConnect SetScOnField SetTecu SetTecuDetail SetNmea SetAbout1 SetAbout2 DeveloperGroup TestSpeed AlarmText
 MaskRate SoftKeyMaskRate RateElement0 RateType0 RateSource0 RateNow0 RateElementButton0 RateSourceButton0 RateRow0 RatePrev RateNext RatePageText RatePaging RateAskAgain RateAskAgainGroup RateWarning
+SetKeyList SetKeyItem0 SetValueBoolGroup SetValueBool SetValueNumberGroup SetValueNumber SetValueStringGroup SetValueString SetSave SetValueDetail1 SetValueDetail2
 MaskTask KeyTask TaskTitle TaskField TaskState TaskStarted TaskImplement TaskTotal0 TaskValue0 TaskTotalRow0 TaskFinish TaskFinishText TaskFinishGroup'''.split()
 for _p in ('Home', 'Sections'):
     REQUIRED += [_p + 'Glyph' + g + s for g in ('On', 'Off', 'ShouldOn', 'ShouldOff', 'Manual') for s in ('', 'Block')]
@@ -541,7 +563,7 @@ ARRAYS = {'HomeSlot0': 64, 'SectionsSlot0': 64, 'SectionsNumber0': 64, 'TapButto
           'EventDot0': 8, 'EventTime0': 8, 'EventTitle0': 8, 'EventDetail0': 8, 'EventActive0': 8,
           'DevDot0': 6, 'DevPicture0': 6, 'DevName0': 6, 'DevLineA0': 6, 'DevLineB0': 6, 'DevSeparator0': 5,
           'RateElement0': 8, 'RateType0': 8, 'RateSource0': 8, 'RateNow0': 8, 'RateElementButton0': 8, 'RateSourceButton0': 8, 'RateRow0': 8,
-          'TaskTotal0': 10, 'TaskValue0': 10, 'TaskTotalRow0': 10}
+          'TaskTotal0': 10, 'TaskValue0': 10, 'TaskTotalRow0': 10, 'SetKeyItem0': SET_KEYS}
 MULTILINE = {'ProblemText', 'HomeHint', 'SectionsHint', 'SectionsOffset', 'AlarmText', 'RateNow0', 'RateWarning'}
 
 
