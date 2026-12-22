@@ -26,6 +26,11 @@ bool VtCommandCache::attribute(std::uint16_t id, std::uint8_t aid, std::uint32_t
 	return send_if_changed(attributes, (static_cast<std::uint32_t>(id) << 8) | aid, value, [&] { return client->send_change_attribute(id, aid, value); });
 }
 
+bool VtCommandCache::background(std::uint16_t id, std::uint8_t colour)
+{
+	return send_if_changed(backgrounds, id, colour, [&] { return client->send_change_background_colour(id, colour); });
+}
+
 bool VtCommandCache::position(std::uint16_t id, std::uint16_t parent, std::int16_t x, std::int16_t y)
 {
 	const std::uint32_t packed = (static_cast<std::uint32_t>(static_cast<std::uint16_t>(x)) << 16) | static_cast<std::uint16_t>(y);
@@ -61,6 +66,11 @@ bool VtCommandCache::active_mask(std::uint16_t mask)
 	return true;
 }
 
+bool VtCommandCache::soft_key_mask(std::uint16_t dataMask, std::uint16_t softKeyMask)
+{
+	return send_if_changed(softKeyMasks, dataMask, softKeyMask, [&] { return client->send_change_softkey_mask(isobus::VirtualTerminalClient::MaskType::DataMask, dataMask, softKeyMask); });
+}
+
 void VtCommandCache::remember_number(std::uint16_t id, std::uint32_t value)
 {
 	numbers[id] = value;
@@ -76,9 +86,11 @@ void VtCommandCache::reset()
 	strings.clear();
 	numbers.clear();
 	attributes.clear();
+	backgrounds.clear();
 	positions.clear();
 	sizes.clear();
 	visibility.clear();
+	softKeyMasks.clear();
 	activeMask = 0;
 }
 
