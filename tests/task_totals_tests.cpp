@@ -18,7 +18,9 @@ constexpr std::uint32_t TIMEOUT_MS = TaskTotals::RESPONSE_TIMEOUT_MS;
 constexpr std::uint32_t CLOSE_MS = 2 * TIMEOUT_MS + 500;
 constexpr std::uint64_t SPRAYER = 0xA00C8400073FFFC7;
 constexpr std::uint64_t SPREADER = 0xA00C8400073FFFC8;
+constexpr std::uint64_t SEEDER = 0xA00C8400073FFFC9;
 constexpr std::uint16_t REQUEST_DEFAULT_DATA = 0xDFFF;
+constexpr std::uint16_t MANUFACTURER_DDI = 0xE000;
 
 class TaskTotalsTest : public testing::Test
 {
@@ -237,6 +239,15 @@ protected:
 	{
 		taskTotals.set_open_field("");
 		run(CLOSE_MS);
+	}
+
+	/// Loads a file in which the task for "North" was still running
+	void load_interrupted_task()
+	{
+		TaskStore stored;
+		stored.tasks.push_back({ "North", false, { { "T1", "", {} } } });
+		ASSERT_TRUE(stored.save(directory / "tasks.json", "T2"));
+		taskTotals.load(directory);
 	}
 
 	const Task &last_task() const
@@ -657,15 +668,18 @@ TEST_F(TaskTotalsTest, TimersSurviveTheClockWrapping)
 	EXPECT_EQ(2u, times_sent(116).size()) << "a request in each poll";
 }
 
-TEST_F(TaskTotalsTest, TheDefaultDataRequestIsNotATotal)
+TEST_F(TaskTotalsTest, TheDefaultDataRequestAndManufacturerDdisAreNotTotals)
 {
-	connect(SPRAYER, { { 116, false }, { REQUEST_DEFAULT_DATA, false, 0x1F } });
+	connect(SPRAYER, { { 116, false }, { REQUEST_DEFAULT_DATA, false, 0x1F }, { MANUFACTURER_DDI, true } });
 	implements[SPRAYER].totals[116] = 5000;
 	taskTotals.set_open_field("North");
 	run(1000 + POLL_MS + 2000);
 	EXPECT_EQ(5000, total(SPRAYER, 116));
-	EXPECT_TRUE(times_sent(REQUEST_DEFAULT_DATA).empty());
-	EXPECT_FALSE(total(SPRAYER, REQUEST_DEFAULT_DATA).has_value());
+	for (const std::uint16_t ddi : { REQUEST_DEFAULT_DATA, MANUFACTURER_DDI })
+	{
+		EXPECT_TRUE(times_sent(ddi).empty()) << "DDI " << ddi;
+		EXPECT_FALSE(total(SPRAYER, ddi).has_value()) << "DDI " << ddi;
+	}
 }
 
 TEST_F(TaskTotalsTest, AnImplementTheFileCantDescribeIsNotCollected)
@@ -812,13 +826,13 @@ TEST_F(TaskTotalsTest, AnImplementBackAtZeroWhilePausingKeepsItsTotal)
 	taskTotals.set_open_field("");
 	run(TIMEOUT_MS + STEP_MS);
 	ASSERT_EQ(500, total(SPRAYER, 116));
-	ASSERT_TRUE(last_task().periods.back().stop.empty());
+	ASSERT_TRUE(taskTotals.shown_task()->running);
 
 	connect(SPRAYER, { { 116, true }, { 271, false } });
 	run(2000);
 	EXPECT_EQ(500, total(SPRAYER, 116));
 	EXPECT_TRUE(sets(116).empty());
-	EXPECT_FALSE(last_task().periods.back().stop.empty());
+	EXPECT_FALSE(taskTotals.shown_task()->running);
 }
 
 TEST_F(TaskTotalsTest, ARefusedRestoreBecomesAnOffset)
@@ -1452,6 +1466,200 @@ TEST_F(TaskTotalsTest, TheFlagIsSavedAtOnce)
 	ASSERT_TRUE(saved.load(directory / "tasks.json"));
 	ASSERT_EQ(1u, saved.tasks.size());
 	EXPECT_TRUE(saved.tasks[0].finished);
+}
+
+TEST_F(TaskTotalsTest, AnInterruptedTaskIsReportedUntilAFieldOpens)
+{
+	load_interrupted_task();
+	EXPECT_FALSE(taskTotals.interrupted_field().has_value()) << "before AgOpenGPS says anything";
+	taskTotals.set_open_field("");
+	run(STEP_MS);
+	EXPECT_EQ("North", taskTotals.interrupted_field());
+	open_field("South");
+	EXPECT_FALSE(taskTotals.interrupted_field().has_value()) << "another field is open";
+	close_field();
+	EXPECT_FALSE(taskTotals.interrupted_field().has_value()) << "after it closed";
+}
+
+TEST_F(TaskTotalsTest, FinishingAnInterruptedTaskEndsTheReport)
+{
+	load_interrupted_task();
+	taskTotals.set_open_field("");
+	run(STEP_MS);
+	ASSERT_TRUE(taskTotals.set_task_finished(0, true));
+	EXPECT_FALSE(taskTotals.interrupted_field().has_value());
+	ASSERT_TRUE(taskTotals.set_task_finished(0, false));
+	EXPECT_EQ("North", taskTotals.interrupted_field());
+}
+
+TEST_F(TaskTotalsTest, AFieldClosedJustBeforeTheTcStopsIsNotInterrupted)
+{
+	taskTotals.load(directory);
+	connect(SPRAYER, { { 116, true } });
+	taskTotals.set_open_field("North");
+	run(2000);
+	TaskStore running;
+	ASSERT_TRUE(running.load(directory / "tasks.json"));
+	EXPECT_EQ(0u, running.interrupted);
+
+	taskTotals.set_open_field("");
+	TaskStore closed;
+	ASSERT_TRUE(closed.load(directory / "tasks.json"));
+	EXPECT_FALSE(closed.interrupted.has_value());
+}
+
+TEST_F(TaskTotalsTest, ATaskIsSavedAsSoonAsItStarts)
+{
+	taskTotals.load(directory);
+	connect(SPRAYER, { { 116, true } });
+	taskTotals.set_open_field("North");
+	run(TaskTotals::STATUS_SENT_MS + STEP_MS);
+	ASSERT_TRUE(sent.empty()) << "before the first request";
+
+	TaskStore saved;
+	ASSERT_TRUE(saved.load(directory / "tasks.json"));
+	ASSERT_EQ(1u, saved.tasks.size());
+	EXPECT_EQ("North", saved.tasks[0].field);
+	EXPECT_EQ(0u, saved.interrupted);
+}
+
+TEST_F(TaskTotalsTest, TheFinalTotalsAreSavedWithTheTimeTheFieldClosed)
+{
+	taskTotals.load(directory);
+	connect(SPRAYER, { { 116, true } });
+	taskTotals.set_open_field("North");
+	run(2000);
+	implements[SPRAYER].totals[116] = 700;
+	taskTotals.set_open_field("");
+	run(STEP_MS);
+	const std::string closedAt = last_task().periods.back().stop;
+	ASSERT_FALSE(closedAt.empty());
+	run(CLOSE_MS);
+
+	TaskStore saved;
+	ASSERT_TRUE(saved.load(directory / "tasks.json"));
+	ASSERT_EQ(1u, saved.tasks.size());
+	const TaskPeriod &period = saved.tasks[0].periods.back();
+	EXPECT_EQ(closedAt, period.stop);
+	ASSERT_EQ(1u, period.values.size());
+	EXPECT_EQ(700, period.values[0].value);
+}
+
+TEST_F(TaskTotalsTest, ThePeriodKeepsWhenEachImplementWasConnected)
+{
+	connect(SPRAYER, { { 116, true } });
+	open_field("North");
+	connect(SPREADER, {});
+	taskTotals.client_left(SPREADER);
+	connect(SPREADER, {});
+	close_field();
+
+	const TaskPeriod first = last_task().periods.back();
+	ASSERT_EQ(3u, first.allocations.size());
+	const DeviceAllocation &sprayer = first.allocations[0];
+	EXPECT_EQ(0u, sprayer.device);
+	EXPECT_EQ(first.start, sprayer.start);
+	EXPECT_EQ(first.stop, sprayer.stop);
+	const DeviceAllocation &spreader = first.allocations[1];
+	const DeviceAllocation &spreaderBack = first.allocations[2];
+	EXPECT_EQ(1u, spreader.device);
+	EXPECT_LT(first.start, spreader.start);
+	EXPECT_LT(spreader.start, spreader.stop);
+	EXPECT_EQ(1u, spreaderBack.device);
+	EXPECT_LT(spreader.stop, spreaderBack.start);
+	EXPECT_EQ(first.stop, spreaderBack.stop);
+
+	taskTotals.client_left(SPREADER);
+	implements.erase(SPREADER);
+	open_field("North");
+	const TaskPeriod &second = last_task().periods.back();
+	ASSERT_EQ(1u, second.allocations.size()) << "only the one that is still there";
+	EXPECT_EQ(0u, second.allocations[0].device);
+	EXPECT_EQ(second.start, second.allocations[0].start);
+	EXPECT_TRUE(second.allocations[0].stop.empty());
+}
+
+TEST_F(TaskTotalsTest, ImplementsComingAndGoingWhileATaskStartsAreKept)
+{
+	taskTotals.set_open_field("North");
+	run(TaskTotals::STATUS_SENT_MS + STEP_MS);
+	connect(SPRAYER, { { 116, false } });
+	implements[SPRAYER].totals[116] = 50;
+	connect(SPREADER, {});
+	taskTotals.client_left(SPREADER);
+	implements.erase(SPREADER);
+	ASSERT_TRUE(sent.empty()) << "still starting";
+
+	run(2000);
+	EXPECT_EQ(50, total(SPRAYER, 116));
+	const std::vector<DeviceAllocation> &allocations = last_task().periods.back().allocations;
+	ASSERT_EQ(2u, allocations.size());
+	EXPECT_TRUE(allocations[0].stop.empty());
+	EXPECT_FALSE(allocations[1].stop.empty());
+}
+
+TEST_F(TaskTotalsTest, ImplementsThatConnectAfterTheFieldClosedCountForTheNextOne)
+{
+	connect(SPRAYER, { { 116, false } });
+	open_field("North");
+	taskTotals.set_open_field("");
+	connect(SPREADER, { { 119, false } });
+	implements[SPREADER].totals[119] = 700;
+	taskTotals.on_value(SPREADER, 1, 119, 700);
+	run(STEP_MS);
+	connect(SEEDER, { { 271, false } });
+	implements[SEEDER].totals[271] = 800;
+	taskTotals.on_value(SEEDER, 1, 271, 800);
+	run(CLOSE_MS);
+
+	ASSERT_FALSE(taskTotals.shown_task()->running);
+	EXPECT_EQ(1u, last_task().periods.back().allocations.size());
+	EXPECT_FALSE(total(SPREADER, 119).has_value()) << "connected before the next update";
+	EXPECT_FALSE(total(SEEDER, 271).has_value()) << "connected while closing";
+	EXPECT_TRUE(times_sent(119).empty() && times_sent(271).empty()) << "asking them would only hold up the next field";
+
+	open_field("South");
+	EXPECT_EQ(700, total(SPREADER, 119));
+	EXPECT_EQ(800, total(SEEDER, 271));
+	EXPECT_EQ(3u, last_task().periods.back().allocations.size());
+}
+
+TEST_F(TaskTotalsTest, AnEarlierImplementBackAfterTheFieldClosedKeepsItsTotal)
+{
+	connect(SPRAYER, { { 116, true } });
+	close_field_at(116, 700);
+	taskTotals.client_left(SPRAYER);
+	open_field("North");
+	taskTotals.set_open_field("");
+	run(STEP_MS);
+	connect(SPRAYER, { { 116, true } });
+	sent.clear();
+	run(CLOSE_MS);
+
+	ASSERT_FALSE(taskTotals.shown_task()->running);
+	EXPECT_EQ(700, total(SPRAYER, 116));
+	EXPECT_TRUE(sent.empty()) << "asking it would only hold up the next field";
+}
+
+TEST_F(TaskTotalsTest, AFieldClosedAndReopenedWhileItsTaskStartsGetsANewPeriod)
+{
+	taskTotals.set_open_field("North");
+	run(TaskTotals::STATUS_SENT_MS + STEP_MS);
+	ASSERT_TRUE(sent.empty()) << "still starting";
+	taskTotals.set_open_field("");
+	connect(SPREADER, { { 119, false } });
+	implements[SPREADER].totals[119] = 700;
+	taskTotals.set_open_field("North");
+	run(5000);
+
+	ASSERT_EQ(1u, taskTotals.get_store().tasks.size());
+	const std::vector<TaskPeriod> &periods = last_task().periods;
+	ASSERT_EQ(2u, periods.size());
+	EXPECT_FALSE(periods[0].stop.empty());
+	EXPECT_TRUE(periods[0].allocations.empty());
+	EXPECT_TRUE(periods[1].stop.empty());
+	EXPECT_EQ(1u, periods[1].allocations.size());
+	EXPECT_EQ(700, total(SPREADER, 119));
 }
 
 TEST_F(TaskTotalsTest, NotSettableValuesAreFlagged)

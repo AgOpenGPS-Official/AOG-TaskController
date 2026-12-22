@@ -3047,6 +3047,12 @@ std::optional<ShownTask> MyTCServer::shown_task() const
 	return taskTotals.shown_task();
 }
 
+std::optional<std::string> MyTCServer::interrupted_field() const
+{
+	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
+	return taskTotals.interrupted_field();
+}
+
 bool MyTCServer::set_task_finished(std::size_t index, bool finished)
 {
 	std::lock_guard<std::recursive_mutex> lock(clientsMutex);

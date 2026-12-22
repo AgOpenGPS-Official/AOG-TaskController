@@ -525,6 +525,8 @@ public:
 
 	/// @brief See TaskTotals::shown_task()
 	std::optional<ShownTask> shown_task() const;
+	/// @brief See TaskTotals::interrupted_field()
+	std::optional<std::string> interrupted_field() const;
 	/// @brief See TaskTotals::set_task_finished()
 	bool set_task_finished(std::size_t index, bool finished);
 	/// @brief See TaskTotals::read_times()

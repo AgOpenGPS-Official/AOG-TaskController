@@ -3289,6 +3289,10 @@ TEST_F(TotalsImplement, TotalsFollowTheField)
 	tc->set_open_field("");
 	pump(1500);
 	EXPECT_EQ(1234, stored_116()) << "the total at the end of the field";
+	const TaskPeriod period = tc->get_task_store().tasks.front().periods.front();
+	ASSERT_EQ(1u, period.allocations.size());
+	EXPECT_EQ(0u, period.allocations[0].device);
+	EXPECT_EQ(period.stop, period.allocations[0].stop);
 
 	set_implement_state(BOOM_ELEMENT_NUMBER, 116, 0);
 	tc->set_open_field("North");
@@ -3298,6 +3302,22 @@ TEST_F(TotalsImplement, TotalsFollowTheField)
 	{
 		EXPECT_NE(271, command.ddi) << "a total that can't be set is never commanded";
 	}
+}
+
+TEST_F(TotalsImplement, AnImplementThatLeavesEndsItsAllocation)
+{
+	tc->set_open_field("North");
+	pump(1500);
+	TaskPeriod period = tc->get_task_store().tasks.front().periods.front();
+	ASSERT_EQ(1u, period.allocations.size());
+	EXPECT_TRUE(period.allocations[0].stop.empty());
+
+	const auto partnerCF = tc->get_clients().begin()->first;
+	tc->on_client_timeout(partnerCF);
+	period = tc->get_task_store().tasks.front().periods.front();
+	ASSERT_EQ(1u, period.allocations.size());
+	EXPECT_FALSE(period.allocations[0].stop.empty());
+	EXPECT_TRUE(period.stop.empty());
 }
 
 // A late main loop: the bit changed, but the stack has not sent the status yet, so no final request may go out.

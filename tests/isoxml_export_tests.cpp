@@ -7,6 +7,7 @@
 #include <gtest/gtest.h>
 
 constexpr std::uint64_t SPRAYER_NAME = 0xA00C8400073FFFC7;
+constexpr std::uint64_t SPREADER_NAME = 0xA00C8400073FFFC8;
 
 class IsoxmlExportTest : public testing::Test
 {
@@ -34,9 +35,10 @@ protected:
 	{
 		TaskStore store;
 		store.devices.push_back({ SPRAYER_NAME, "31303054534554", "<DVC/>\n" });
-		store.tasks.push_back({ "North 40", false, { { "2026-12-10T08:10:00", "2026-12-10T12:04:23", { { 0, 1, 116, 123400 } } } } });
+		store.devices.push_back({ SPREADER_NAME, "31303054534554", "<DVC/>\n" });
+		store.tasks.push_back({ "North 40", false, { { "2026-12-10T08:10:00", "2026-12-10T12:04:23", { { 0, 1, 116, 123400 }, { 1, 1, 117, 5600 } }, { { 0, "2026-12-10T08:10:00", "2026-12-10T12:04:23" }, { 1, "2026-12-10T08:10:00", "2026-12-10T09:30:00" }, { 1, "2026-12-10T10:00:00", "2026-12-10T12:04:23" } } } } });
 		store.tasks.push_back({ "South", true, { { "2026-12-10T13:00:00", "2026-12-10T15:30:00", {} } } });
-		store.tasks.push_back({ "East", false, { { "2026-12-11T08:00:00", "", {} } } });
+		store.tasks.push_back({ "East", false, { { "2026-12-11T08:00:00", "", {}, { { 0, "2026-12-11T08:00:00", "" } } } } });
 		return store;
 	}
 
@@ -95,9 +97,20 @@ TEST_F(IsoxmlExportTest, TasksHoldTheirPeriodsAndTotals)
 	  "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
 	  "<ISO11783_TaskData VersionMajor=\"3\" VersionMinor=\"3\" ManagementSoftwareManufacturer=\"AgOpenGPS\" ManagementSoftwareVersion=\"1.2.3\" TaskControllerManufacturer=\"AgOpenGPS\" TaskControllerVersion=\"1.2.3\" DataTransferOrigin=\"2\">\n"
 	  "<DVC/>\n"
+	  "<DVC/>\n"
 	  "<TSK A=\"TSK-1\" B=\"North 40\" G=\"3\">\n"
+	  "<DAN A=\"A00C8400073FFFC7\" C=\"DVC-1\">\n"
+	  "<ASP A=\"2026-12-10T08:10:00\" B=\"2026-12-10T12:04:23\" D=\"4\"/>\n"
+	  "</DAN>\n"
+	  "<DAN A=\"A00C8400073FFFC8\" C=\"DVC-2\">\n"
+	  "<ASP A=\"2026-12-10T08:10:00\" B=\"2026-12-10T09:30:00\" D=\"4\"/>\n"
+	  "</DAN>\n"
+	  "<DAN A=\"A00C8400073FFFC8\" C=\"DVC-2\">\n"
+	  "<ASP A=\"2026-12-10T10:00:00\" B=\"2026-12-10T12:04:23\" D=\"4\"/>\n"
+	  "</DAN>\n"
 	  "<TIM A=\"2026-12-10T08:10:00\" B=\"2026-12-10T12:04:23\" D=\"4\">\n"
 	  "<DLV A=\"0074\" B=\"123400\" C=\"DET-10001\"/>\n"
+	  "<DLV A=\"0075\" B=\"5600\" C=\"DET-20001\"/>\n"
 	  "</TIM>\n"
 	  "</TSK>\n"
 	  "<TSK A=\"TSK-2\" B=\"South\" G=\"4\">\n"
@@ -105,6 +118,9 @@ TEST_F(IsoxmlExportTest, TasksHoldTheirPeriodsAndTotals)
 	  "</TIM>\n"
 	  "</TSK>\n"
 	  "<TSK A=\"TSK-3\" B=\"East\" G=\"2\">\n"
+	  "<DAN A=\"A00C8400073FFFC7\" C=\"DVC-1\">\n"
+	  "<ASP A=\"2026-12-11T08:00:00\" D=\"4\"/>\n"
+	  "</DAN>\n"
 	  "<TIM A=\"2026-12-11T08:00:00\" D=\"4\">\n"
 	  "</TIM>\n"
 	  "</TSK>\n"
