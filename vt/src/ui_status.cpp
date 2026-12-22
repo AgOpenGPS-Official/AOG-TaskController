@@ -29,7 +29,7 @@ namespace
 		return std::to_string(cm) + " cm " + (raw > 0 ? "left" : "right") + " of line";
 	}
 
-	std::string mismatch_problem(const std::vector<SectionView> &sections)
+	std::string mismatch_problem(const std::vector<SectionView> &sections, bool developerMode)
 	{
 		std::optional<SectionView> kind;
 		std::vector<std::size_t> numbers;
@@ -60,7 +60,12 @@ namespace
 		{
 			line1 = std::to_string(numbers.size()) + (shouldBeOn ? " sections report off, but" : " sections report on, but");
 		}
-		return line1 + "\nAgOpenGPS asks for " + (1 == numbers.size() ? "it" : "them") + (shouldBeOn ? " on" : " off") + ". Check\nthe implement's section switches.";
+		const std::string target = std::string(1 == numbers.size() ? "it" : "them") + (shouldBeOn ? " on" : " off");
+		if (developerMode)
+		{
+			return line1 + "\nthe task controller asks for\n" + target + ". Check the implement's\nsection switches.\nSee the Devices page.";
+		}
+		return line1 + "\nAgOpenGPS asks for " + target + ". Check\nthe implement's section switches.\nSee the Devices page.";
 	}
 } // namespace
 
@@ -70,6 +75,8 @@ UiStatus compute_ui_status(const UiInputs &in)
 	const bool connected = in.aogSilentMs && *in.aogSilentMs < AOG_CONNECTED_MS;
 	const bool lost = in.aogSilentMs && !connected;
 	const bool ignored = !connected && !in.aogIgnoredSender.empty();
+	// Developer mode ignores AOG, so losing it is no fault
+	const bool lostAlarm = !in.developerMode && lost;
 
 	std::size_t mismatched = 0;
 	std::optional<std::size_t> firstMismatch;
@@ -82,14 +89,14 @@ UiStatus compute_ui_status(const UiInputs &in)
 			++mismatched;
 			firstMismatch = firstMismatch.value_or(i);
 		}
-		if (SectionView::On == view || SectionView::ShouldBeOff == view)
+		if (SectionView::On == view || SectionView::ShouldBeOff == view || SectionView::Manual == view)
 		{
 			++reportedOn;
 		}
 	}
 	reportedOn += in.reportedOnBeyondBars;
 	out.sectionsReportedOn = static_cast<std::uint8_t>(reportedOn);
-	out.alarm = lost && in.sectionControlOn && reportedOn > 0;
+	out.alarm = lostAlarm && in.sectionControlOn && reportedOn > 0;
 
 	if (connected)
 	{
@@ -134,6 +141,10 @@ UiStatus compute_ui_status(const UiInputs &in)
 	{
 		out.sectionControl = { "Off", UiColour::Grey };
 	}
+	else if (in.developerMode)
+	{
+		out.sectionControl = { "On", UiColour::Green };
+	}
 	else if (!connected && reportedOn > 0)
 	{
 		out.sectionControl = { "On, last state held", UiColour::Amber };
@@ -168,6 +179,23 @@ UiStatus compute_ui_status(const UiInputs &in)
 		out.field = { "None open", UiColour::Grey };
 	}
 
+	if (in.workingWithoutTask)
+	{
+		out.task = { "None, work not recorded", UiColour::Amber };
+	}
+	else if (in.taskRunning)
+	{
+		out.task = { "Running", UiColour::Green };
+	}
+	else if (in.sectionDemandArriving && !in.aogSendsFieldName)
+	{
+		out.task = { "Not recorded", UiColour::Grey };
+	}
+	else
+	{
+		out.task = { "None running", UiColour::Grey };
+	}
+
 	if (!connected || !in.xteRaw)
 	{
 		out.guidance = { "Unknown", UiColour::Grey };
@@ -195,14 +223,20 @@ UiStatus compute_ui_status(const UiInputs &in)
 		out.sectionsOn.colour = mismatched > 0 ? UiColour::Red : (reportedOn > 0 ? UiColour::Green : UiColour::Grey);
 	}
 
-	const bool anyRed = UiColour::Red == out.aog.colour || UiColour::Red == out.sectionControl.colour || UiColour::Red == out.sectionsOn.colour;
-	if (anyRed || in.workingWithoutDemand || !in.tcAddressOk || in.tecuClaimFailed)
+	const bool anyRed = (!in.developerMode && UiColour::Red == out.aog.colour) || UiColour::Red == out.sectionControl.colour || UiColour::Red == out.sectionsOn.colour;
+	const bool fault = anyRed || in.workingWithoutDemand || !in.tcAddressOk || in.tecuClaimFailed;
+	if (in.developerMode)
+	{
+		// Named even on a fault: on a 16-colour VT the navy bar can look like the normal dark one
+		out.header = { "Developer", fault ? UiColour::Red : UiColour::Amber };
+	}
+	else if (fault)
 	{
 		out.header = { "Problem", UiColour::Red };
 	}
-	else if (in.testSpeedMmPerS > 0)
+	else if (in.workingWithoutTask)
 	{
-		out.header = { "Test speed", UiColour::Amber };
+		out.header = { "No task", UiColour::Amber };
 	}
 	else if (in.sectionControlOn && connected && reportedOn > 0)
 	{
@@ -219,40 +253,57 @@ UiStatus compute_ui_status(const UiInputs &in)
 
 	if (!in.tcAddressOk)
 	{
-		out.problem = "This task controller could not\nclaim address 247. Another device\nmay use it.";
+		out.problem = "This task controller could not\nclaim address 247. Another device\nmay use it.\nSee the Devices page.";
 	}
-	else if (lost && reportedOn > 0)
+	else if (lostAlarm && reportedOn > 0)
 	{
 		out.problem = "AgOpenGPS stopped sending.\nImplement reports " + std::to_string(reportedOn) + (1 == reportedOn ? " section on." : " sections on.") + "\nCheck AgIO and the cable.";
 	}
 	else if (mismatched > 0)
 	{
-		out.problem = mismatch_problem(in.sections);
+		out.problem = mismatch_problem(in.sections, in.developerMode);
+	}
+	else if (in.workingWithoutDemand && connected && !in.sectionDemandArriving)
+	{
+		out.problem = "The implement is working, but\nno field is open in AgOpenGPS.\nThe work is not recorded.";
 	}
 	else if (in.workingWithoutDemand)
 	{
 		out.problem = "The implement is working, but\nAgOpenGPS asks for no sections.\nIs section Auto on in AgOpenGPS?";
 	}
-	else if (ignored)
+	else if (!in.developerMode && ignored)
 	{
 		out.problem = "AgOpenGPS is on another subnet.\nSent from: " + in.aogIgnoredSender + "\nListening on: " + in.aogSubnet + ".x\nSet the subnet in AgIO.";
 	}
-	else if (lost && !in.pcOnAogSubnet)
+	else if (lostAlarm && !in.pcOnAogSubnet)
 	{
 		out.problem = in.pcAddress.empty() ? "AgOpenGPS stopped sending.\nThis PC has no network address.\nCheck the cable and the subnet\nin AgIO." : "AgOpenGPS stopped sending.\nThis PC is " + in.pcAddress + ", not\non " + in.aogSubnet + ".x. Check the\ncable and the subnet in AgIO.";
 	}
-	else if (lost)
+	else if (lostAlarm)
 	{
 		out.problem = "AgOpenGPS stopped sending.\nCheck AgIO and the network cable.";
 	}
 	else if (in.tecuClaimFailed)
 	{
-		out.problem = "The Tractor ECU could not claim\naddress 240. Implements get no\nspeed from this task controller.";
+		out.problem = "The Tractor ECU could not claim\naddress 240. Implements get no\nspeed from this task controller.\nSee the Devices page.";
 	}
 
 	if (out.problem.empty())
 	{
-		if (!connected)
+		if (in.developerMode && in.implementPresent && !in.sectionControlOn)
+		{
+			out.homeHint = "Developer mode: section control is off,\nthe implement's own switches decide.";
+		}
+		else if (in.developerMode && in.implementPresent && !in.anySectionAsked)
+		{
+			out.homeHint = "Developer mode: the task controller asks\nfor no sections. Tap one on the Sections page.";
+		}
+		else if (in.developerMode)
+		{
+			out.homeHint = "Developer mode: AgOpenGPS sections\nand speed are ignored.";
+			out.sectionsHint = "Developer mode: tap a section to switch it.";
+		}
+		else if (!connected)
 		{
 			if (in.pcOnAogSubnet)
 			{
@@ -263,27 +314,44 @@ UiStatus compute_ui_status(const UiInputs &in)
 				out.homeHint = in.pcAddress.empty() ? "This PC has no network address.\nCheck the network cable and the subnet in AgIO." : "This PC is " + in.pcAddress + ", not on " + in.aogSubnet + ".x.\nCheck the network cable and the subnet in AgIO.";
 			}
 		}
+		else if (in.implementPresent && in.workingWithoutTask)
+		{
+			out.homeHint = "The implement is working, but no task is running.\nOpen a field in AgOpenGPS to record the work.";
+		}
+		else if (!in.interruptedField.empty())
+		{
+			out.homeHint = "Task \"" + shorten(to_latin1(in.interruptedField), 32) + "\" was interrupted.\nOpen it in AgOpenGPS, or finish it on the Task page.";
+		}
 		else if (!in.implementPresent)
 		{
 			out.homeHint = "Waiting for an implement to connect.";
 		}
 		else if (!in.sectionControlOn)
 		{
-			out.homeHint = "Turn section control on in AgOpenGPS.";
+			out.homeHint = "Section control is off: the implement's own\nswitches decide. Turn it on in AgOpenGPS.";
 		}
 		else if (!in.sectionDemandArriving)
 		{
 			out.homeHint = "Open a field in AgOpenGPS to start.";
 		}
+		else if (!in.anySectionAsked && 0 == reportedOn)
+		{
+			out.homeHint = "Sections are off: AgOpenGPS asks for none\n(slow, reversing or already covered).";
+		}
 		else
 		{
 			out.homeHint = "Sections follow AgOpenGPS.";
+			out.sectionsHint = "Filled is on, empty is off, as the implement reports.";
+		}
+		if (out.sectionsHint.empty())
+		{
+			out.sectionsHint = out.homeHint;
 		}
 	}
 	return out;
 }
 
-std::vector<SectionView> SectionMismatchTracker::update(const std::vector<bool> &setpointOn, const std::vector<bool> &actualOn, bool checking, std::uint32_t nowMs)
+std::vector<SectionView> SectionMismatchTracker::update(const std::vector<bool> &setpointOn, const std::vector<bool> &actualOn, bool checking, std::uint32_t nowMs, bool sectionControlOn)
 {
 	std::vector<SectionView> views(actualOn.size());
 	if (!checking)
@@ -291,7 +359,7 @@ std::vector<SectionView> SectionMismatchTracker::update(const std::vector<bool> 
 		pairs_.clear();
 		for (std::size_t i = 0; i < actualOn.size(); ++i)
 		{
-			views[i] = actualOn[i] ? SectionView::On : SectionView::Off;
+			views[i] = actualOn[i] ? (sectionControlOn ? SectionView::On : SectionView::Manual) : SectionView::Off;
 		}
 		return views;
 	}
@@ -405,6 +473,17 @@ std::string to_latin1(std::string_view utf8)
 	return out;
 }
 
+std::string shorten(std::string text, std::size_t capacity)
+{
+	if (text.size() > capacity)
+	{
+		const std::size_t dots = std::min<std::size_t>(capacity, 2);
+		text.resize(capacity - dots);
+		text.append(dots, '.');
+	}
+	return text;
+}
+
 std::string format_speed(std::int32_t mmPerS)
 {
 	const long long absolute = std::abs(static_cast<long long>(mmPerS));
@@ -451,26 +530,195 @@ const char *device_class_name(std::uint8_t deviceClass)
 	return deviceClass < NAMES.size() ? NAMES[deviceClass] : NAMES[0];
 }
 
-std::string sections_hint(bool simulate, std::uint64_t forcedOff, std::uint8_t sections)
+namespace
 {
-	if (!simulate)
+	// NAME function codes (ISO 11783-1 Annex B). Codes up to 127 mean the same everywhere;
+	// codes above 127 depend on the industry group and device class: 130 and 134 are only
+	// TC and Tractor ECU in industry group 2 (agriculture), device class 0 (non-specific).
+	constexpr std::uint8_t FUNCTION_VT = 29;
+	constexpr std::uint8_t FUNCTION_TC = 130;
+	constexpr std::uint8_t FUNCTION_TECU = 134;
+	constexpr std::uint8_t INDUSTRY_GROUP_AGRICULTURE = 2;
+	constexpr std::uint8_t DEVICE_CLASS_NON_SPECIFIC = 0;
+
+	bool has_class_0_function(const BusDevice &device, std::uint8_t functionCode)
 	{
-		return "Filled is on, empty is off, as the implement reports.";
+		return functionCode == device.functionCode && INDUSTRY_GROUP_AGRICULTURE == device.industryGroup && DEVICE_CLASS_NON_SPECIFIC == device.deviceClass;
 	}
-	std::string list;
-	std::size_t count = 0;
-	for (std::size_t i = 0; i < std::min<std::size_t>(sections, MAX_UI_SECTIONS); ++i)
+
+	bool is_task_controller(const BusDevice &device)
 	{
-		if (0 != ((forcedOff >> i) & 1U))
+		return has_class_0_function(device, FUNCTION_TC);
+	}
+
+	bool is_tractor_ecu(const BusDevice &device)
+	{
+		return has_class_0_function(device, FUNCTION_TECU);
+	}
+
+	/// The primary TC (ISO 11783-10) and the primary Tractor ECU (ISO 11783-9) have function instance 0
+	bool is_primary(const BusDevice &device)
+	{
+		return 0 == device.functionInstance;
+	}
+
+	DevicePicture class_picture(std::uint8_t deviceClass)
+	{
+		switch (deviceClass)
 		{
-			list += (count++ ? ", " : "") + std::to_string(i + 1);
+			case 1:
+				return DevicePicture::Tractor;
+			case 2:
+			case 3:
+				return DevicePicture::Cultivator;
+			case 4:
+				return DevicePicture::Seeder;
+			case 5:
+				return DevicePicture::Spreader;
+			case 6:
+				return DevicePicture::Sprayer;
+			default:
+				return DevicePicture::Implement;
 		}
 	}
-	if (0 == count)
+
+	std::string address_text(const BusDevice &device)
 	{
-		return "Simulation: tap a section to force it off.";
+		return "Address " + std::to_string(device.address) + " · maker " + std::to_string(device.manufacturer);
 	}
-	static constexpr char TAIL[] = " forced off. Tap again to release.";
-	const std::string text = "Simulation: " + list + TAIL;
-	return text.size() <= SectionsHint_LEN ? text : "Simulation: " + std::to_string(count) + " sections" + TAIL;
+
+	template<typename Is>
+	const BusDevice *primary_of(const std::vector<BusDevice> &devices, Is is)
+	{
+		const auto found = std::find_if(devices.begin(), devices.end(), [&](const BusDevice &device) { return is(device) && is_primary(device); });
+		return found == devices.end() ? nullptr : &*found;
+	}
+} // namespace
+
+std::vector<DeviceRow> device_rows(const DevicesInputs &in)
+{
+	std::vector<DeviceRow> rows;
+	std::vector<BusDevice> others = in.others;
+	std::sort(others.begin(), others.end(), [](const BusDevice &a, const BusDevice &b) { return a.address < b.address; });
+
+	DeviceRow tc{ DevicePicture::TaskController, UiColour::Green, "Task controller", "", "" };
+	tc.lineA = in.tcAddress ? "This program · address " + std::to_string(*in.tcAddress) + " · TC version " + std::to_string(in.tcVersion) : "This program · could not claim an address";
+	const BusDevice *primaryTc = primary_of(others, is_task_controller);
+	if (!in.tcAddress)
+	{
+		tc.colour = UiColour::Red;
+		tc.lineB = "Not primary";
+	}
+	else if (0 == in.tcFunctionInstance)
+	{
+		if (primaryTc)
+		{
+			// Our TC is always number 1, and other TCs come as number 1 from the factory too
+			tc.colour = UiColour::Red;
+			tc.lineB = "TC number 1 is also used by maker " + std::to_string(primaryTc->manufacturer) + " at " + std::to_string(primaryTc->address);
+		}
+		else
+		{
+			tc.lineB = "Primary task controller";
+		}
+	}
+	else
+	{
+		tc.colour = UiColour::Red;
+		tc.lineB = primaryTc ? "Not primary: TC number 1 is maker " + std::to_string(primaryTc->manufacturer) + " at " + std::to_string(primaryTc->address) : "Not primary: it is TC number " + std::to_string(in.tcFunctionInstance + 1);
+	}
+	rows.push_back(tc);
+
+	DeviceRow tecu{ DevicePicture::Tractor, UiColour::Green, "Tractor ECU", "", "" };
+	const BusDevice *primaryTecu = primary_of(others, is_tractor_ecu);
+	switch (in.tecu)
+	{
+		case OwnTecu::Running:
+			tecu.lineA = "This program · address " + std::to_string(PRIMARY_TECU_ADDRESS);
+			break;
+		case OwnTecu::TurnedOff:
+			tecu.colour = UiColour::Grey;
+			tecu.lineA = "This program: turned off in Settings";
+			break;
+		case OwnTecu::ClaimFailed:
+			tecu.colour = UiColour::Red;
+			tecu.lineA = "This program: could not claim address " + std::to_string(PRIMARY_TECU_ADDRESS);
+			break;
+		case OwnTecu::LostAddress:
+			tecu.colour = UiColour::Red;
+			tecu.lineA = "This program: lost address " + std::to_string(PRIMARY_TECU_ADDRESS) + " to another ECU";
+			break;
+	}
+	if (OwnTecu::Running == in.tecu)
+	{
+		tecu.lineB = "Primary Tractor ECU · sends " + in.speedText;
+	}
+	else if (primaryTecu)
+	{
+		tecu.lineB = "Primary: maker " + std::to_string(primaryTecu->manufacturer) + " at address " + std::to_string(primaryTecu->address);
+	}
+	else
+	{
+		tecu.lineB = "No primary Tractor ECU on the bus";
+	}
+	rows.push_back(tecu);
+
+	std::vector<ImplementEntry> implements = in.implements;
+	std::sort(implements.begin(), implements.end(), [](const ImplementEntry &a, const ImplementEntry &b) { return a.address < b.address; });
+	for (const auto &implement : implements)
+	{
+		DeviceRow row{ class_picture(implement.deviceClass), implement.fault.empty() ? UiColour::Green : UiColour::Red, implement.name, "", "" };
+		row.lineA = (implement.fault.empty() ? std::string("Connected to this task controller") : implement.fault) + " · address " + std::to_string(implement.address);
+		row.lineB = std::string(device_class_name(implement.deviceClass)) + " · " + std::to_string(implement.sections) + (1 == implement.sections ? " section" : " sections") + (implement.software.empty() ? "" : " · software " + implement.software);
+		rows.push_back(row);
+	}
+
+	if (in.vtAddress)
+	{
+		rows.push_back({ DevicePicture::Terminal, UiColour::Green, "Virtual terminal", "Address " + std::to_string(*in.vtAddress) + " · VT version " + in.vtVersion, in.vtScreen });
+	}
+
+	const auto isImplement = [&](std::uint8_t address) {
+		return std::any_of(implements.begin(), implements.end(), [&](const ImplementEntry &implement) { return implement.address == address; });
+	};
+	for (const auto &device : others)
+	{
+		if (is_task_controller(device))
+		{
+			const bool primary = is_primary(device);
+			rows.push_back({ DevicePicture::TaskController, primary ? UiColour::Amber : UiColour::Grey, "Other task controller", address_text(device) + " · TC number " + std::to_string(device.functionInstance + 1), primary ? "Primary task controller" : "Not primary" });
+		}
+	}
+	for (const auto &device : others)
+	{
+		if (is_tractor_ecu(device))
+		{
+			rows.push_back({ DevicePicture::Tractor, UiColour::Grey, "Other Tractor ECU", address_text(device) + " · instance " + std::to_string(device.functionInstance), is_primary(device) ? "Primary Tractor ECU" : "Not primary" });
+		}
+	}
+	for (const auto &device : others)
+	{
+		if (FUNCTION_VT == device.functionCode && in.vtAddress != device.address)
+		{
+			rows.push_back({ DevicePicture::Terminal, UiColour::Grey, "Other virtual terminal", address_text(device) + " · VT number " + std::to_string(device.functionInstance + 1), "Not used by this task controller" });
+		}
+	}
+	for (const auto &device : others)
+	{
+		if (!is_task_controller(device) && !is_tractor_ecu(device) && FUNCTION_VT != device.functionCode && !isImplement(device.address))
+		{
+			rows.push_back({ class_picture(device.deviceClass), UiColour::Grey, device_class_name(device.deviceClass), address_text(device) + " · function " + std::to_string(device.functionCode), "Not connected to this task controller" });
+		}
+	}
+	return rows;
+}
+
+std::size_t device_page_count(std::size_t rows)
+{
+	return std::max<std::size_t>(1, (rows + DEVICE_ROWS_PER_PAGE - 1) / DEVICE_ROWS_PER_PAGE);
+}
+
+std::string devices_title(std::size_t page, std::size_t pages)
+{
+	return pages > 1 ? "Devices " + std::to_string(page + 1) + "/" + std::to_string(pages) : "Devices";
 }

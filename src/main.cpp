@@ -124,6 +124,8 @@ enum class CANAdapter
 	ADAPTER_RUSOKU_TOUCAN,
 	ADAPTER_SYS_TEC_USB2CAN,
 	ADAPTER_CANDLELIGHT,
+	ADAPTER_PROEMION_CANLINK,
+	ADAPTER_KVASER_CANLIB,
 	ADAPTER_SOCKETCAN,
 	ADAPTER_ISOBRIDGE,
 };
@@ -162,11 +164,6 @@ public:
 		return fileLogging;
 	}
 
-	bool is_simulating() const
-	{
-		return simulate;
-	}
-
 private:
 	bool parse_option(std::string option)
 	{
@@ -176,11 +173,10 @@ private:
 			std::cout << "Options:\n";
 			std::cout << "  --help\t\tShow this help message\n";
 			std::cout << "  --version\t\tShow the version of the application\n";
-			std::cout << "  --can_adapter=<driver>\tSelect the CAN driver (peak-pcan, innomaker-usb2can, rusoku-toucan, sys-tec-usb2can, candlelight, socketcan, isobridge)\n";
-			std::cout << "  --can_channel=<channel>\tSelect the CAN channel (numeric, or interface name e.g. can0 for socketcan, or the Teensy IPv4 address for isobridge)\n";
+			std::cout << "  --can_adapter=<driver>\tSelect the CAN driver (peak-pcan, innomaker-usb2can, rusoku-toucan, sys-tec-usb2can, candlelight, proemion, kvaser, socketcan, isobridge)\n";
+			std::cout << "  --can_channel=<channel>\tSelect the CAN channel (numeric, interface name e.g. can0 for socketcan, IP address[:port] for proemion, or the Teensy IPv4 address for isobridge)\n";
 			std::cout << "  --log_level=<level>\tSet the log level (debug, info, warning, error, critical)\n";
 			std::cout << "  --log2file\t\tLog to file\n";
-			std::cout << "  --simulate\t\tShow test speed and section taps on the VT. The test speed is sent on the bus as real speed and a section tap holds that section off on the implement.\n";
 			std::exit(0);
 		}
 		else if ("--version" == option)
@@ -191,10 +187,6 @@ private:
 		else if ("--log2file" == option)
 		{
 			fileLogging = true;
-		}
-		else if ("--simulate" == option)
-		{
-			simulate = true;
 		}
 		else
 		{
@@ -222,6 +214,8 @@ private:
 				{ "sys-tec-usb2can", CANAdapter::ADAPTER_SYS_TEC_USB2CAN },
 				{ "candlelight", CANAdapter::ADAPTER_CANDLELIGHT },
 				{ "gs_usb", CANAdapter::ADAPTER_CANDLELIGHT },
+				{ "proemion", CANAdapter::ADAPTER_PROEMION_CANLINK },
+				{ "kvaser", CANAdapter::ADAPTER_KVASER_CANLIB },
 				{ "socketcan", CANAdapter::ADAPTER_SOCKETCAN },
 				{ "isobridge", CANAdapter::ADAPTER_ISOBRIDGE },
 			};
@@ -279,7 +273,6 @@ private:
 	CANAdapter canAdapter = CANAdapter::NONE;
 	std::string canChannel;
 	bool fileLogging = false;
-	bool simulate = false;
 };
 
 static std::shared_ptr<isobus::CANHardwarePlugin> create_can_driver(const ArgumentProcessor &args)
@@ -322,6 +315,28 @@ static std::shared_ptr<isobus::CANHardwarePlugin> create_can_driver(const Argume
 			return std::make_shared<isobus::CandleLightWindowsPlugin>(static_cast<std::uint8_t>(std::max(adapterNumber, 1) - 1));
 		}
 #endif
+#if defined(ISOBUS_PROEMIONCANLINK_AVAILABLE)
+		case CANAdapter::ADAPTER_PROEMION_CANLINK:
+		{
+			// Proemion Byte Command Protocol over TCP. The channel is the device's IP[:port] or host name
+			if (args.get_can_channel().empty())
+			{
+				std::cout << "The proemion adapter needs --can_channel=<ip-address>[:port]" << std::endl;
+				return nullptr;
+			}
+			return std::make_shared<isobus::ProemionCANLinkInterface>(args.get_can_channel());
+		}
+#endif
+#if defined(ISOBUS_WINDOWSKVASERCANLIB_AVAILABLE)
+		case CANAdapter::ADAPTER_KVASER_CANLIB:
+		{
+			// Kvaser CANlib, which comes with the Kvaser driver. The channel counts from 1 like the other
+			// adapters, so channel 1 is CANlib channel 0
+			const std::string channel = args.get_can_channel();
+			const int channelNumber = channel.empty() ? 1 : std::stoi(channel);
+			return std::make_shared<isobus::KvaserCANlibWindowsPlugin>(std::max(channelNumber, 1) - 1);
+		}
+#endif
 #if defined(ISOBUS_SOCKETCAN_AVAILABLE)
 		case CANAdapter::ADAPTER_SOCKETCAN:
 		{
@@ -345,8 +360,7 @@ static std::shared_ptr<isobus::CANHardwarePlugin> create_can_driver(const Argume
 // Process command-line arguments, set up logging, and create the CAN driver.
 // Returns nullptr on argument-error or driver-creation failure. Note that
 // --help / --version cause the process to exit() inside argument parsing.
-// Sets simulate from --simulate.
-static std::shared_ptr<isobus::CANHardwarePlugin> prepare_application(const std::vector<std::string> &arguments, bool &simulate)
+static std::shared_ptr<isobus::CANHardwarePlugin> prepare_application(const std::vector<std::string> &arguments)
 {
 	ArgumentProcessor argumentProcessor(arguments);
 	bool argumentsProcessed = argumentProcessor.process();
@@ -372,13 +386,12 @@ static std::shared_ptr<isobus::CANHardwarePlugin> prepare_application(const std:
 		return nullptr;
 	}
 
-	simulate = argumentProcessor.is_simulating();
 	return create_can_driver(argumentProcessor);
 }
 
-static int run_application_loop(std::shared_ptr<isobus::CANHardwarePlugin> canDriver, bool simulate)
+static int run_application_loop(std::shared_ptr<isobus::CANHardwarePlugin> canDriver)
 {
-	Application app(canDriver, simulate);
+	Application app(canDriver);
 	try
 	{
 		if (!app.initialize())
@@ -454,8 +467,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
 	}
 
 	auto arguments = ParseCommandLine(lpCmdLine);
-	bool simulate = false;
-	auto canDriver = prepare_application(arguments, simulate);
+	auto canDriver = prepare_application(arguments);
 	if (!canDriver)
 	{
 		return -1;
@@ -477,7 +489,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
 	ShowWindow(hwnd, SW_SHOWMINNOACTIVE); // Little hack: Keep the window hidden, but still allows AOG (or other applications) to gracefully close it
 
 	request_1ms_timer();
-	const int result = run_application_loop(canDriver, simulate);
+	const int result = run_application_loop(canDriver);
 	timeEndPeriod(1);
 	return result;
 }
@@ -491,12 +503,11 @@ int main(int argc, char **argv)
 	std::signal(SIGPIPE, SIG_IGN);
 
 	auto arguments = ParseCommandLine(argc, argv);
-	bool simulate = false;
-	auto canDriver = prepare_application(arguments, simulate);
+	auto canDriver = prepare_application(arguments);
 	if (!canDriver)
 	{
 		return -1;
 	}
-	return run_application_loop(canDriver, simulate);
+	return run_application_loop(canDriver);
 }
 #endif
