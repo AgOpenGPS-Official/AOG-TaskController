@@ -7,6 +7,7 @@
  * @copyright 2025 Daan Steenbergen
  */
 #include "settings.hpp"
+#include "config_file.hpp"
 #include "logging_utils.hpp"
 
 #include <cstdlib>
@@ -72,6 +73,7 @@ bool Settings::load()
 	vtEnabled = loadBoolean("vtEnabled", DEFAULT_VT_ENABLED);
 	sectionControlOnConnect = loadBoolean("sectionControlOnConnect", DEFAULT_SECTION_CONTROL_ON_CONNECT);
 	sectionControlOnFieldOpen = loadBoolean("sectionControlOnFieldOpen", DEFAULT_SECTION_CONTROL_ON_FIELD_OPEN);
+	announceTcGeo = loadBoolean("announceTcGeo", DEFAULT_ANNOUNCE_TC_GEO);
 
 	if (data.contains("tcVersion"))
 	{
@@ -147,53 +149,12 @@ bool Settings::save() const
 	data["vtEnabled"] = vtEnabled;
 	data["sectionControlOnConnect"] = sectionControlOnConnect;
 	data["sectionControlOnFieldOpen"] = sectionControlOnFieldOpen;
+	data["announceTcGeo"] = announceTcGeo;
 	data["tcVersion"] = tcVersion;
 	data["languageCode"] = languageCode;
 	data["countryCode"] = countryCode;
 
-	const std::filesystem::path settingsPath(get_filename_path("settings.json"));
-	std::filesystem::path temporaryPath = settingsPath;
-	temporaryPath += ".tmp";
-
-	std::ofstream file(temporaryPath, std::ios::out | std::ios::trunc);
-	if (!file.is_open())
-	{
-		return false;
-	}
-
-	file << data.dump(4); // Pretty print
-	file.flush();
-	const bool writeSucceeded = file.good();
-	file.close();
-	if (!writeSucceeded || file.fail())
-	{
-		std::error_code cleanupError;
-		std::filesystem::remove(temporaryPath, cleanupError);
-		return false;
-	}
-
-#if defined(_WIN32)
-	if (!MoveFileExW(
-	      temporaryPath.c_str(),
-	      settingsPath.c_str(),
-	      MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
-	{
-		std::error_code cleanupError;
-		std::filesystem::remove(temporaryPath, cleanupError);
-		return false;
-	}
-#else
-	std::error_code renameError;
-	std::filesystem::rename(temporaryPath, settingsPath, renameError);
-	if (renameError)
-	{
-		std::error_code cleanupError;
-		std::filesystem::remove(temporaryPath, cleanupError);
-		return false;
-	}
-#endif
-
-	return true;
+	return config_file::write(get_filename_path("settings.json"), data.dump(4));
 }
 
 std::array<std::uint8_t, 3> Settings::get_subnet() const
@@ -274,6 +235,17 @@ bool Settings::is_section_control_on_connect() const
 bool Settings::set_section_control_on_connect(bool enabled, bool save)
 {
 	return set_boolean(sectionControlOnConnect, enabled, save);
+}
+
+bool Settings::is_announce_tc_geo() const
+{
+	std::scoped_lock lock(settingsMutex);
+	return announceTcGeo;
+}
+
+bool Settings::set_announce_tc_geo(bool enabled, bool save)
+{
+	return set_boolean(announceTcGeo, enabled, save);
 }
 
 bool Settings::is_section_control_on_field_open() const
@@ -362,6 +334,19 @@ namespace
 	std::filesystem::path get_base_config_dir()
 	{
 #if defined(_WIN32)
+		// XDG_CONFIG_HOME, when set, wins here too, so the tests get a folder of
+		// their own instead of the developer's (Windows itself never sets it).
+		char *xdg = nullptr;
+		std::size_t xdgLength = 0;
+		if ((_dupenv_s(&xdg, &xdgLength, "XDG_CONFIG_HOME") == 0) && (xdg != nullptr))
+		{
+			const std::filesystem::path xdgPath(xdg);
+			free(xdg);
+			if (!xdgPath.empty())
+			{
+				return xdgPath / PROJECT_NAME;
+			}
+		}
 		// Use the same call the original Windows build linked against, so we
 		// don't take a new ole32 dependency. CSIDL_APPDATA == FOLDERID_RoamingAppData.
 		char path[MAX_PATH] = { 0 };

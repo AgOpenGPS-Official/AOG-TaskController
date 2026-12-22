@@ -24,6 +24,32 @@ After installing the desired release of AOG-TaskController, you can run it direc
 
 ![how-to](resources/agopengps-howto.png)
 
+## Supported CAN adapters
+
+AgIO passes the adapter and channel to AOG-TaskController as `--can_adapter=<name> --can_channel=<channel>`. You can also start AOG-TaskController by hand with these options.
+
+| `--can_adapter` | Hardware | `--can_channel` | Platforms |
+| --- | --- | --- | --- |
+| `peak-pcan` | PEAK-System PCAN-USB | Channel number, 1 to 16 | Windows |
+| `innomaker-usb2can` | InnoMaker USB2CAN | Channel number, 1 to 2 | Windows |
+| `rusoku-toucan` | Rusoku TouCAN | Channel number | Windows |
+| `sys-tec-usb2can` | SYS TEC USB-CANmodul | Channel number | Windows |
+| `candlelight` (or `gs_usb`) | candleLight / gs_usb firmware adapters | Adapter number, 1 = the first one found | Windows |
+| `proemion` | Proemion CANlink Wi-Fi CAN devices | The device's IP address or host name, with an optional `:port` | Windows, Linux |
+| `kvaser` | Kvaser CAN interfaces, through the Kvaser driver's CANlib | Channel number, 1 = CANlib channel 0. The Kvaser driver must be installed. | Windows (on Linux, use `socketcan`) |
+| `socketcan` | Any SocketCAN interface | Interface name, default `can0` | Linux |
+
+### Proemion CANlink
+
+The `proemion` adapter talks to a Proemion CANlink device over TCP, so it needs no driver on the PC. The PC and the device must be on the same network, for example the device's own Wi-Fi.
+
+- `--can_channel` is the device's IP address or host name, for example `192.168.1.1`. Without a port, port 30000 is used. To use another port, add it after a colon, for example `192.168.1.1:30002`.
+- AOG-TaskController sets the device's CAN bus to 250 kbit/s, the ISOBUS bit rate, when it connects.
+
+```bash
+AOG-TaskController --can_adapter=proemion --can_channel=192.168.1.1
+```
+
 ## Raising tickets
 
 Open %APPDATA% folder in explorer.
@@ -66,6 +92,7 @@ AOG-TaskController reads its configuration from a `settings.json` file located i
 | `vtEnabled` | `bool` | `true` | Enables the ISOBUS Virtual Terminal UI. |
 | `sectionControlOnConnect` | `bool` | `true` | Switches section control on 2 s after an implement connects, as if AOG's SC button was pressed. |
 | `sectionControlOnFieldOpen` | `bool` | `true` | Switches section control on when AOG opens a field (a new field name, PGN 0xF3; with AOG versions that do not send the field name, section states, PGN 229, starting after a gap of more than 2 s), as if AOG's SC button was pressed. |
+| `announceTcGeo` | `bool` | `false` | Announces TC-GEO without position-based control (TC version option bit 1, and TC-GEO in PGN 64654, no polygon maps): the TC sends the rate setpoints from RateController. Some implements only take rates from a TC that announces it. Takes effect after restart. |
 | `tcVersion` | `integer` | `3` | Task Controller version code, from `0` through `4`; `3` is Second Edition Draft. |
 | `languageCode` | `string` | `"en"` | Two-character language code advertised on ISOBUS. |
 | `countryCode` | `string` | `"US"` | Two-character country code advertised on ISOBUS. |
@@ -87,7 +114,7 @@ AOG-TaskController reads its configuration from a `settings.json` file located i
 
 ### Virtual Terminal compatibility
 
-The VT object pool is embedded in the executable and automatically scales from its authored 480-pixel data mask and 80-pixel softkey designator to the connected terminal. It uses six virtual navigation softkeys. A VT with fewer than six physical keys must support softkey paging.
+The VT object pool is embedded in the executable and automatically scales from its authored 480-pixel data mask and 80-pixel softkey designator to the connected terminal. It uses six virtual navigation softkeys, seven while RateController is connected. A VT with fewer physical keys must support softkey paging. The smallest supported data mask is 400 pixels: on a smaller one, some text is cut off.
 
 The application logs the detected VT version, screen size, softkey dimensions, and virtual/physical softkey counts. If a detected VT does not connect within 30 seconds, check those values and clear the terminal's stored/cached object pools before retrying.
 
@@ -97,12 +124,15 @@ The application logs the detected VT version, screen size, softkey dimensions, a
 - **Maximum Booms:** 1
 - **Maximum Sections:** 64 (supports both individual sections and zone-based control)
 - **Section Control:** Generation 1 (TC-SC) with support for DDI 160/161/290
+- **Track Control:** Level 1 — negotiates the level with the implement (DDI 505/506) and switches its track control on and off (DDI 515) together with AgOpenGPS's Auto command
+- **Totals:** collects each implement's totals per AgOpenGPS field, sets them back when the field is opened again, and exports them as ISOXML in `TASKDATA/TASKDATA.XML` next to `settings.json`. Needs an AgOpenGPS version that sends the field name. To take it to farm management software, close the field, wait about 15 seconds for the final totals, then copy the whole `TASKDATA` folder to the root of a USB stick
 
 ### Guidance data sent to implements
 
 Sent to any implement whose device description declares the DDI as settable.
 
 - **GNSS quality (DDI 514):** AgOpenGPS's GPS fix quality, every 250 ms.
+- **Guidance track (DDI 507-513):** the current track number, the tracks to its left and right, the track spacing, a reference line ID that is unique across fields, and the deviation from the guidance line, every 250 ms while AgOpenGPS has an active track.
 
 ## Contributing
 
