@@ -27,6 +27,7 @@ protected:
 		in.sectionCount = 6;
 		in.sections.assign(6, SectionView::Off);
 		in.sectionControlOn = true;
+		in.anySectionAsked = true;
 		in.aogSubnet = "192.168.5";
 		return in;
 	}
@@ -70,6 +71,7 @@ protected:
 		EXPECT_TRUE(status.aog.text.size() <= RowAogValue_LEN) << label;
 		EXPECT_TRUE(status.sectionControl.text.size() <= RowSectionControlValue_LEN) << label;
 		EXPECT_TRUE(status.field.text.size() <= RowFieldValue_LEN) << label;
+		EXPECT_TRUE(status.task.text.size() <= RowTaskValue_LEN) << label;
 		EXPECT_TRUE(status.guidance.text.size() <= RowGuidanceValue_LEN) << label;
 		EXPECT_TRUE(status.sectionsOn.text.size() <= RowSectionsOnValue_LEN) << label;
 		EXPECT_TRUE(status.header.text.size() <= HeaderStatus_LEN) << label;
@@ -77,6 +79,8 @@ protected:
 		EXPECT_TRUE(status.problem.size() <= ProblemText_LEN) << label;
 		EXPECT_TRUE(lines_fit(status.homeHint, HomeHint_COLS)) << label;
 		EXPECT_TRUE(status.homeHint.size() <= HomeHint_LEN) << label;
+		EXPECT_TRUE(lines_fit(status.sectionsHint, SectionsHint_COLS)) << label;
+		EXPECT_TRUE(status.sectionsHint.size() <= SectionsHint_LEN) << label;
 	}
 };
 
@@ -160,6 +164,27 @@ TEST_F(UiStatusTest, FieldRow)
 	check_row(compute_ui_status(in).field, "Unknown", UiColour::Grey, "never seen");
 }
 
+TEST_F(UiStatusTest, TaskRow)
+{
+	UiInputs in = working_inputs();
+	check_row(compute_ui_status(in).task, "None running", UiColour::Grey, "none");
+	in.taskRunning = true;
+	check_row(compute_ui_status(in).task, "Running", UiColour::Green, "running");
+	in.workingWithoutTask = true;
+	check_row(compute_ui_status(in).task, "None, work not recorded", UiColour::Amber, "unrecorded beats running");
+
+	in = working_inputs();
+	in.aogSendsFieldName = false;
+	check_row(compute_ui_status(in).task, "Not recorded", UiColour::Grey, "older AgOpenGPS");
+	in.taskRunning = true;
+	check_row(compute_ui_status(in).task, "Running", UiColour::Green, "older AgOpenGPS with a task running");
+	expect_texts_fit(in, "task row");
+
+	in = working_inputs();
+	in.workingWithoutTask = true;
+	expect_texts_fit(in, "unrecorded");
+}
+
 TEST_F(UiStatusTest, GuidanceRow)
 {
 	UiInputs in = working_inputs();
@@ -198,16 +223,31 @@ TEST_F(UiStatusTest, SectionsOnRow)
 	check_row(compute_ui_status(in).sectionsOn, "None connected", UiColour::Grey, "no implement");
 }
 
+TEST_F(UiStatusTest, ManualSections)
+{
+	UiInputs in = working_inputs();
+	in.sectionControlOn = false;
+	in.aogSilentMs = 8000;
+	in.sections[0] = SectionView::Manual;
+	in.sections[1] = SectionView::Manual;
+	const UiStatus status = compute_ui_status(in);
+	EXPECT_EQ(2, status.sectionsReportedOn) << "manual sections count as on";
+	check_row(status.sectionsOn, "2 of 6", UiColour::Green, "manual sections are counted");
+	EXPECT_FALSE(status.alarm) << "no alarm with section control off";
+}
+
 TEST_F(UiStatusTest, Header)
 {
 	UiInputs in = working_inputs();
 	check_row(compute_ui_status(in).header, "Ready", UiColour::Green, "ready");
 	in.sections[0] = SectionView::On;
 	check_row(compute_ui_status(in).header, "Working", UiColour::Green, "working");
-	in.testSpeedMmPerS = 2500;
-	check_row(compute_ui_status(in).header, "Test speed", UiColour::Amber, "test speed beats working");
+	in.developerMode = true;
+	check_row(compute_ui_status(in).header, "Developer", UiColour::Amber, "developer beats working");
 	in.aogSilentMs = 8000;
-	check_row(compute_ui_status(in).header, "Problem", UiColour::Red, "problem beats test speed");
+	check_row(compute_ui_status(in).header, "Developer", UiColour::Amber, "AOG lost is no problem in developer mode");
+	in.tecuClaimFailed = true;
+	check_row(compute_ui_status(in).header, "Developer", UiColour::Red, "developer stays named on a problem");
 
 	in = working_inputs();
 	in.sectionControlOn = false;
@@ -229,6 +269,13 @@ TEST_F(UiStatusTest, Header)
 	in.sections[0] = SectionView::On;
 	in.workingWithoutDemand = true;
 	check_row(compute_ui_status(in).header, "Problem", UiColour::Red, "working without demand alone");
+
+	in = working_inputs();
+	in.sections[0] = SectionView::On;
+	in.workingWithoutTask = true;
+	check_row(compute_ui_status(in).header, "No task", UiColour::Amber, "unrecorded alone");
+	in.tecuClaimFailed = true;
+	check_row(compute_ui_status(in).header, "Problem", UiColour::Red, "a fault beats unrecorded");
 }
 
 TEST_F(UiStatusTest, ProblemOrder)
@@ -237,85 +284,196 @@ TEST_F(UiStatusTest, ProblemOrder)
 	EXPECT_EQ("", compute_ui_status(in).problem) << "no problem";
 
 	in.tecuClaimFailed = true;
-	EXPECT_EQ("The Tractor ECU could not claim\naddress 240. Implements get no\nspeed from this task controller.", compute_ui_status(in).problem) << "TECU";
+	EXPECT_EQ("The Tractor ECU could not claim\naddress 240. Implements get no\nspeed from this task controller.\nSee the Devices page.", compute_ui_status(in).problem) << "TECU";
 	in.aogSilentMs = 8000;
 	EXPECT_EQ("AgOpenGPS stopped sending.\nCheck AgIO and the network cable.", compute_ui_status(in).problem) << "lost beats TECU";
 	in.workingWithoutDemand = true;
 	EXPECT_EQ("The implement is working, but\nAgOpenGPS asks for no sections.\nIs section Auto on in AgOpenGPS?", compute_ui_status(in).problem) << "working without demand beats lost";
 	in.sections[2] = SectionView::ShouldBeOn;
-	EXPECT_EQ("Section 3 reports off, but\nAgOpenGPS asks for it on. Check\nthe implement's section switches.", compute_ui_status(in).problem) << "mismatch beats working without demand";
+	EXPECT_EQ("Section 3 reports off, but\nAgOpenGPS asks for it on. Check\nthe implement's section switches.\nSee the Devices page.", compute_ui_status(in).problem) << "mismatch beats working without demand";
 	in.sections[0] = SectionView::On;
 	EXPECT_EQ("AgOpenGPS stopped sending.\nImplement reports 1 section on.\nCheck AgIO and the cable.", compute_ui_status(in).problem) << "lost with a section on beats mismatch";
 	in.sections[1] = SectionView::On;
 	EXPECT_EQ("AgOpenGPS stopped sending.\nImplement reports 2 sections on.\nCheck AgIO and the cable.", compute_ui_status(in).problem) << "lost with two sections on";
 	in.tcAddressOk = false;
-	EXPECT_EQ("This task controller could not\nclaim address 247. Another device\nmay use it.", compute_ui_status(in).problem) << "TC address beats everything";
+	EXPECT_EQ("This task controller could not\nclaim address 247. Another device\nmay use it.\nSee the Devices page.", compute_ui_status(in).problem) << "TC address beats everything";
 
 	in = working_inputs();
 	in.aogSilentMs.reset();
 	EXPECT_EQ("", compute_ui_status(in).problem) << "never seen is not a problem";
 }
 
+TEST_F(UiStatusTest, WorkingWithoutDemandText)
+{
+	UiInputs in = working_inputs();
+	in.workingWithoutDemand = true;
+	EXPECT_EQ("The implement is working, but\nAgOpenGPS asks for no sections.\nIs section Auto on in AgOpenGPS?", compute_ui_status(in).problem) << "field open";
+	expect_texts_fit(in, "field open");
+
+	in.sectionDemandArriving = false;
+	in.fieldName.clear();
+	EXPECT_EQ("The implement is working, but\nno field is open in AgOpenGPS.\nThe work is not recorded.", compute_ui_status(in).problem) << "no field open";
+	expect_texts_fit(in, "no field open");
+}
+
 TEST_F(UiStatusTest, MismatchText)
 {
 	UiInputs in = working_inputs();
 	in.sections[2] = SectionView::ShouldBeOn;
-	EXPECT_EQ("Section 3 reports off, but\nAgOpenGPS asks for it on. Check\nthe implement's section switches.", compute_ui_status(in).problem) << "one section, should be on";
+	EXPECT_EQ("Section 3 reports off, but\nAgOpenGPS asks for it on. Check\nthe implement's section switches.\nSee the Devices page.", compute_ui_status(in).problem) << "one section, should be on";
 
 	in.sections[4] = SectionView::ShouldBeOn;
-	EXPECT_EQ("Sections 3, 5 report off, but\nAgOpenGPS asks for them on. Check\nthe implement's section switches.", compute_ui_status(in).problem) << "two sections";
+	EXPECT_EQ("Sections 3, 5 report off, but\nAgOpenGPS asks for them on. Check\nthe implement's section switches.\nSee the Devices page.", compute_ui_status(in).problem) << "two sections";
 
 	in.sections[0] = SectionView::ShouldBeOn;
 	in.sections[5] = SectionView::ShouldBeOn;
-	EXPECT_EQ("4 sections report off, but\nAgOpenGPS asks for them on. Check\nthe implement's section switches.", compute_ui_status(in).problem) << "four sections";
+	EXPECT_EQ("4 sections report off, but\nAgOpenGPS asks for them on. Check\nthe implement's section switches.\nSee the Devices page.", compute_ui_status(in).problem) << "four sections";
 
 	in = working_inputs();
 	in.sections[0] = SectionView::ShouldBeOn;
 	in.sections[2] = SectionView::ShouldBeOn;
 	in.sections[4] = SectionView::ShouldBeOn;
-	EXPECT_EQ("3 sections report off, but\nAgOpenGPS asks for them on. Check\nthe implement's section switches.", compute_ui_status(in).problem) << "exactly three sections";
+	EXPECT_EQ("3 sections report off, but\nAgOpenGPS asks for them on. Check\nthe implement's section switches.\nSee the Devices page.", compute_ui_status(in).problem) << "exactly three sections";
 
 	in = working_inputs();
 	in.sections[2] = SectionView::ShouldBeOff;
 	in.sections[4] = SectionView::ShouldBeOff;
-	EXPECT_EQ("Sections 3, 5 report on, but\nAgOpenGPS asks for them off. Check\nthe implement's section switches.", compute_ui_status(in).problem) << "two sections, should be off";
+	EXPECT_EQ("Sections 3, 5 report on, but\nAgOpenGPS asks for them off. Check\nthe implement's section switches.\nSee the Devices page.", compute_ui_status(in).problem) << "two sections, should be off";
 
 	in = working_inputs();
 	in.sections[1] = SectionView::ShouldBeOff;
-	EXPECT_EQ("Section 2 reports on, but\nAgOpenGPS asks for it off. Check\nthe implement's section switches.", compute_ui_status(in).problem) << "one section, should be off";
+	EXPECT_EQ("Section 2 reports on, but\nAgOpenGPS asks for it off. Check\nthe implement's section switches.\nSee the Devices page.", compute_ui_status(in).problem) << "one section, should be off";
 	in.sections[0] = SectionView::ShouldBeOn;
-	EXPECT_EQ("Section 1 reports off, but\nAgOpenGPS asks for it on. Check\nthe implement's section switches.", compute_ui_status(in).problem) << "the lowest section picks the kind";
+	EXPECT_EQ("Section 1 reports off, but\nAgOpenGPS asks for it on. Check\nthe implement's section switches.\nSee the Devices page.", compute_ui_status(in).problem) << "the lowest section picks the kind";
+}
+
+TEST_F(UiStatusTest, DeveloperMode)
+{
+	UiInputs in = working_inputs();
+	in.developerMode = true;
+	in.aogSilentMs = 8000;
+	in.sections[0] = SectionView::On;
+	const UiStatus status = compute_ui_status(in);
+	EXPECT_FALSE(status.alarm);
+	EXPECT_EQ("", status.problem);
+	check_row(status.aog, "No data for 8 s", UiColour::Red, "AOG row is unchanged");
+	check_row(status.sectionControl, "On", UiColour::Green, "section control row");
+	EXPECT_EQ("Developer mode: AgOpenGPS sections\nand speed are ignored.", status.homeHint);
+	expect_texts_fit(in, "developer hint");
+
+	in.sections[2] = SectionView::ShouldBeOn;
+	EXPECT_EQ("Section 3 reports off, but\nthe task controller asks for\nit on. Check the implement's\nsection switches.\nSee the Devices page.", compute_ui_status(in).problem);
+	in.sections[4] = SectionView::ShouldBeOn;
+	EXPECT_EQ("Sections 3, 5 report off, but\nthe task controller asks for\nthem on. Check the implement's\nsection switches.\nSee the Devices page.", compute_ui_status(in).problem);
+	expect_texts_fit(in, "developer mismatch");
 }
 
 TEST_F(UiStatusTest, Hint)
 {
+	const std::string none = "Sections are off: AgOpenGPS asks for none\n(slow, reversing or already covered).";
 	UiInputs in = working_inputs();
-	EXPECT_EQ("Sections follow AgOpenGPS.", compute_ui_status(in).homeHint) << "following";
+	UiStatus status = compute_ui_status(in);
+	EXPECT_EQ("Sections follow AgOpenGPS.", status.homeHint) << "following, home";
+	EXPECT_EQ("Filled is on, empty is off, as the implement reports.", status.sectionsHint) << "following, sections";
+
+	in.anySectionAsked = false;
+	status = compute_ui_status(in);
+	EXPECT_EQ(none, status.homeHint) << "none asked, home";
+	EXPECT_EQ(none, status.sectionsHint) << "none asked, sections";
+	in.sections[2] = SectionView::On;
+	status = compute_ui_status(in);
+	EXPECT_EQ("Sections follow AgOpenGPS.", status.homeHint) << "none asked while one still reports on, home";
+	EXPECT_EQ("Filled is on, empty is off, as the implement reports.", status.sectionsHint) << "none asked while one still reports on, sections";
+	in.sections[2] = SectionView::Off;
+	in.anySectionAsked = true;
+
+	const std::string noField = "Open a field in AgOpenGPS to start.";
 	in.sectionDemandArriving = false;
-	EXPECT_EQ("Open a field in AgOpenGPS to start.", compute_ui_status(in).homeHint) << "no PGN 229";
+	status = compute_ui_status(in);
+	EXPECT_EQ(noField, status.homeHint) << "no PGN 229, home";
+	EXPECT_EQ(noField, status.sectionsHint) << "no PGN 229, sections";
+
+	const std::string off = "Section control is off: the implement's own\nswitches decide. Turn it on in AgOpenGPS.";
 	in.sectionControlOn = false;
-	EXPECT_EQ("Turn section control on in AgOpenGPS.", compute_ui_status(in).homeHint) << "section control off";
+	status = compute_ui_status(in);
+	EXPECT_EQ(off, status.homeHint) << "section control off, home";
+	EXPECT_EQ(off, status.sectionsHint) << "section control off, sections";
+
+	const std::string noImplement = "Waiting for an implement to connect.";
 	in.implementPresent = false;
-	EXPECT_EQ("Waiting for an implement to connect.", compute_ui_status(in).homeHint) << "no implement";
+	status = compute_ui_status(in);
+	EXPECT_EQ(noImplement, status.homeHint) << "no implement, home";
+	EXPECT_EQ(noImplement, status.sectionsHint) << "no implement, sections";
+
+	const std::string interrupted = "Task \"North\" was interrupted.\nOpen it in AgOpenGPS, or finish it on the Task page.";
+	in.interruptedField = "North";
+	EXPECT_EQ(interrupted, compute_ui_status(in).homeHint) << "interrupted task, no implement";
+	in.implementPresent = true;
+	EXPECT_EQ(interrupted, compute_ui_status(in).homeHint) << "interrupted task";
+	in.interruptedField = std::string(60, 'N');
+	expect_texts_fit(in, "interrupted task with a long field name");
+
+	const std::string waiting = "Waiting for AgOpenGPS on 192.168.5.x.\nCheck that AgIO is running.";
 	in.aogSilentMs.reset();
-	EXPECT_EQ("Waiting for AgOpenGPS on 192.168.5.x.\nCheck that AgIO is running.", compute_ui_status(in).homeHint) << "never seen";
+	status = compute_ui_status(in);
+	EXPECT_EQ(waiting, status.homeHint) << "never seen, home";
+	EXPECT_EQ(waiting, status.sectionsHint) << "never seen, sections";
+
 	in.aogSilentMs = 8000;
-	EXPECT_EQ("", compute_ui_status(in).homeHint) << "no hint while a problem shows";
+	status = compute_ui_status(in);
+	EXPECT_EQ("", status.homeHint) << "no home hint while a problem shows";
+	EXPECT_EQ("", status.sectionsHint) << "no sections hint while a problem shows";
 }
 
-TEST_F(UiStatusTest, SectionsHintText)
+TEST_F(UiStatusTest, UnrecordedHint)
 {
-	EXPECT_EQ("Filled is on, empty is off, as the implement reports.", sections_hint(false, 0, 6)) << "not simulating";
-	EXPECT_EQ("Filled is on, empty is off, as the implement reports.", sections_hint(false, 0xFF, 6)) << "forced bits are not shown when not simulating";
-	EXPECT_EQ("Simulation: tap a section to force it off.", sections_hint(true, 0, 6)) << "nothing forced";
-	EXPECT_EQ("Simulation: 4, 6 forced off. Tap again to release.", sections_hint(true, 0b101000, 6)) << "two forced";
-	EXPECT_EQ("Simulation: 3 forced off. Tap again to release.", sections_hint(true, 0b100, 6)) << "one forced";
-	EXPECT_EQ("Simulation: tap a section to force it off.", sections_hint(true, 0b1000000, 6)) << "bits above the section count are ignored";
-	EXPECT_EQ("Simulation: 4 forced off. Tap again to release.", sections_hint(true, 0b1001000, 6)) << "only the bits below the section count are listed";
-	EXPECT_EQ("Simulation: 64 sections forced off. Tap again to release.", sections_hint(true, ~0ULL, 64)) << "all 64 forced gives the count";
-	EXPECT_EQ("Simulation: 40 sections forced off. Tap again to release.", sections_hint(true, ~0ULL, 40)) << "40 forced gives the count";
-	EXPECT_EQ("Simulation: tap a section to force it off.", sections_hint(true, 0b101, 0)) << "no sections";
-	EXPECT_TRUE(sections_hint(true, ~0ULL, 64).size() <= SectionsHint_LEN) << "the count form fits";
+	UiInputs in = working_inputs();
+	in.workingWithoutTask = true;
+	const std::string unrecorded = "The implement is working, but no task is running.\nOpen a field in AgOpenGPS to record the work.";
+	EXPECT_EQ(unrecorded, compute_ui_status(in).homeHint);
+	expect_texts_fit(in, "unrecorded hint");
+
+	in.interruptedField = "North";
+	EXPECT_EQ(unrecorded, compute_ui_status(in).homeHint) << "comes before an interrupted task";
+
+	in.interruptedField.clear();
+	in.implementPresent = false;
+	EXPECT_EQ("Waiting for an implement to connect.", compute_ui_status(in).homeHint) << "no implement comes first";
+}
+
+TEST_F(UiStatusTest, DeveloperHint)
+{
+	const std::string off = "Developer mode: section control is off,\nthe implement's own switches decide.";
+	const std::string none = "Developer mode: the task controller asks\nfor no sections. Tap one on the Sections page.";
+	UiInputs in = working_inputs();
+	in.developerMode = true;
+	UiStatus status = compute_ui_status(in);
+	EXPECT_EQ("Developer mode: AgOpenGPS sections\nand speed are ignored.", status.homeHint) << "ignored, home";
+	EXPECT_EQ("Developer mode: tap a section to switch it.", status.sectionsHint) << "tap, sections";
+
+	in.anySectionAsked = false;
+	status = compute_ui_status(in);
+	EXPECT_EQ(none, status.homeHint) << "none asked, home";
+	EXPECT_EQ(none, status.sectionsHint) << "none asked, sections";
+
+	in.sectionControlOn = false;
+	status = compute_ui_status(in);
+	EXPECT_EQ(off, status.homeHint) << "section control off beats none asked, home";
+	EXPECT_EQ(off, status.sectionsHint) << "section control off beats none asked, sections";
+
+	in.implementPresent = false;
+	status = compute_ui_status(in);
+	EXPECT_EQ("Developer mode: AgOpenGPS sections\nand speed are ignored.", status.homeHint) << "no implement, home";
+	EXPECT_EQ("Developer mode: tap a section to switch it.", status.sectionsHint) << "no implement, sections";
+}
+
+TEST_F(UiStatusTest, SectionsHint)
+{
+	UiInputs in = working_inputs();
+	in.tecuClaimFailed = true;
+	const UiStatus status = compute_ui_status(in);
+	EXPECT_EQ("", status.homeHint) << "home hint hidden by a problem";
+	EXPECT_EQ("", status.sectionsHint) << "sections hint hidden by a problem";
 }
 
 TEST_F(UiStatusTest, Alarm)
@@ -373,6 +531,8 @@ TEST_F(UiStatusTest, Tracker)
 	EXPECT_EQ(SectionView::Off, unchecked.update(on, off, true, 4002)[0]) << "the timer was reset";
 	EXPECT_EQ(SectionView::Off, unchecked.update(on, off, true, 7001)[0]) << "3 s minus 1 ms after the reset";
 	EXPECT_EQ(SectionView::ShouldBeOn, unchecked.update(on, off, true, 7002)[0]) << "3 s after the reset";
+	EXPECT_EQ(SectionView::Manual, unchecked.update(off, on, false, 8000, false)[0]) << "section control off: on is Manual";
+	EXPECT_EQ(SectionView::Off, unchecked.update(off, off, false, 8001, false)[0]) << "section control off: off stays Off";
 
 	SectionMismatchTracker shortSetpoint;
 	const auto views = shortSetpoint.update({}, { true, false }, true, 0);
@@ -452,6 +612,12 @@ TEST_F(UiStatusTest, TextHelpers)
 	EXPECT_EQ("?x", to_latin1("\xF0\x9F\x98\x80x")) << "four-byte sequence";
 	EXPECT_EQ("?", to_latin1("\x80")) << "stray continuation byte";
 	EXPECT_EQ("??", to_latin1("\xE6\x92")) << "truncated three-byte sequence";
+
+	EXPECT_EQ("Planter", shorten("Planter", 15)) << "short name unchanged";
+	EXPECT_EQ("Fifteen chars!!", shorten("Fifteen chars!!", 15)) << "name of exactly the capacity unchanged";
+	EXPECT_EQ("Twelve row pl..", shorten("Twelve row planter", 15)) << "long name cut with ..";
+	EXPECT_EQ(".", shorten("Planter", 1)) << "capacity 1";
+	EXPECT_EQ("", shorten("Planter", 0)) << "capacity 0";
 
 	EXPECT_EQ("9.0 km/h", format_speed(2500)) << "9.0 km/h";
 	EXPECT_EQ("Rev 3.0 km/h", format_speed(-833)) << "reverse";
@@ -563,14 +729,28 @@ TEST_F(UiStatusTest, Capacity)
 	expect_texts_fit(in, "TC address");
 	in.tcAddressOk = true;
 	in.tecuClaimFailed = false;
-	in.testSpeedMmPerS = 1;
-	expect_texts_fit(in, "test speed");
-	in.testSpeedMmPerS = 0;
+	in.developerMode = true;
+	expect_texts_fit(in, "developer");
+	in.developerMode = false;
 
 	in.sectionDemandArriving = false;
 	expect_texts_fit(in, "waiting for a field");
+	in.sectionDemandArriving = true;
 	in.sectionControlOn = false;
 	expect_texts_fit(in, "section control off");
+	in.sectionControlOn = true;
+	in.anySectionAsked = false;
+	expect_texts_fit(in, "none asked");
+	in.developerMode = true;
+	expect_texts_fit(in, "developer, none asked");
+	in.sectionControlOn = false;
+	expect_texts_fit(in, "developer, section control off");
+	in.sections.assign(64, SectionView::ShouldBeOn);
+	expect_texts_fit(in, "developer, 64 sections should be on");
+	in.sections.assign(64, SectionView::Off);
+	in.developerMode = false;
+	in.anySectionAsked = true;
+	in.sectionDemandArriving = false;
 	in.implementPresent = false;
 	expect_texts_fit(in, "no implement");
 	in.aogSilentMs.reset();
@@ -592,4 +772,214 @@ TEST_F(UiStatusTest, Capacity)
 	expect_texts_fit(in, "PC off the subnet, lost");
 	in.aogSilentMs.reset();
 	expect_texts_fit(in, "PC off the subnet, never seen");
+}
+
+namespace
+{
+	DevicesInputs one_implement_bus()
+	{
+		DevicesInputs in;
+		in.tcAddress = 247;
+		in.speedText = "12.3 km/h";
+		in.vtAddress = 38;
+		in.vtVersion = "4";
+		in.vtScreen = "Screen 480 × 480 · 64 soft keys";
+		in.implements.push_back({ 129, "Seeder", 4, 1, "E_COM_UD_DEMO,1.1", "" });
+		in.others.push_back({ 38, 29, 0, 0, 1407 });
+		in.others.push_back({ 129, 128, 0, 4, 89 });
+		return in;
+	}
+
+	std::vector<std::string> names(const std::vector<DeviceRow> &rows)
+	{
+		std::vector<std::string> result;
+		for (const auto &row : rows)
+		{
+			result.push_back(row.name);
+		}
+		return result;
+	}
+} // namespace
+
+TEST(DeviceRows, OneImplementFitsOnOnePage)
+{
+	const auto rows = device_rows(one_implement_bus());
+	EXPECT_EQ((std::vector<std::string>{ "Task controller", "Tractor ECU", "Seeder", "Virtual terminal" }), names(rows));
+	EXPECT_EQ("Primary task controller", rows[0].lineB);
+	EXPECT_EQ(UiColour::Green, rows[0].colour);
+	EXPECT_EQ("This program · address 240", rows[1].lineA);
+	EXPECT_EQ("Primary Tractor ECU · sends 12.3 km/h", rows[1].lineB);
+	EXPECT_EQ("Connected to this task controller · address 129", rows[2].lineA);
+	EXPECT_EQ(DevicePicture::Seeder, rows[2].picture);
+	EXPECT_EQ(1u, device_page_count(rows.size()));
+	EXPECT_EQ("Devices", devices_title(0, 1));
+}
+
+TEST(DeviceRows, AnotherTaskControllerIsPrimary)
+{
+	DevicesInputs in = one_implement_bus();
+	in.tcAddress = 128;
+	in.tcFunctionInstance = 1;
+	in.others.push_back({ 247, 130, 0, 0, 33 });
+	const auto rows = device_rows(in);
+	EXPECT_EQ(UiColour::Red, rows[0].colour);
+	EXPECT_EQ("This program · address 128 · TC version 4", rows[0].lineA);
+	EXPECT_EQ("Not primary: TC number 1 is maker 33 at 247", rows[0].lineB);
+	ASSERT_EQ(5u, rows.size());
+	EXPECT_EQ("Other task controller", rows[4].name);
+	EXPECT_EQ("Address 247 · maker 33 · TC number 1", rows[4].lineA);
+	EXPECT_EQ("Primary task controller", rows[4].lineB);
+	EXPECT_EQ(UiColour::Amber, rows[4].colour);
+}
+
+TEST(DeviceRows, TractorEcuOfTheTractorIsPrimary)
+{
+	DevicesInputs in = one_implement_bus();
+	in.tecu = OwnTecu::TurnedOff;
+	in.others.push_back({ 240, 134, 0, 0, 33 });
+	const auto rows = device_rows(in);
+	EXPECT_EQ(UiColour::Grey, rows[1].colour);
+	EXPECT_EQ("This program: turned off in Settings", rows[1].lineA);
+	EXPECT_EQ("Primary: maker 33 at address 240", rows[1].lineB);
+	EXPECT_EQ("Other Tractor ECU", rows.back().name);
+	EXPECT_EQ("Primary Tractor ECU", rows.back().lineB);
+
+	in.others.pop_back();
+	EXPECT_EQ("No primary Tractor ECU on the bus", device_rows(in)[1].lineB);
+	in.tecu = OwnTecu::ClaimFailed;
+	EXPECT_EQ(UiColour::Red, device_rows(in)[1].colour);
+}
+
+TEST(DeviceRows, OtherDevicesGoAfterOursAndTurnThePage)
+{
+	DevicesInputs in = one_implement_bus();
+	in.implements.push_back({ 130, "Front tank", 5, 0, "", "" });
+	in.others.push_back({ 130, 128, 0, 5, 89 });
+	in.others.push_back({ 39, 29, 1, 0, 89 });
+	in.others.push_back({ 135, 128, 0, 4, 89 });
+	in.others.push_back({ 248, 130, 1, 0, 89 });
+	const auto rows = device_rows(in);
+	EXPECT_EQ((std::vector<std::string>{ "Task controller", "Tractor ECU", "Seeder", "Front tank", "Virtual terminal", "Other task controller", "Other virtual terminal", "Seeder" }), names(rows));
+	EXPECT_EQ("Spreader · 0 sections", rows[3].lineB);
+	EXPECT_EQ("Not primary", rows[5].lineB);
+	EXPECT_EQ(UiColour::Grey, rows[5].colour);
+	EXPECT_EQ("Not used by this task controller", rows[6].lineB);
+	EXPECT_EQ("Address 135 · maker 89 · function 128", rows[7].lineA);
+	EXPECT_EQ("Not connected to this task controller", rows[7].lineB);
+	EXPECT_EQ(2u, device_page_count(rows.size()));
+	EXPECT_EQ("Devices 2/2", devices_title(1, 2));
+}
+
+TEST(DeviceRows, TextsFit)
+{
+	DevicesInputs in = one_implement_bus();
+	in.tcAddress.reset();
+	in.speedText = "Rev 12.3 km/h";
+	in.others.push_back({ 247, 130, 31, 0, 2047 });
+	in.others.push_back({ 240, 134, 7, 0, 2047 });
+	in.others.push_back({ 252, 29, 31, 0, 2047 });
+	in.others.push_back({ 253, 255, 0, 27, 2047 });
+	for (const auto &row : device_rows(in))
+	{
+		EXPECT_LE(to_latin1(row.name).size(), static_cast<std::size_t>(DevName0_LEN)) << row.name;
+		EXPECT_LE(to_latin1(row.lineA).size(), static_cast<std::size_t>(DevLineA0_LEN)) << row.lineA;
+		EXPECT_LE(to_latin1(row.lineB).size(), static_cast<std::size_t>(DevLineB0_LEN)) << row.lineB;
+	}
+	EXPECT_LE(devices_title(9, 10).size(), static_cast<std::size_t>(DevicesTitle_LEN));
+
+	// Our TC as TC number 32, with and without another primary, and our Tractor ECU pushed off 240
+	in.tcAddress = 253;
+	in.tcFunctionInstance = 31;
+	in.tecu = OwnTecu::LostAddress;
+	in.others.push_back({ 253, 130, 0, 0, 2047 });
+	for (int withPrimary = 0; withPrimary < 2; ++withPrimary)
+	{
+		for (const auto &row : device_rows(in))
+		{
+			EXPECT_LE(to_latin1(row.lineA).size(), static_cast<std::size_t>(DevLineA0_LEN)) << row.lineA;
+			EXPECT_LE(to_latin1(row.lineB).size(), static_cast<std::size_t>(DevLineB0_LEN)) << row.lineB;
+		}
+		in.others.pop_back();
+	}
+}
+
+// ISO 11783-10 6.7 / 11783-9 4.4.2.1: primary is function instance 0, not the preferred address
+TEST(DeviceRows, PrimaryGoesByFunctionInstance)
+{
+	DevicesInputs in = one_implement_bus();
+	in.tcFunctionInstance = 1; // our TC is number 2, yet holds 247
+	in.others.push_back({ 128, 130, 0, 0, 33 });
+	auto rows = device_rows(in);
+	EXPECT_EQ(UiColour::Red, rows[0].colour);
+	EXPECT_EQ("Not primary: TC number 1 is maker 33 at 128", rows[0].lineB);
+	ASSERT_EQ("Other task controller", rows.back().name);
+	EXPECT_EQ("Address 128 · maker 33 · TC number 1", rows.back().lineA);
+	EXPECT_EQ("Primary task controller", rows.back().lineB);
+	EXPECT_EQ(UiColour::Amber, rows.back().colour);
+
+	in.others.pop_back();
+	EXPECT_EQ("Not primary: it is TC number 2", device_rows(in)[0].lineB);
+
+	// Another TC at 247 that is TC number 2 is not primary, and ours (number 1) is
+	in.tcFunctionInstance = 0;
+	in.tcAddress = 128;
+	in.others.push_back({ 247, 130, 1, 0, 33 });
+	rows = device_rows(in);
+	EXPECT_EQ(UiColour::Green, rows[0].colour);
+	EXPECT_EQ("Primary task controller", rows[0].lineB);
+	EXPECT_EQ("Address 247 · maker 33 · TC number 2", rows.back().lineA);
+	EXPECT_EQ("Not primary", rows.back().lineB);
+	EXPECT_EQ(UiColour::Grey, rows.back().colour);
+
+	// A Tractor ECU at 240 with instance 1 is not primary
+	in.others.back() = { 240, 134, 1, 0, 33 };
+	in.tecu = OwnTecu::TurnedOff;
+	rows = device_rows(in);
+	EXPECT_EQ("No primary Tractor ECU on the bus", rows[1].lineB);
+	EXPECT_EQ("Not primary", rows.back().lineB);
+}
+
+TEST(DeviceRows, AnotherTaskControllerNumber1MakesOursRed)
+{
+	DevicesInputs in = one_implement_bus();
+	in.tcAddress = 128; // both are TC number 1, the other one holds 247
+	in.others.push_back({ 247, 130, 0, 0, 33 });
+	auto rows = device_rows(in);
+	EXPECT_EQ(UiColour::Red, rows[0].colour);
+	EXPECT_EQ("TC number 1 is also used by maker 33 at 247", rows[0].lineB);
+	ASSERT_EQ("Other task controller", rows.back().name);
+	EXPECT_EQ("Primary task controller", rows.back().lineB);
+	EXPECT_EQ(UiColour::Amber, rows.back().colour);
+
+	// The longest maker code and address still fit line 2
+	in.others.back() = { 253, 130, 0, 0, 2047 };
+	const std::string longest = device_rows(in)[0].lineB;
+	EXPECT_LE(to_latin1(longest).size(), static_cast<std::size_t>(DevLineB0_LEN)) << longest;
+}
+
+TEST(DeviceRows, LostTractorEcuAddressIsNotPrimary)
+{
+	DevicesInputs in = one_implement_bus();
+	in.tecu = OwnTecu::LostAddress;
+	in.others.push_back({ 240, 134, 0, 0, 33 });
+	const auto rows = device_rows(in);
+	EXPECT_EQ(UiColour::Red, rows[1].colour);
+	EXPECT_EQ("This program: lost address 240 to another ECU", rows[1].lineA);
+	EXPECT_EQ("Primary: maker 33 at address 240", rows[1].lineB);
+	EXPECT_EQ("Other Tractor ECU", rows.back().name);
+	EXPECT_EQ("Primary Tractor ECU", rows.back().lineB);
+}
+
+// Function codes above 127 depend on industry group and device class (ISO 11783-1 Annex B)
+TEST(DeviceRows, FunctionCodesAbove127NeedDeviceClass0)
+{
+	DevicesInputs in = one_implement_bus();
+	in.implements.push_back({ 131, "Sprayer", 6, 8, "", "" });
+	in.others.push_back({ 131, 130, 0, 6, 89 }); // sprayer product pressure, connected to us
+	in.others.push_back({ 140, 130, 0, 1, 33 }); // tractor rear hitch
+	in.others.push_back({ 141, 134, 0, 0, 33, 1 }); // industry group 1 (on-highway)
+	const auto rows = device_rows(in);
+	EXPECT_EQ((std::vector<std::string>{ "Task controller", "Tractor ECU", "Seeder", "Sprayer", "Virtual terminal", "Tractor", "Implement" }), names(rows));
+	EXPECT_EQ("Address 140 · maker 33 · function 130", rows[5].lineA);
+	EXPECT_EQ("Address 141 · maker 33 · function 134", rows[6].lineA);
 }

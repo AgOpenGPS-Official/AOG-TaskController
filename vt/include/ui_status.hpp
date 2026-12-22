@@ -31,7 +31,8 @@ enum class SectionView : std::uint8_t
 	On,
 	Off,
 	ShouldBeOn,
-	ShouldBeOff
+	ShouldBeOff,
+	Manual
 };
 
 struct UiRow
@@ -45,7 +46,11 @@ struct UiInputs
 	std::optional<std::uint32_t> aogSilentMs; ///< nullopt: never seen
 	bool aogSendsFieldName = false;
 	std::string fieldName; ///< UTF-8, empty: none open
+	bool taskRunning = false;
+	bool workingWithoutTask = false; ///< an implement has been working with no task to record it
+	std::string interruptedField; ///< UTF-8, field of the task that was running when the TC last stopped, empty: none
 	bool sectionDemandArriving = false;
+	bool anySectionAsked = false; ///< a section setpoint is on
 	std::optional<std::int32_t> xteRaw; ///< DDI 513 as received
 	bool implementPresent = false;
 	std::string implementName; ///< UTF-8
@@ -56,7 +61,7 @@ struct UiInputs
 	bool workingWithoutDemand = false;
 	bool tcAddressOk = true;
 	bool tecuClaimFailed = false;
-	std::int32_t testSpeedMmPerS = 0;
+	bool developerMode = false; ///< AOG is ignored on purpose
 	std::string aogSubnet; ///< first three octets, e.g. "192.168.5"
 	bool pcOnAogSubnet = true;
 	std::string pcAddress; ///< this PC's address, empty: it has none
@@ -65,9 +70,10 @@ struct UiInputs
 
 struct UiStatus
 {
-	UiRow aog, implement, sectionControl, field, guidance, sectionsOn, header;
+	UiRow aog, implement, sectionControl, field, task, guidance, sectionsOn, header;
 	std::string problem; ///< empty: no problem box
 	std::string homeHint;
+	std::string sectionsHint;
 	std::uint8_t sectionsReportedOn = 0;
 	bool alarm = false; ///< the alarm condition, before the once-per-loss rule
 };
@@ -83,7 +89,8 @@ public:
 
 	/// @brief Compares setpoint and actual per section. The result has one entry per actual state.
 	/// @param checking false resets every timer and returns the plain actual states
-	std::vector<SectionView> update(const std::vector<bool> &setpointOn, const std::vector<bool> &actualOn, bool checking, std::uint32_t nowMs);
+	/// @param sectionControlOn false: a section that reports on is Manual
+	std::vector<SectionView> update(const std::vector<bool> &setpointOn, const std::vector<bool> &actualOn, bool checking, std::uint32_t nowMs, bool sectionControlOn = true);
 
 private:
 	struct Pair
@@ -133,6 +140,8 @@ private:
 /// @brief Converts UTF-8 to ISO 8859-1.
 /// @returns ISO 8859-1 bytes, '?' for a code point above 0xFF or an invalid byte
 std::string to_latin1(std::string_view utf8);
+/// @returns text, or its first capacity - 2 characters and ".." when it is longer than capacity
+std::string shorten(std::string text, std::size_t capacity);
 /// @returns e.g. "Rev 3.0 km/h" for a negative speed
 std::string format_speed(std::int32_t mmPerS);
 std::string format_metres(std::int32_t mm);
@@ -141,6 +150,78 @@ std::string offset_text(std::optional<std::int32_t> boomX, std::optional<std::in
 /// @brief Names a device class.
 /// @returns the isobus.net device class short name, "Implement" for an unknown class
 const char *device_class_name(std::uint8_t deviceClass);
-/// @brief The hint line under the section bar.
-/// @param forcedOff bit i set: section i + 1 is forced off by the simulation
-std::string sections_hint(bool simulate, std::uint64_t forcedOff, std::uint8_t sections);
+
+inline constexpr std::size_t DEVICE_ROWS_PER_PAGE = 6;
+inline constexpr std::uint8_t PRIMARY_TECU_ADDRESS = 240; ///< the only address a Tractor ECU can have
+
+enum class DevicePicture : std::uint8_t
+{
+	TaskController,
+	Tractor,
+	Terminal,
+	Seeder,
+	Sprayer,
+	Spreader,
+	Cultivator,
+	Implement
+};
+
+/// @brief A control function of another ECU on the bus, from its address claim
+struct BusDevice
+{
+	std::uint8_t address = 0;
+	std::uint8_t functionCode = 0;
+	std::uint8_t functionInstance = 0;
+	std::uint8_t deviceClass = 0;
+	std::uint16_t manufacturer = 0;
+	std::uint8_t industryGroup = 2; ///< function codes above 127 mean something else in each industry group and device class
+};
+
+/// @brief An implement connected to this task controller
+struct ImplementEntry
+{
+	std::uint8_t address = 0;
+	std::string name; ///< UTF-8
+	std::uint8_t deviceClass = 0;
+	std::uint8_t sections = 0;
+	std::string software; ///< UTF-8, empty: not given
+	std::string fault; ///< UTF-8, empty: working
+};
+
+enum class OwnTecu : std::uint8_t
+{
+	Running,
+	TurnedOff,
+	ClaimFailed,
+	LostAddress ///< it had address 240, then another Tractor ECU took it
+};
+
+struct DevicesInputs
+{
+	std::optional<std::uint8_t> tcAddress; ///< ours, nullopt: no address claimed
+	std::uint8_t tcFunctionInstance = 0; ///< ours; 0 is the primary task controller (ISO 11783-10)
+	std::uint8_t tcVersion = 4;
+	OwnTecu tecu = OwnTecu::Running;
+	std::string speedText; ///< what our Tractor ECU sends
+	std::optional<std::uint8_t> vtAddress; ///< the VT we use
+	std::string vtVersion;
+	std::string vtScreen;
+	std::vector<ImplementEntry> implements;
+	std::vector<BusDevice> others; ///< every other ECU's control function, implements and our VT included
+};
+
+struct DeviceRow
+{
+	DevicePicture picture = DevicePicture::Implement;
+	UiColour colour = UiColour::Grey;
+	std::string name, lineA, lineB; ///< UTF-8
+};
+
+/// @brief One row per device: this task controller, its Tractor ECU, the implements and the VT first, then the
+/// other task controllers, Tractor ECUs, VTs and ECUs on the bus. The primary task controller and Tractor ECU
+/// are the ones with function instance 0. When another task controller is number 1 as well, our row is red.
+std::vector<DeviceRow> device_rows(const DevicesInputs &in);
+/// @returns at least 1
+std::size_t device_page_count(std::size_t rows);
+/// @returns "Devices", or "Devices 1/2" when there is more than one page
+std::string devices_title(std::size_t page, std::size_t pages);

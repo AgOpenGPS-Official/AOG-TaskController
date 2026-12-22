@@ -45,10 +45,13 @@ if(NOT DEFINED CAN_DRIVER)
     list(APPEND CAN_DRIVER "TouCAN")
     list(APPEND CAN_DRIVER "SYS_TEC")
     list(APPEND CAN_DRIVER "WindowsCandleLight")
+    list(APPEND CAN_DRIVER "ProemionCANlink")
+    list(APPEND CAN_DRIVER "WindowsKvaserCANlib")
   elseif(APPLE)
     set(CAN_DRIVER "MacCANPCAN")
   else()
     set(CAN_DRIVER "SocketCAN")
+    list(APPEND CAN_DRIVER "ProemionCANlink")
   endif()
 endif()
 
@@ -72,7 +75,7 @@ FetchContent_MakeAvailable(Boost)
 FetchContent_Declare(
   isobus
   GIT_REPOSITORY https://github.com/Open-Agriculture/AgIsoStack-plus-plus.git
-  GIT_TAG d059951157348f3d7a43ed552906d88095298fa4
+  GIT_TAG 66ee0aa03fcf343225727934606a234c4e7003c3
   DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
 FetchContent_MakeAvailable(isobus)
 
@@ -110,6 +113,7 @@ set_property(
   PROPERTY CMAKE_CONFIGURE_DEPENDS "${AOG_TC_IOP_SOURCE}")
 
 file(GLOB_RECURSE SRC_FILES ${CMAKE_CURRENT_LIST_DIR}/src/*.cpp
+     ${CMAKE_CURRENT_LIST_DIR}/tasks/src/*.cpp
      ${CMAKE_CURRENT_LIST_DIR}/vt/src/*.cpp)
 if(WIN32)
   add_executable(${PROJECT_NAME} ${SRC_FILES} resources/AppIcon.rc)
@@ -126,8 +130,10 @@ endif()
 target_include_directories(
   ${PROJECT_NAME}
   PRIVATE ${CMAKE_CURRENT_LIST_DIR}/include
+          ${CMAKE_CURRENT_LIST_DIR}/tasks/include
           ${CMAKE_CURRENT_LIST_DIR}/vt/include
-          ${CMAKE_CURRENT_LIST_DIR}/vt/pool ${AOG_TC_GENERATED_INCLUDE_DIR})
+          ${CMAKE_CURRENT_LIST_DIR}/vt/pool
+          ${AOG_TC_GENERATED_INCLUDE_DIR})
 
 target_compile_definitions(
   ${PROJECT_NAME} PUBLIC PROJECT_VERSION="${PROJECT_VERSION}"
@@ -160,6 +166,15 @@ if(MSVC)
 endif()
 
 install(TARGETS ${PROJECT_NAME} RUNTIME DESTINATION bin COMPONENT applications)
+
+# A virtual implement for bench tests. It is not built by default; build the
+# aog_virtual_implement target to get it.
+add_executable(aog_virtual_implement EXCLUDE_FROM_ALL
+               tools/virtual_implement.cpp)
+target_compile_features(aog_virtual_implement PRIVATE cxx_std_20)
+target_link_libraries(
+  aog_virtual_implement PRIVATE isobus::Isobus isobus::Utility Threads::Threads
+                                isobus::HardwareIntegration)
 
 if(AOG_TC_VALIDATE_IOP)
   # BUILD_TESTING stays off so FetchContent dependencies do not add their suites
