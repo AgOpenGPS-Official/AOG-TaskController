@@ -63,7 +63,7 @@ endif()
 
 include(FetchContent)
 
-set(BOOST_INCLUDE_LIBRARIES asio align)
+set(BOOST_INCLUDE_LIBRARIES asio align property_tree)
 set(BOOST_ENABLE_CMAKE ON)
 FetchContent_Declare(
   Boost
@@ -146,6 +146,7 @@ target_link_libraries(
           Threads::Threads
           isobus::Utility
           Boost::asio
+          Boost::property_tree
           nlohmann_json::nlohmann_json
           cmake_git_version_tracking)
 

@@ -32,6 +32,7 @@
 #include "field_registry.hpp"
 #include "guidance_track_context.hpp"
 #include "logging_utils.hpp"
+#include "office_import.hpp"
 #include "section_demand.hpp"
 #include "settings.hpp"
 #include "task_controller.hpp"
@@ -83,6 +84,9 @@ private:
 	void check_section_demand();
 	/// @brief Lists the interrupted task as an active event while there is one. Call every second.
 	void check_interrupted_task();
+	/// @brief Takes in the office file from the import folder and adds an event.
+	/// Call every OfficeImport::LOOK_INTERVAL_MS while no field is open.
+	void check_office_import();
 
 	bool setup_can_hardware();
 	bool setup_control_functions();
@@ -189,6 +193,7 @@ private:
 	std::int32_t aogSpeedMmPerS = 0; ///< AOG's last speed, also while developer mode ignores it
 	bool aogSectionControlOn = false; ///< What AOG last asked for, restored when developer mode ends
 	bool interruptedListed = false; ///< The interrupted task is an active event
+	OfficeImport officeImport;
 	std::string developerRefusal; ///< Shown as the Settings hint, empty: none
 	std::uint32_t lastDeveloperFeedMs = 0;
 	std::uint8_t gnssFixQuality = 0; ///< AOG fix quality (NMEA 2000 GNSS Method): 0=invalid, 1=GPS, 2=DGPS, 3=PPS, 4=RTK Fix, 5=Float, 6=Estimated, 7=Manual, 8=Simulated

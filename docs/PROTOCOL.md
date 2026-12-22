@@ -428,6 +428,25 @@ Both are saved when a field opens, once a minute while it is open, and when it c
 
 To take the export to farm management software, close the field, wait until the VT's Task page shows PAUSED or FINISHED (the final totals take up to 15 s), then copy the whole `TASKDATA` folder to the root of a USB stick.
 
+The TC can also take in the `TASKDATA` folder your farm management software made. It checks it and keeps it. Its tasks can't be picked on the VT yet.
+
+```
+office/
+  import/              put the TASKDATA folder here
+  0001_2026-12-22/     one folder per file taken in
+    original/          as it came, never changed
+```
+
+Unzip the export first. Put the whole `TASKDATA` folder in `office/import/`, next to `settings.json`. The TC ignores everything else there: a zip, files outside a `TASKDATA` folder, and a `TASKDATA` folder inside another folder. It takes the folder in only while no field is open, once its files have stopped changing, so within about 20 s. It doesn't check that every map file is there and complete, so a copy that stops halfway can be taken in. Moving the folder in from the same drive avoids that. The VT's events then say what happened:
+
+| Event | What happened |
+|---|---|
+| Office file imported | It is in a new numbered folder, and replaces the one before. |
+| Office file already imported | Nothing in it changed. It is renamed to `TASKDATA.same-<Unix time>` in `office/import/`. |
+| Office file refused | It can't be used, and the event says why. It is renamed to `TASKDATA.refused-<Unix time>` in `office/import/`, and the one before stays. |
+
+The TC never deletes a file in `office/`. The XML files must be UTF-8 without a DOCTYPE, at most 10 MB together and 32 levels deep.
+
 ---
 
 ## 4. Command-line reference
