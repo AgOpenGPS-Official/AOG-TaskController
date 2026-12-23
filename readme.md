@@ -37,6 +37,7 @@ AgIO passes the adapter and channel to AOG-TaskController as `--can_adapter=<nam
 | `candlelight` (or `gs_usb`) | candleLight / gs_usb firmware adapters | Adapter number, 1 = the first one found | Windows |
 | `proemion` | Proemion CANlink Wi-Fi CAN devices | The device's IP address or host name, with an optional `:port` | Windows, Linux |
 | `kvaser` | Kvaser CAN interfaces, through the Kvaser driver's CANlib | Channel number, 1 = CANlib channel 0. The Kvaser driver must be installed. | Windows (on Linux, use `socketcan`) |
+| `cansub` | CSS Electronics CANsub, over USB or Ethernet networking | The device's host name (for example `1a2b3c4d-usb.local`) or IPv4 address, with an optional `@<channel>` (1 to 4) for the CAN channel on the device. Default channel: 1. | Windows, Linux (builds made with CMake 3.28 or newer) |
 | `socketcan` | Any SocketCAN interface | Interface name, default `can0` | Linux |
 
 ### Proemion CANlink

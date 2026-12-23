@@ -125,6 +125,7 @@ enum class CANAdapter
 	ADAPTER_CANDLELIGHT,
 	ADAPTER_PROEMION_CANLINK,
 	ADAPTER_KVASER_CANLIB,
+	ADAPTER_CANSUB,
 	ADAPTER_SOCKETCAN,
 };
 
@@ -171,8 +172,8 @@ private:
 			std::cout << "Options:\n";
 			std::cout << "  --help\t\tShow this help message\n";
 			std::cout << "  --version\t\tShow the version of the application\n";
-			std::cout << "  --can_adapter=<driver>\tSelect the CAN driver (peak-pcan, innomaker-usb2can, rusoku-toucan, sys-tec-usb2can, candlelight, proemion, kvaser, socketcan)\n";
-			std::cout << "  --can_channel=<channel>\tSelect the CAN channel (numeric, interface name e.g. can0 for socketcan, or IP address[:port] for proemion)\n";
+			std::cout << "  --can_adapter=<driver>\tSelect the CAN driver (peak-pcan, innomaker-usb2can, rusoku-toucan, sys-tec-usb2can, candlelight, proemion, kvaser, cansub, socketcan)\n";
+			std::cout << "  --can_channel=<channel>\tSelect the CAN channel (numeric, interface name e.g. can0 for socketcan, IP address[:port] for proemion, or host[@channel] for cansub)\n";
 			std::cout << "  --log_level=<level>\tSet the log level (debug, info, warning, error, critical)\n";
 			std::cout << "  --log2file\t\tLog to file\n";
 			std::exit(0);
@@ -214,6 +215,7 @@ private:
 				{ "gs_usb", CANAdapter::ADAPTER_CANDLELIGHT },
 				{ "proemion", CANAdapter::ADAPTER_PROEMION_CANLINK },
 				{ "kvaser", CANAdapter::ADAPTER_KVASER_CANLIB },
+				{ "cansub", CANAdapter::ADAPTER_CANSUB },
 				{ "socketcan", CANAdapter::ADAPTER_SOCKETCAN },
 			};
 
@@ -323,6 +325,23 @@ static std::shared_ptr<isobus::CANHardwarePlugin> create_can_driver(const Argume
 			const std::string channel = args.get_can_channel();
 			const int channelNumber = channel.empty() ? 1 : std::stoi(channel);
 			return std::make_shared<isobus::KvaserCANlibWindowsPlugin>(std::max(channelNumber, 1) - 1);
+		}
+#endif
+#if defined(ISOBUS_CANSUB_AVAILABLE)
+		case CANAdapter::ADAPTER_CANSUB:
+		{
+			// CSS Electronics CANsub over the network. The channel is the device's host name or IPv4 address,
+			// optionally followed by @<CAN channel on the device>, 1 to 4. Without it, channel 1 is used
+			const std::string interfaceName = args.get_can_channel();
+			const std::size_t separator = interfaceName.rfind('@');
+			const std::string host = interfaceName.substr(0, separator);
+			const std::string channel = (std::string::npos == separator) ? "1" : interfaceName.substr(separator + 1);
+			if (host.empty() || (1 != channel.size()) || (channel[0] < '1') || (channel[0] > '4'))
+			{
+				std::cout << "The cansub adapter needs --can_channel=<host>[@<channel 1-4>]" << std::endl;
+				return nullptr;
+			}
+			return std::make_shared<isobus::CANsubPlugin>(host, static_cast<std::uint8_t>(channel[0] - '0'));
 		}
 #endif
 #if defined(ISOBUS_SOCKETCAN_AVAILABLE)
