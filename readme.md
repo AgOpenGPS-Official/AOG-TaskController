@@ -118,6 +118,21 @@ The VT object pool is embedded in the executable and automatically scales from i
 
 The application logs the detected VT version, screen size, softkey dimensions, and virtual/physical softkey counts. If a detected VT does not connect within 30 seconds, check those values and clear the terminal's stored/cached object pools before retrying.
 
+## Importing tasks from farm management software
+
+AOG-TaskController can take in the ISOXML task file (the `TASKDATA` folder) your farm management software exports. For now it only checks the file and keeps it: its tasks can't be picked on the VT yet.
+
+1. Export the tasks as ISOXML, and unzip the export if it is a `.zip`.
+2. Copy the `TASKDATA` folder into `office/import/`, next to `settings.json`. On Windows that is `%APPDATA%\AOG-TaskController\office\import\`. AOG-TaskController makes this folder when it runs. Copy the whole folder, not only the files in it.
+3. Close the field in AgOpenGPS.
+4. On the VT, open Task and press Import. The line above the button then says `Imported:` with the number of tasks, `Not imported:` with the reason, or `Already imported` if nothing in it changed.
+
+If Import is grey, the line above it says why: a field is open, or no `TASKDATA` folder was found. A zip, loose files in `office/import/`, or a `TASKDATA` folder inside another folder are ignored.
+
+Wait until the copy is finished before you press Import. AOG-TaskController can't tell when a map file is missing or cut short, so an interrupted copy may be taken in as it is. If that happens, copy the whole folder again.
+
+The files have to be copied on the PC that runs AOG-TaskController: a VT can't open files. A new file replaces the one before, and AOG-TaskController never deletes either of them. The limits and all the messages are under "Task files" in [docs/PROTOCOL.md](docs/PROTOCOL.md).
+
 ## Task Controller Capabilities
 
 - **ISO 11783-10 Version:** 2 (Second Edition)

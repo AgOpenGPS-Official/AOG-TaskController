@@ -428,6 +428,30 @@ Both are saved when a field opens, once a minute while it is open, and when it c
 
 To take the export to farm management software, close the field, wait until the VT's Task page shows PAUSED or FINISHED (the final totals take up to 15 s), then copy the whole `TASKDATA` folder to the root of a USB stick.
 
+The TC can also take in the `TASKDATA` folder your farm management software made. It checks it and keeps it. Its tasks can't be picked on the VT yet.
+
+```
+office/
+  import/              put the TASKDATA folder here
+  0001_2026-12-22/     one folder per file taken in
+    original/          as it came, never changed
+```
+
+Unzip the export first. Put the whole `TASKDATA` folder in `office/import/`, next to `settings.json`. The TC ignores everything else there: a zip, files outside a `TASKDATA` folder, and a `TASKDATA` folder inside another folder.
+
+The TC takes nothing in by itself. Once the copy has finished, press Import on the VT's Task page, with no field open in AgOpenGPS (when AgOpenGPS has been silent for 3 s, the field counts as closed). The TC can't tell a missing or cut-off map file, so wait until the copy is done. The VT's events then say what happened, and the Task page shows the last result above the button:
+
+| Event | What happened |
+|---|---|
+| Office file ready | There is a `TASKDATA` folder to import. |
+| Office file imported | It is in a new numbered folder, and replaces the one before. |
+| Office file already imported | Nothing in it changed. It stays in `office/import/`. |
+| Office file not imported | The event says why. The folder stays in `office/import/` and the one before stays in use: put it right and press Import again. |
+
+If another program has the current file open when the TC starts, the TC tries it again every second while no field is open, and uses no older one until then.
+
+The TC never deletes a file in `office/`. The XML files must be UTF-8 without a DOCTYPE, at most 10 MB together and 32 levels deep.
+
 ---
 
 ## 4. Command-line reference
