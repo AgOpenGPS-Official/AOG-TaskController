@@ -1076,14 +1076,7 @@ bool Application::update()
 	{
 		check_section_demand();
 		check_interrupted_task();
-		// Older AgOpenGPS versions send no field name, only section demand while a field is open. Asked just after
-		// check_section_demand(), which updates it: reading a large file would hold up a field that just opened
-		static std::uint32_t lastOfficeLookMs = 0;
-		if (openFieldName.empty() && !sectionDemand.is_arriving() && isobus::SystemTiming::time_expired_ms(lastOfficeLookMs, OfficeImport::LOOK_INTERVAL_MS))
-		{
-			check_office_import();
-			lastOfficeLookMs = isobus::SystemTiming::get_timestamp_ms();
-		}
+		check_office_import();
 		lastSectionDemandCheckMs = isobus::SystemTiming::get_timestamp_ms();
 	}
 
@@ -1468,6 +1461,12 @@ bool Application::is_aog_connected() const
 	return (lastAogPacketMs != 0) && !isobus::SystemTiming::time_expired_ms(lastAogPacketMs, AOG_CONNECTION_TIMEOUT_MS);
 }
 
+bool Application::is_field_open() const
+{
+	// Older AgOpenGPS versions send no field name, only section demand while a field is open
+	return is_aog_connected() && (!openFieldName.empty() || sectionDemand.is_arriving());
+}
+
 void Application::send_rate_actuals()
 {
 	// PGN 0xF5 to RateController, per announced channel (elements 0 when none match) and once after it loses them:
@@ -1775,23 +1774,22 @@ void Application::check_interrupted_task()
 
 void Application::check_office_import()
 {
-	const auto result = officeImport.look();
-	if (!result)
+	if (!is_field_open())
+	{
+		officeImport.retry();
+	}
+	const bool ready = officeImport.look();
+	if (ready == officeFolderReady)
 	{
 		return;
 	}
-	UiEvent event{ "", "Office file refused", result->reason, UiColour::Amber };
-	if (OfficeImport::Outcome::Imported == result->outcome)
+	officeFolderReady = ready;
+	officeImportResult.clear();
+	if (ready)
 	{
-		const std::size_t tasks = officeImport.get_current()->tasks.size();
-		event = { "", "Office file imported", std::to_string(tasks) + (1 == tasks ? " task" : " tasks"), UiColour::Green };
+		log("Tasks") << "Found a TASKDATA folder to import" << std::endl;
+		add_event({ "", "Office file ready", "Press Import on the Task page", UiColour::Grey });
 	}
-	else if (OfficeImport::Outcome::Same == result->outcome)
-	{
-		event = { "", "Office file already imported", "Nothing has changed in it", UiColour::Grey };
-	}
-	log("Tasks") << event.title << ": " << event.detail << std::endl;
-	add_event(event);
 }
 
 void Application::send_task_controller_status_message()

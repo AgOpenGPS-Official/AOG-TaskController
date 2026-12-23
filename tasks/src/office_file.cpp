@@ -8,7 +8,6 @@
 #include <map>
 #include <set>
 #include <sstream>
-#include <system_error>
 #include <utility>
 
 namespace
@@ -299,8 +298,8 @@ namespace isoxml
 	std::optional<std::filesystem::path> find_ignoring_case(const std::filesystem::path &folder, std::string_view name)
 	{
 		std::optional<std::filesystem::path> found;
-		std::error_code error;
-		if (!std::filesystem::is_directory(folder, error))
+		// Throws when the folder can't be opened: the caller must not take that for a missing file
+		if (!std::filesystem::is_directory(folder))
 		{
 			return found;
 		}

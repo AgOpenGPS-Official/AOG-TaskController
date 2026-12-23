@@ -74,16 +74,9 @@ protected:
 		return {};
 	}
 
-	std::optional<OfficeImport::Result> look_twice()
+	void expect_outcome(OfficeImport::Outcome outcome, const OfficeImport::Result &result) const
 	{
-		EXPECT_FALSE(officeImport.look().has_value()) << "taken in at the first look";
-		return officeImport.look();
-	}
-
-	void expect_outcome(OfficeImport::Outcome outcome, const std::optional<OfficeImport::Result> &result) const
-	{
-		ASSERT_TRUE(result.has_value());
-		EXPECT_EQ(outcome, result->outcome) << result->reason;
+		EXPECT_EQ(outcome, result.outcome) << result.reason;
 	}
 
 	std::string first_task_id(const OfficeImport &from) const
@@ -98,15 +91,17 @@ protected:
 	OfficeImport officeImport;
 };
 
-TEST_F(OfficeImportTest, TakesInAFolderOnceItStopsChanging)
+TEST_F(OfficeImportTest, TakesInAFolderWhenAsked)
 {
 	const std::filesystem::path card = std::filesystem::path("TASKDATA") / std::filesystem::path(u8"K\u00e4rtchen.bin");
 	const std::string bytes("\0\x01\xFF\r\n", 5);
+	EXPECT_FALSE(officeImport.look());
 	put("TASKDATA/TASKDATA.XML", task_file("TSK1"));
-	EXPECT_FALSE(officeImport.look().has_value());
 	put(card, bytes);
-	EXPECT_FALSE(officeImport.look().has_value()) << "a file was added since the last look";
-	expect_outcome(OfficeImport::Outcome::Imported, officeImport.look());
+	EXPECT_TRUE(officeImport.look());
+	EXPECT_TRUE(officeImport.look()) << "looking takes nothing in";
+	EXPECT_FALSE(officeImport.get_current().has_value());
+	expect_outcome(OfficeImport::Outcome::Imported, officeImport.import_folder());
 	EXPECT_EQ("TSK1", first_task_id(officeImport));
 
 	const std::filesystem::path kept = starting_with(office, "0001_");
@@ -114,21 +109,22 @@ TEST_F(OfficeImportTest, TakesInAFolderOnceItStopsChanging)
 	EXPECT_EQ(task_file("TSK1"), read_file(kept / "original" / "TASKDATA.XML"));
 	EXPECT_EQ(bytes, read_file(kept / "original" / std::filesystem::path(u8"K\u00e4rtchen.bin")));
 	EXPECT_TRUE(names(importFolder).empty());
+	EXPECT_FALSE(officeImport.look());
 
 	OfficeImport again;
 	again.load(directory);
 	EXPECT_EQ("TSK1", first_task_id(again));
 }
 
-TEST_F(OfficeImportTest, OtherFoldersDontHoldItUp)
+TEST_F(OfficeImportTest, OtherFoldersDontCount)
 {
 	put("TaskData/taskdata.xml", task_file("TSK1"));
-	put("TASKDATA.refused-1/TASKDATA.XML", "broken");
-	EXPECT_FALSE(officeImport.look().has_value());
-	put("TASKDATA.refused-1/TASKDATA.XML", "changed since the last look");
-	expect_outcome(OfficeImport::Outcome::Imported, officeImport.look());
+	put("TASKDATA.old-1/TASKDATA.XML", "broken");
+	EXPECT_TRUE(officeImport.look());
+	expect_outcome(OfficeImport::Outcome::Imported, officeImport.import_folder());
 	EXPECT_EQ("TSK1", first_task_id(officeImport));
-	EXPECT_EQ((std::vector<std::string>{ "TASKDATA.refused-1" }), names(importFolder));
+	EXPECT_EQ((std::vector<std::string>{ "TASKDATA.old-1" }), names(importFolder));
+	EXPECT_FALSE(officeImport.look());
 }
 
 TEST_F(OfficeImportTest, LeavesOtherThingsAlone)
@@ -138,57 +134,58 @@ TEST_F(OfficeImportTest, LeavesOtherThingsAlone)
 	put("TASKDATA.XML", task_file("TSK1"));
 	put("GRD00001.BIN", "grid");
 	std::filesystem::create_directories(importFolder / "TASKDATA");
-	for (int i = 0; i < 3; i++)
-	{
-		EXPECT_FALSE(officeImport.look().has_value()) << i;
-	}
+	EXPECT_FALSE(officeImport.look());
+	const OfficeImport::Result result = officeImport.import_folder();
+	expect_outcome(OfficeImport::Outcome::Failed, result);
+	EXPECT_EQ("No TASKDATA folder in office/import", result.reason);
 	EXPECT_EQ((std::vector<std::string>{ "GRD00001.BIN", "TASKDATA", "TASKDATA.XML", "export", "export.zip" }), names(importFolder));
 	EXPECT_TRUE(std::filesystem::exists(importFolder / "export/TASKDATA/TASKDATA.XML"));
 	EXPECT_TRUE(names(importFolder / "TASKDATA").empty());
 	EXPECT_EQ((std::vector<std::string>{ "import" }), names(office));
 }
 
-TEST_F(OfficeImportTest, SetsTheSameFileAside)
+TEST_F(OfficeImportTest, LeavesTheSameFileInPlace)
 {
 	put("TASKDATA/TASKDATA.XML", task_file("TSK1"));
 	put("TASKDATA/GRD00001.BIN", "abc");
-	expect_outcome(OfficeImport::Outcome::Imported, look_twice());
+	expect_outcome(OfficeImport::Outcome::Imported, officeImport.import_folder());
 
 	put("TASKDATA/TASKDATA.XML", task_file("TSK1"));
 	put("TASKDATA/GRD00001.BIN", "abc");
-	expect_outcome(OfficeImport::Outcome::Same, look_twice());
-	EXPECT_EQ("abc", read_file(starting_with(importFolder, "TASKDATA.same-") / "GRD00001.BIN"));
+	expect_outcome(OfficeImport::Outcome::Same, officeImport.import_folder());
+	EXPECT_EQ("abc", read_file(importFolder / "TASKDATA" / "GRD00001.BIN"));
 	EXPECT_EQ(2u, names(office).size());
 
-	put("TASKDATA/TASKDATA.XML", task_file("TSK1"));
 	put("TASKDATA/GRD00001.BIN", "abd");
-	expect_outcome(OfficeImport::Outcome::Imported, look_twice());
+	expect_outcome(OfficeImport::Outcome::Imported, officeImport.import_folder());
 	EXPECT_FALSE(starting_with(office, "0002_").empty());
 }
 
-TEST_F(OfficeImportTest, SetsABrokenFileAside)
+TEST_F(OfficeImportTest, ABrokenFileStaysUntilItIsWhole)
 {
 	put("TASKDATA/TASKDATA.XML", task_file("TSK1"));
-	expect_outcome(OfficeImport::Outcome::Imported, look_twice());
+	expect_outcome(OfficeImport::Outcome::Imported, officeImport.import_folder());
 
 	put("TASKDATA/TASKDATA.XML", "<ISO11783_TaskData>");
 	put("TASKDATA/GRD00001.BIN", "grid");
-	auto result = look_twice();
+	OfficeImport::Result result = officeImport.import_folder();
 	expect_outcome(OfficeImport::Outcome::Refused, result);
-	EXPECT_EQ("TASKDATA.XML: broken XML at line 1", result->reason);
-	const std::filesystem::path refused = starting_with(importFolder, "TASKDATA.refused-");
-	EXPECT_EQ("<ISO11783_TaskData>", read_file(refused / "TASKDATA.XML"));
-	EXPECT_EQ("grid", read_file(refused / "GRD00001.BIN"));
+	EXPECT_EQ("TASKDATA.XML: broken XML at line 1", result.reason);
+	EXPECT_EQ((std::vector<std::string>{ "TASKDATA" }), names(importFolder));
+	EXPECT_EQ("<ISO11783_TaskData>", read_file(importFolder / "TASKDATA" / "TASKDATA.XML"));
+	EXPECT_EQ("grid", read_file(importFolder / "TASKDATA" / "GRD00001.BIN"));
 	EXPECT_EQ("TSK1", first_task_id(officeImport));
 	EXPECT_EQ(2u, names(office).size());
 
-	// The name has the time in it, so two refusals within a second would collide
-	std::filesystem::remove_all(refused);
-	put("TASKDATA/GRD00001.BIN", "grid");
-	result = look_twice();
+	std::filesystem::remove(importFolder / "TASKDATA" / "TASKDATA.XML");
+	result = officeImport.import_folder();
 	expect_outcome(OfficeImport::Outcome::Refused, result);
-	EXPECT_EQ("No TASKDATA.XML in the folder", result->reason);
+	EXPECT_EQ("No TASKDATA.XML in the folder", result.reason);
 	EXPECT_EQ("TSK1", first_task_id(officeImport));
+
+	put("TASKDATA/TASKDATA.XML", task_file("TSK2"));
+	expect_outcome(OfficeImport::Outcome::Imported, officeImport.import_folder());
+	EXPECT_EQ("TSK2", first_task_id(officeImport));
 }
 
 TEST_F(OfficeImportTest, HighestReadableNumberIsCurrent)
@@ -203,40 +200,82 @@ TEST_F(OfficeImportTest, HighestReadableNumberIsCurrent)
 	EXPECT_EQ("B", first_task_id(loaded));
 
 	put("TASKDATA/TASKDATA.XML", task_file("E"));
-	EXPECT_FALSE(loaded.look().has_value());
-	expect_outcome(OfficeImport::Outcome::Imported, loaded.look());
+	expect_outcome(OfficeImport::Outcome::Imported, loaded.import_folder());
 	EXPECT_FALSE(starting_with(office, "0013_").empty());
 }
 
 TEST_F(OfficeImportTest, GoesOnAfterTheUserDeletedFolders)
 {
 	put("TASKDATA/TASKDATA.XML", task_file("TSK1"));
-	expect_outcome(OfficeImport::Outcome::Imported, look_twice());
+	expect_outcome(OfficeImport::Outcome::Imported, officeImport.import_folder());
 
 	std::filesystem::remove_all(importFolder);
 	std::filesystem::remove_all(starting_with(office, "0001_"));
-	EXPECT_FALSE(officeImport.look().has_value());
+	EXPECT_FALSE(officeImport.look());
 	EXPECT_TRUE(std::filesystem::is_directory(importFolder));
 
 	put("TASKDATA/TASKDATA.XML", task_file("TSK1"));
-	expect_outcome(OfficeImport::Outcome::Imported, look_twice());
+	expect_outcome(OfficeImport::Outcome::Imported, officeImport.import_folder());
 }
 
 #ifndef _WIN32
-TEST_F(OfficeImportTest, TriesAgainAfterAFailedRename)
+TEST_F(OfficeImportTest, AFailedMoveCanBeTriedAgain)
 {
 	if (0 == geteuid())
 	{
 		GTEST_SKIP() << "root may write anywhere";
 	}
 	put("TASKDATA/TASKDATA.XML", task_file("TSK1"));
-	EXPECT_FALSE(officeImport.look().has_value());
 	std::filesystem::permissions(importFolder, std::filesystem::perms::owner_read | std::filesystem::perms::owner_exec);
-	EXPECT_FALSE(officeImport.look().has_value());
+	const OfficeImport::Result result = officeImport.import_folder();
 	std::filesystem::permissions(importFolder, std::filesystem::perms::owner_all);
+	expect_outcome(OfficeImport::Outcome::Failed, result);
+	EXPECT_EQ("Another program may have the files open", result.reason);
 	EXPECT_EQ((std::vector<std::string>{ "import" }), names(office));
 
-	expect_outcome(OfficeImport::Outcome::Imported, officeImport.look());
+	expect_outcome(OfficeImport::Outcome::Imported, officeImport.import_folder());
 	EXPECT_FALSE(starting_with(office, "0001_").empty());
+}
+
+TEST_F(OfficeImportTest, WaitsForTheNewestFile)
+{
+	if (0 == geteuid())
+	{
+		GTEST_SKIP() << "root may read anything";
+	}
+	const std::filesystem::path newest = office / "0002_b/original/TASKDATA.XML";
+	write_file(office / "0001_a/original/TASKDATA.XML", task_file("A"));
+	write_file(newest, task_file("B"));
+	std::filesystem::permissions(newest, std::filesystem::perms::none);
+
+	OfficeImport loaded;
+	loaded.load(directory);
+	EXPECT_FALSE(loaded.get_current().has_value());
+	loaded.retry();
+	EXPECT_FALSE(loaded.get_current().has_value());
+
+	std::filesystem::permissions(newest, std::filesystem::perms::owner_all);
+	loaded.retry();
+	EXPECT_EQ("B", first_task_id(loaded));
+}
+
+TEST_F(OfficeImportTest, WaitsForTheNewestFolder)
+{
+	if (0 == geteuid())
+	{
+		GTEST_SKIP() << "root may read anything";
+	}
+	const std::filesystem::path newest = office / "0002_b";
+	write_file(office / "0001_a/original/TASKDATA.XML", task_file("A"));
+	write_file(newest / "original/TASKDATA.XML", task_file("B"));
+	std::filesystem::permissions(newest, std::filesystem::perms::none);
+
+	OfficeImport loaded;
+	loaded.load(directory);
+	EXPECT_FALSE(loaded.get_current().has_value());
+
+	std::filesystem::permissions(newest, std::filesystem::perms::owner_all);
+	loaded.retry();
+	EXPECT_EQ("B", first_task_id(loaded));
 }
 #endif

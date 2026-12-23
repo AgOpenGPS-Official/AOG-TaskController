@@ -437,13 +437,18 @@ office/
     original/          as it came, never changed
 ```
 
-Unzip the export first. Put the whole `TASKDATA` folder in `office/import/`, next to `settings.json`. The TC ignores everything else there: a zip, files outside a `TASKDATA` folder, and a `TASKDATA` folder inside another folder. It takes the folder in only while no field is open, once its files have stopped changing, so within about 20 s. It doesn't check that every map file is there and complete, so a copy that stops halfway can be taken in. Moving the folder in from the same drive avoids that. The VT's events then say what happened:
+Unzip the export first. Put the whole `TASKDATA` folder in `office/import/`, next to `settings.json`. The TC ignores everything else there: a zip, files outside a `TASKDATA` folder, and a `TASKDATA` folder inside another folder.
+
+The TC takes nothing in by itself. Once the copy has finished, press Import on the VT's Task page, with no field open in AgOpenGPS (when AgOpenGPS has been silent for 3 s, the field counts as closed). The TC can't tell a missing or cut-off map file, so wait until the copy is done. The VT's events then say what happened, and the Task page shows the last result above the button:
 
 | Event | What happened |
 |---|---|
+| Office file ready | There is a `TASKDATA` folder to import. |
 | Office file imported | It is in a new numbered folder, and replaces the one before. |
-| Office file already imported | Nothing in it changed. It is renamed to `TASKDATA.same-<Unix time>` in `office/import/`. |
-| Office file refused | It can't be used, and the event says why. It is renamed to `TASKDATA.refused-<Unix time>` in `office/import/`, and the one before stays. |
+| Office file already imported | Nothing in it changed. It stays in `office/import/`. |
+| Office file not imported | The event says why. The folder stays in `office/import/` and the one before stays in use: put it right and press Import again. |
+
+If another program has the current file open when the TC starts, the TC tries it again every second while no field is open, and uses no older one until then.
 
 The TC never deletes a file in `office/`. The XML files must be UTF-8 without a DOCTYPE, at most 10 MB together and 32 levels deep.
 

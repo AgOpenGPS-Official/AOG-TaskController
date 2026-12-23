@@ -123,15 +123,15 @@ The application logs the detected VT version, screen size, softkey dimensions, a
 AOG-TaskController can take in the ISOXML task file (the `TASKDATA` folder) your farm management software exports. For now it only checks the file and keeps it: its tasks can't be picked on the VT yet.
 
 1. Export the tasks as ISOXML, and unzip the export if it is a `.zip`.
-2. Close the field in AgOpenGPS. Files are only taken in while no field is open.
-3. Copy the `TASKDATA` folder into `office/import/`, next to `settings.json`. On Windows that is `%APPDATA%\AOG-TaskController\office\import\`. AOG-TaskController makes this folder when it runs. Copy the whole folder, not only the files in it.
-4. Within about 20 seconds the VT's events show `Office file imported` with the number of tasks, `Office file refused` with the reason, or `Office file already imported` if nothing in it changed.
+2. Copy the `TASKDATA` folder into `office/import/`, next to `settings.json`. On Windows that is `%APPDATA%\AOG-TaskController\office\import\`. AOG-TaskController makes this folder when it runs. Copy the whole folder, not only the files in it.
+3. Close the field in AgOpenGPS.
+4. On the VT, open Task and press Import. The line above the button then says `Imported:` with the number of tasks, `Not imported:` with the reason, or `Already imported` if nothing in it changed.
 
-If no event shows up, check that no field is open and that the files are in `office/import/TASKDATA/`. A zip, loose files in `office/import/`, or a `TASKDATA` folder inside another folder are ignored. The log says so if the files can't be read or moved.
+If Import is grey, the line above it says why: a field is open, or no `TASKDATA` folder was found. A zip, loose files in `office/import/`, or a `TASKDATA` folder inside another folder are ignored.
 
-AOG-TaskController can't tell when a map file is missing or cut short, so an interrupted copy may be taken in as it is. If that happens, copy the whole folder again. To avoid it, for example with a slow USB stick, copy the folder to the PC first and then move it into `office/import/`: a move on the same drive is done in one step.
+Wait until the copy is finished before you press Import. AOG-TaskController can't tell when a map file is missing or cut short, so an interrupted copy may be taken in as it is. If that happens, copy the whole folder again.
 
-There is no import button on the VT: a VT can't open files, so they have to be copied on the PC that runs AOG-TaskController. A new file replaces the one before, and AOG-TaskController never deletes either of them. The limits and all the messages are under "Task files" in [docs/PROTOCOL.md](docs/PROTOCOL.md).
+The files have to be copied on the PC that runs AOG-TaskController: a VT can't open files. A new file replaces the one before, and AOG-TaskController never deletes either of them. The limits and all the messages are under "Task files" in [docs/PROTOCOL.md](docs/PROTOCOL.md).
 
 ## Task Controller Capabilities
 
