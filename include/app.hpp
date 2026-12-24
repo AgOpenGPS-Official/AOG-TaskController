@@ -32,6 +32,7 @@
 #include "field_registry.hpp"
 #include "guidance_track_context.hpp"
 #include "logging_utils.hpp"
+#include "office_import.hpp"
 #include "section_demand.hpp"
 #include "settings.hpp"
 #include "task_controller.hpp"
@@ -82,6 +83,10 @@ private:
 	void log_section_demand();
 	/// @brief Warns about implements working while AOG asks for none of their sections. Call every second.
 	void check_section_demand();
+	/// @brief Lists the interrupted task as an active event while there is one. Call every second.
+	void check_interrupted_task();
+	/// @brief Looks for a folder to import and adds an event when one appears. Call every second.
+	void check_office_import();
 
 	bool setup_can_hardware();
 	bool setup_control_functions();
@@ -106,6 +111,8 @@ private:
 	void change_rate_source(std::size_t row);
 	/// @brief Finishes the task the page last showed, or keeps it open when it already was finished; logs it and adds an event
 	void toggle_shown_task_finished();
+	/// @brief Takes in the office file from the import folder, unless a field is open; logs how it went and adds an event
+	void import_office_file();
 	void try_start_vt_client();
 	void handle_vt_disconnected();
 	void log_vt_capabilities();
@@ -149,6 +156,8 @@ private:
 	static constexpr std::uint8_t HW_MSG_INFO = 1;
 
 	bool is_aog_connected() const;
+	/// @returns false also when AOG has gone silent, as it may have crashed with the field open
+	bool is_field_open() const;
 
 	std::shared_ptr<Settings> settings = std::make_shared<Settings>();
 	boost::asio::io_context ioContext = boost::asio::io_context();
@@ -190,6 +199,10 @@ private:
 	DeveloperMode developerMode;
 	std::int32_t aogSpeedMmPerS = 0; ///< AOG's last speed, also while developer mode ignores it
 	bool aogSectionControlOn = false; ///< What AOG last asked for, restored when developer mode ends
+	bool interruptedListed = false; ///< The interrupted task is an active event
+	OfficeImport officeImport;
+	bool officeFolderReady = false; ///< There is a folder to import
+	std::string officeImportResult; ///< How the last import went, until a folder comes or goes
 	std::string developerRefusal; ///< Shown as the Settings hint, empty: none
 	std::uint32_t lastDeveloperFeedMs = 0;
 	std::uint8_t gnssFixQuality = 0; ///< AOG fix quality (NMEA 2000 GNSS Method): 0=invalid, 1=GPS, 2=DGPS, 3=PPS, 4=RTK Fix, 5=Float, 6=Estimated, 7=Manual, 8=Simulated

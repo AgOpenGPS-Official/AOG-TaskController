@@ -479,6 +479,9 @@ void Application::handle_vt_soft_key(std::uint16_t objectID)
 		case TaskFinish:
 			toggle_shown_task_finished();
 			break;
+		case TaskImport:
+			import_office_file();
+			break;
 		case RatePrev:
 			if (ratePage > 0)
 			{
@@ -627,6 +630,33 @@ void Application::toggle_shown_task_finished()
 	taskShownFinished = finish;
 	log("VT") << (finish ? "Task finished" : "Task kept open") << " by the operator: \"" << taskShownField << "\"" << std::endl;
 	add_event({ "", finish ? "Task finished" : "Task kept open", taskShownField, UiColour::Grey });
+}
+
+void Application::import_office_file()
+{
+	sectionDemand.update_arriving(isobus::SystemTiming::get_timestamp_ms()); // Else a field opened in the last second is missed
+	if (is_field_open() || !officeImport.look())
+	{
+		return; // The page says why
+	}
+	const OfficeImport::Result result = officeImport.import_folder();
+	UiEvent event{ "", "Office file not imported", result.reason, UiColour::Amber };
+	officeImportResult = "Not imported: " + result.reason;
+	if (OfficeImport::Outcome::Imported == result.outcome)
+	{
+		const std::size_t tasks = officeImport.get_current()->tasks.size();
+		const std::string count = std::to_string(tasks) + (1 == tasks ? " task" : " tasks");
+		event = { "", "Office file imported", count, UiColour::Green };
+		officeImportResult = "Imported: " + count;
+	}
+	else if (OfficeImport::Outcome::Same == result.outcome)
+	{
+		event = { "", "Office file already imported", "Nothing has changed in it", UiColour::Grey };
+		officeImportResult = "Already imported, nothing has changed in it";
+	}
+	log("Tasks") << event.title << ": " << event.detail << std::endl;
+	add_event(event);
+	officeFolderReady = officeImport.look(); // So the next check keeps the result on the page
 }
 
 void Application::try_start_vt_client()
@@ -857,6 +887,7 @@ UiInputs Application::gather_ui_inputs(ClientState *implement, std::uint64_t imp
 	const std::optional<ShownTask> shown = tcServer->shown_task();
 	inputs.taskRunning = shown && shown->running;
 	inputs.workingWithoutTask = sectionDemand.is_unrecorded();
+	inputs.interruptedField = tcServer->interrupted_field().value_or("");
 	inputs.sectionDemandArriving = sectionDemand.is_arriving();
 	inputs.xteRaw = lastXteValue;
 	inputs.tcAddressOk = tcCF && tcCF->get_address_valid() && (tcCF->get_address() == PREFERRED_TC_ADDRESS);
@@ -1419,6 +1450,10 @@ void Application::update_vt_task()
 	{
 		ok &= vtCommands->string(TaskFinishText, view.finishButton, TaskFinishText_LEN);
 	}
+	const ImportStatus importStatus = import_status(officeFolderReady, is_field_open(), officeImportResult);
+	vtCommands->string(TaskImportStatus, shorten(importStatus.text, TaskImportStatus_LEN), TaskImportStatus_LEN);
+	// Only VTs from version 4 can disable a button, so it is greyed by its font
+	vtCommands->attribute(TaskImportText, FONT_ATTRIBUTE, importStatus.enabled ? FontButtonOn : FontButtonOff);
 	if (!ok)
 	{
 		return;

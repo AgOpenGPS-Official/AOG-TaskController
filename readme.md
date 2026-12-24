@@ -36,6 +36,7 @@ AgIO passes the adapter and channel to AOG-TaskController as `--can_adapter=<nam
 | `sys-tec-usb2can` | SYS TEC USB-CANmodul | Channel number | Windows |
 | `candlelight` (or `gs_usb`) | candleLight / gs_usb firmware adapters | Adapter number, 1 = the first one found | Windows |
 | `proemion` | Proemion CANlink Wi-Fi CAN devices | The device's IP address or host name, with an optional `:port` | Windows, Linux |
+| `kvaser` | Kvaser CAN interfaces, through the Kvaser driver's CANlib | Channel number, 1 = CANlib channel 0. The Kvaser driver must be installed. | Windows (on Linux, use `socketcan`) |
 | `socketcan` | Any SocketCAN interface | Interface name, default `can0` | Linux |
 
 ### Proemion CANlink
@@ -117,6 +118,21 @@ The VT object pool is embedded in the executable and automatically scales from i
 
 The application logs the detected VT version, screen size, softkey dimensions, and virtual/physical softkey counts. If a detected VT does not connect within 30 seconds, check those values and clear the terminal's stored/cached object pools before retrying.
 
+## Importing tasks from farm management software
+
+AOG-TaskController can take in the ISOXML task file (the `TASKDATA` folder) your farm management software exports. For now it only checks the file and keeps it: its tasks can't be picked on the VT yet.
+
+1. Export the tasks as ISOXML, and unzip the export if it is a `.zip`.
+2. Copy the `TASKDATA` folder into `office/import/`, next to `settings.json`. On Windows that is `%APPDATA%\AOG-TaskController\office\import\`. AOG-TaskController makes this folder when it runs. Copy the whole folder, not only the files in it.
+3. Close the field in AgOpenGPS.
+4. On the VT, open Task and press Import. The line above the button then says `Imported:` with the number of tasks, `Not imported:` with the reason, or `Already imported` if nothing in it changed.
+
+If Import is grey, the line above it says why: a field is open, or no `TASKDATA` folder was found. A zip, loose files in `office/import/`, or a `TASKDATA` folder inside another folder are ignored.
+
+Wait until the copy is finished before you press Import. AOG-TaskController can't tell when a map file is missing or cut short, so an interrupted copy may be taken in as it is. If that happens, copy the whole folder again.
+
+The files have to be copied on the PC that runs AOG-TaskController: a VT can't open files. A new file replaces the one before, and AOG-TaskController never deletes either of them. The limits and all the messages are under "Task files" in [docs/PROTOCOL.md](docs/PROTOCOL.md).
+
 ## Task Controller Capabilities
 
 - **ISO 11783-10 Version:** 2 (Second Edition)
@@ -124,7 +140,7 @@ The application logs the detected VT version, screen size, softkey dimensions, a
 - **Maximum Sections:** 64 (supports both individual sections and zone-based control)
 - **Section Control:** Generation 1 (TC-SC) with support for DDI 160/161/290
 - **Track Control:** Level 1 — negotiates the level with the implement (DDI 505/506) and switches its track control on and off (DDI 515) together with AgOpenGPS's Auto command
-- **Totals:** collects each implement's totals per AgOpenGPS field, sets them back when the field is opened again, and exports them as ISOXML in `TASKDATA/TASKDATA.XML` next to `settings.json`. Needs an AgOpenGPS version that sends the field name
+- **Totals:** collects each implement's totals per AgOpenGPS field, sets them back when the field is opened again, and exports them as ISOXML in `TASKDATA/TASKDATA.XML` next to `settings.json`. Needs an AgOpenGPS version that sends the field name. To take it to farm management software, close the field, wait about 15 seconds for the final totals, then copy the whole `TASKDATA` folder to the root of a USB stick
 
 ### Guidance data sent to implements
 

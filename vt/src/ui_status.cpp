@@ -321,13 +321,17 @@ UiStatus compute_ui_status(const UiInputs &in)
 				out.homeHint = in.pcAddress.empty() ? "This PC has no network address.\nCheck the network cable and the subnet in AgIO." : "This PC is " + in.pcAddress + ", not on " + in.aogSubnet + ".x.\nCheck the network cable and the subnet in AgIO.";
 			}
 		}
+		else if (in.implementPresent && in.workingWithoutTask)
+		{
+			out.homeHint = "The implement is working, but no task is running.\nOpen a field in AgOpenGPS to record the work.";
+		}
+		else if (!in.interruptedField.empty())
+		{
+			out.homeHint = "Task \"" + shorten(to_latin1(in.interruptedField), 32) + "\" was interrupted.\nOpen it in AgOpenGPS, or finish it on the Task page.";
+		}
 		else if (!in.implementPresent)
 		{
 			out.homeHint = "Waiting for an implement to connect.";
-		}
-		else if (in.workingWithoutTask)
-		{
-			out.homeHint = "The implement is working, but no task is running.\nOpen a field in AgOpenGPS to record the work.";
 		}
 		else if (!in.sectionControlOn)
 		{

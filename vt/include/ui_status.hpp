@@ -48,6 +48,7 @@ struct UiInputs
 	std::string fieldName; ///< UTF-8, empty: none open
 	bool taskRunning = false;
 	bool workingWithoutTask = false; ///< an implement has been working with no task to record it
+	std::string interruptedField; ///< UTF-8, field of the task that was running when the TC last stopped, empty: none
 	bool sectionDemandArriving = false;
 	bool anySectionAsked = false; ///< a section setpoint is on
 	std::optional<std::int32_t> xteRaw; ///< DDI 513 as received

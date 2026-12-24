@@ -46,6 +46,7 @@ if(NOT DEFINED CAN_DRIVER)
     list(APPEND CAN_DRIVER "SYS_TEC")
     list(APPEND CAN_DRIVER "WindowsCandleLight")
     list(APPEND CAN_DRIVER "ProemionCANlink")
+    list(APPEND CAN_DRIVER "WindowsKvaserCANlib")
   elseif(APPLE)
     set(CAN_DRIVER "MacCANPCAN")
   else()
@@ -62,7 +63,7 @@ endif()
 
 include(FetchContent)
 
-set(BOOST_INCLUDE_LIBRARIES asio align)
+set(BOOST_INCLUDE_LIBRARIES asio align property_tree)
 set(BOOST_ENABLE_CMAKE ON)
 FetchContent_Declare(
   Boost
@@ -145,6 +146,7 @@ target_link_libraries(
           Threads::Threads
           isobus::Utility
           Boost::asio
+          Boost::property_tree
           nlohmann_json::nlohmann_json
           cmake_git_version_tracking)
 
@@ -165,6 +167,15 @@ if(MSVC)
 endif()
 
 install(TARGETS ${PROJECT_NAME} RUNTIME DESTINATION bin COMPONENT applications)
+
+# A virtual implement for bench tests. It is not built by default; build the
+# aog_virtual_implement target to get it.
+add_executable(aog_virtual_implement EXCLUDE_FROM_ALL
+               tools/virtual_implement.cpp)
+target_compile_features(aog_virtual_implement PRIVATE cxx_std_20)
+target_link_libraries(
+  aog_virtual_implement PRIVATE isobus::Isobus isobus::Utility Threads::Threads
+                                isobus::HardwareIntegration)
 
 if(AOG_TC_VALIDATE_IOP)
   # BUILD_TESTING stays off so FetchContent dependencies do not add their suites

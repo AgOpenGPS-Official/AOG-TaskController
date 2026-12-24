@@ -171,7 +171,7 @@ namespace
 	{
 		if (running)
 		{
-			return task.finished ? "RUNNING, finishes on close" : "RUNNING";
+			return task.finished ? "FINISHES ON CLOSE" : "RUNNING";
 		}
 		return task.finished ? "FINISHED" : "PAUSED";
 	}
@@ -333,6 +333,19 @@ TaskPage compute_task_page(const TaskStore &store, const std::optional<ShownTask
 		result.totals = chunk.rows;
 	}
 	return result;
+}
+
+ImportStatus import_status(bool folderReady, bool fieldOpen, const std::string &lastResult)
+{
+	if (!folderReady)
+	{
+		return { lastResult.empty() ? "No TASKDATA folder in office/import" : lastResult, false };
+	}
+	if (fieldOpen)
+	{
+		return { "Close the field to import", false };
+	}
+	return { lastResult.empty() ? "TASKDATA folder found, ready to import" : lastResult, true };
 }
 
 std::string format_total(std::uint16_t ddi, std::int32_t value)

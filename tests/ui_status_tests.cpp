@@ -405,6 +405,14 @@ TEST_F(UiStatusTest, Hint)
 	EXPECT_EQ(noImplement, status.homeHint) << "no implement, home";
 	EXPECT_EQ(noImplement, status.sectionsHint) << "no implement, sections";
 
+	const std::string interrupted = "Task \"North\" was interrupted.\nOpen it in AgOpenGPS, or finish it on the Task page.";
+	in.interruptedField = "North";
+	EXPECT_EQ(interrupted, compute_ui_status(in).homeHint) << "interrupted task, no implement";
+	in.implementPresent = true;
+	EXPECT_EQ(interrupted, compute_ui_status(in).homeHint) << "interrupted task";
+	in.interruptedField = std::string(60, 'N');
+	expect_texts_fit(in, "interrupted task with a long field name");
+
 	const std::string waiting = "Waiting for AgOpenGPS on 192.168.5.x.\nCheck that AgIO is running.";
 	in.aogSilentMs.reset();
 	status = compute_ui_status(in);
@@ -421,9 +429,14 @@ TEST_F(UiStatusTest, UnrecordedHint)
 {
 	UiInputs in = working_inputs();
 	in.workingWithoutTask = true;
-	EXPECT_EQ("The implement is working, but no task is running.\nOpen a field in AgOpenGPS to record the work.", compute_ui_status(in).homeHint);
+	const std::string unrecorded = "The implement is working, but no task is running.\nOpen a field in AgOpenGPS to record the work.";
+	EXPECT_EQ(unrecorded, compute_ui_status(in).homeHint);
 	expect_texts_fit(in, "unrecorded hint");
 
+	in.interruptedField = "North";
+	EXPECT_EQ(unrecorded, compute_ui_status(in).homeHint) << "comes before an interrupted task";
+
+	in.interruptedField.clear();
 	in.implementPresent = false;
 	EXPECT_EQ("Waiting for an implement to connect.", compute_ui_status(in).homeHint) << "no implement comes first";
 }
