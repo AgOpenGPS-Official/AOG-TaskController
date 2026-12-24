@@ -291,4 +291,24 @@ TEST_F(OfficeImportTest, WaitsForTheNewestFolder)
 	loaded.retry();
 	EXPECT_EQ("B", first_task_id(loaded));
 }
+
+TEST_F(OfficeImportTest, WaitsForTheOfficeFolder)
+{
+	if (0 == geteuid())
+	{
+		GTEST_SKIP() << "root may read anything";
+	}
+	write_file(office / "0001_a/original/TASKDATA.XML", task_file("A"));
+	std::filesystem::permissions(office, std::filesystem::perms::none);
+
+	OfficeImport loaded;
+	loaded.load(directory);
+	loaded.retry();
+	EXPECT_FALSE(loaded.get_current().has_value());
+
+	std::filesystem::permissions(office, std::filesystem::perms::owner_all);
+	loaded.retry();
+	EXPECT_EQ("A", first_task_id(loaded));
+	EXPECT_EQ("0001_a", loaded.get_current_folder());
+}
 #endif
