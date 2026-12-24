@@ -9,7 +9,9 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <string>
+#include <utility>
 
 namespace isoxml
 {
@@ -20,4 +22,8 @@ namespace isoxml
 	/// @brief The structure label with its version 4 extension, which together identify a configuration: hex, last byte first
 	/// @returns Empty when the pool has no device object
 	std::string structure_label_hex(isobus::DeviceDescriptorObjectPool &pool);
+
+	/// @param deviceXml The device's DVC element, as in the store
+	/// @returns every total of the device by element number and DDI, and whether the TC may set it; empty when the XML can't be read
+	std::map<std::pair<std::uint16_t, std::uint16_t>, bool> device_totals(const std::string &deviceXml);
 }
