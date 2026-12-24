@@ -488,6 +488,54 @@ TEST_F(UiStatusTest, Alarm)
 	EXPECT_EQ(1, beyond.sectionsReportedOn) << "a section past the bars counts as on";
 }
 
+// The alarm must not depend on which implement's page was left open
+TEST_F(UiStatusTest, AlarmCountsTheImplementsNotShown)
+{
+	UiInputs in = working_inputs();
+	in.aogSilentMs = 8000;
+	in.sections[0] = SectionView::On;
+	EXPECT_EQ("The implement reports\n1 of 6 sections on.\n\nCheck AgIO and the network cable,\nor press All off.", compute_ui_status(in).alarmText);
+
+	in.sections[0] = SectionView::Off;
+	in.otherSectionsOn = 4;
+	UiStatus status = compute_ui_status(in);
+	EXPECT_TRUE(status.alarm) << "the shown implement is off, another one works";
+	EXPECT_EQ("The implements report\n4 sections on.\n\nCheck AgIO and the network cable,\nor press All off.", status.alarmText);
+	EXPECT_EQ("AgOpenGPS stopped sending.\nImplements report 4 sections on.\nCheck AgIO and the cable.", status.problem);
+	EXPECT_EQ("0 of 6", status.sectionsOn.text) << "the page itself stays about the shown implement";
+	EXPECT_EQ(0, status.sectionsReportedOn);
+
+	in.sectionControlOn = false;
+	EXPECT_TRUE(compute_ui_status(in).alarm) << "section control off on the shown implement only";
+	in.sectionControlOn = true;
+	in.sections[0] = SectionView::On;
+	EXPECT_EQ(0u, compute_ui_status(in).alarmText.find("The implements report\n5 sections on.")) << "both work";
+
+	in.otherSectionsOn = 999;
+	expect_texts_fit(in, "lost with many sections on elsewhere");
+	EXPECT_LE(compute_ui_status(in).alarmText.size(), static_cast<std::size_t>(AlarmText_LEN));
+	EXPECT_TRUE(lines_fit(compute_ui_status(in).alarmText, AlarmText_COLS));
+
+	in.aogSilentMs = 100;
+	EXPECT_FALSE(compute_ui_status(in).alarm) << "connected is no alarm";
+	EXPECT_EQ("", compute_ui_status(in).alarmText);
+	in.aogSilentMs = 8000;
+	in.developerMode = true;
+	EXPECT_FALSE(compute_ui_status(in).alarm) << "developer mode ignores AgOpenGPS";
+}
+
+TEST(ImplementPages, TheShownImplementKeepsItsPlace)
+{
+	EXPECT_EQ(7u, next_implement({ 7 }, 7)) << "one implement: pressing again stays on it";
+	EXPECT_EQ(1u, implement_page({ 5, 7 }, 7)) << "another one connects at a lower address: still on the same implement";
+	EXPECT_EQ(0u, implement_page({ 7, 9 }, 7));
+	EXPECT_EQ(5u, next_implement({ 5, 7 }, 7)) << "wraps around";
+	EXPECT_EQ(7u, next_implement({ 5, 7 }, 5));
+	EXPECT_EQ(0u, implement_page({ 5, 9 }, 7)) << "gone: the first one";
+	EXPECT_EQ(0u, implement_page({}, 7));
+	EXPECT_EQ(7u, next_implement({}, 7));
+}
+
 TEST_F(UiStatusTest, Tracker)
 {
 	SectionMismatchTracker tracker;
@@ -1232,6 +1280,44 @@ TEST(BoomRowLayout, LongNameIsCutToItsBoom)
 	ASSERT_EQ(2u, layout.labels.size());
 	EXPECT_LE(layout.labels[0].x + static_cast<int>(layout.labels[0].text.size()) * BOOM_LABEL_CHAR_WIDTH, layout.labels[1].x);
 	EXPECT_EQ(0u, layout.labels[0].text.find("Left"));
+}
+
+TEST(BoomRowLayout, LabelsAreLatin1AndKeepTheirSectionNumbers)
+{
+	const auto label = [](const std::string &name, std::uint8_t first, std::uint8_t count) {
+		return layout_boom_rows({ { name, run(first, count) } }, {}, 399, 96).labels.at(0).text;
+	};
+	EXPECT_EQ(static_cast<std::size_t>(BoomLabel0_LEN), BOOM_LABEL_LENGTH);
+	EXPECT_EQ("Micro fertiliser .. 9-16", label("Micro fertiliser tank", 8, 8)) << "shortened to what the label holds";
+	EXPECT_EQ("D\xFCnger 1-6", label("D\xC3\xBCnger", 0, 6)) << "UTF-8 to Latin-1";
+	// The Precea: its name has a letter Latin-1 lacks
+	EXPECT_EQ("Vet?mag lead\xE1si po.. 1-6", label("Vet\xC5\x91mag lead\xC3\xA1si pontja", 0, 6));
+	EXPECT_EQ("Exactly nineteen ch 9-16", label("Exactly nineteen ch", 8, 8)) << "24 characters fit";
+}
+
+TEST(BoomRowLayout, TheBarStaysWhenTheRowsDoNotDo)
+{
+	// Five booms of two sections, no offsets known: only three rows fit
+	std::vector<BoomInput> booms;
+	for (std::uint8_t i = 0; i < 5; ++i)
+	{
+		booms.push_back({ "Boom", run(static_cast<std::uint8_t>(2 * i), 2) });
+	}
+	const auto five = layout_boom_rows(booms, {}, 399, 96);
+	EXPECT_EQ(4u, five.hiddenSections);
+	EXPECT_FALSE(shows_boom_rows(five, false)) << "the bar has all ten";
+
+	booms.resize(3);
+	const auto three = layout_boom_rows(booms, {}, 399, 96);
+	EXPECT_TRUE(shows_boom_rows(three, false));
+	EXPECT_FALSE(shows_boom_rows(three, true)) << "the tap buttons of developer mode lie over the bar";
+
+	booms.resize(1);
+	EXPECT_FALSE(shows_boom_rows(layout_boom_rows(booms, {}, 399, 96), false)) << "one boom of equal sections";
+	const auto plough = layout_boom_rows({ { "Plough", run(0, 2) } }, { { -500, 1000 }, { 1000, 2000 } }, 399, 96);
+	EXPECT_TRUE(shows_boom_rows(plough, false)) << "one boom of unequal sections";
+	EXPECT_FALSE(shows_boom_rows(plough, true));
+	EXPECT_FALSE(shows_boom_rows(layout_boom_rows({}, {}, 399, 96), false)) << "nothing to draw";
 }
 
 TEST(ImplementName, WithoutDesignatorsTheSoftwareNamesIt)

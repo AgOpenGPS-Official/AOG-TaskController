@@ -57,6 +57,7 @@ struct UiInputs
 	std::vector<SectionView> sections; ///< from SectionMismatchTracker, at most 64 are used
 	std::uint8_t reportedOnBeyondBars = 0; ///< sections past MAX_UI_SECTIONS that report on; they have no bar
 	bool sectionControlOn = false;
+	std::uint32_t otherSectionsOn = 0; ///< sections that report on at the implements not shown, those with section control on
 	bool workingWithoutDemand = false;
 	bool tcAddressOk = true;
 	bool tecuClaimFailed = false;
@@ -74,11 +75,19 @@ struct UiStatus
 	std::string homeHint;
 	std::string sectionsHint;
 	std::uint8_t sectionsReportedOn = 0;
-	bool alarm = false; ///< the alarm condition, before the once-per-loss rule
+	bool alarm = false; ///< the alarm condition of any implement, before the once-per-loss rule
+	std::string alarmText; ///< empty: no alarm
 };
 
 /// @brief Works out every text and colour of the VT screens from the inputs.
 UiStatus compute_ui_status(const UiInputs &in);
+
+/// @brief The page of the implement shown, by its NAME: the page numbers move when an implement comes or goes
+/// @param names of the implements with sections, in page order
+/// @returns its index, 0 when it is not there
+std::size_t implement_page(const std::vector<std::uint64_t> &names, std::uint64_t shown);
+/// @returns the NAME on the page after the shown one, wrapping around; shown when there are no pages
+std::uint64_t next_implement(const std::vector<std::uint64_t> &names, std::uint64_t shown);
 
 /// @brief Flags sections whose reported state has differed from the setpoint for HOLD_MS.
 class SectionMismatchTracker
@@ -117,11 +126,12 @@ BarLayout layout_bar(std::uint8_t sections, std::uint16_t barWidth = 445);
 inline constexpr std::size_t MAX_BOOM_ROWS = 6; ///< The most booms drawn
 inline constexpr std::size_t MAX_BOOM_ROW_LINES = 3; ///< The most rows: more leave no room for the names over the cells
 inline constexpr std::uint16_t BOOM_LABEL_CHAR_WIDTH = 6; ///< The small font of the boom labels
+inline constexpr std::size_t BOOM_LABEL_LENGTH = 24; ///< Characters a boom label holds
 
 /// @brief One boom (the element its sections hang on) of the shown implement
 struct BoomInput
 {
-	std::string label;
+	std::string label; ///< UTF-8
 	std::vector<std::uint8_t> sections; ///< Indexes in the implement's flat section list, left to right
 	std::optional<std::int32_t> xOffset_mm; ///< Fore+/aft- of the boom, for the gaps between the rows
 };
@@ -186,8 +196,14 @@ std::string hidden_sections_text(std::size_t hidden, std::size_t total);
 /// right half), with a separator between them; the others get a row each. Each boom's name and section numbers go
 /// above its cells while the rows are high enough. When every section's offset and width are known the cells are
 /// drawn to scale over the span of the whole implement, so a 4.5 m fertiliser bar lines up with the seed rows under
-/// it; otherwise each row is split evenly.
+/// it; otherwise each row is split evenly. A name that is too long is shortened before its section numbers; without room
+/// for a readable name and the numbers, only the name is left.
 BoomRowsLayout layout_boom_rows(const std::vector<BoomInput> &booms, const std::vector<CellGeometry> &geometry, std::uint16_t barWidth, std::uint16_t areaHeight);
+
+/// @brief Whether the Sections page shows the boom rows; otherwise it shows the single bar
+/// @details Rows are for more than one boom, or one boom whose sections differ in width (a reversible plough). The bar
+/// stays when the rows would leave out sections, and in developer mode, whose tap buttons lie over the bar.
+bool shows_boom_rows(const BoomRowsLayout &layout, bool developerMode);
 
 /// @brief How the implement hangs on the tractor, from its connector (DDI 157) and where its booms are
 enum class MountKind : std::uint8_t

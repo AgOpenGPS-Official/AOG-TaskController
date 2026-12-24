@@ -26,6 +26,7 @@
 #include <optional>
 
 static_assert(TASK_TOTAL_NAME_LENGTH == TaskTotal0_LEN);
+static_assert(BOOM_LABEL_LENGTH == BoomLabel0_LEN);
 
 namespace
 {
@@ -67,11 +68,31 @@ namespace
 		return found;
 	}
 
-	/// @returns the implement the Sections page and Home show: the page-th one with sections
-	ClientMap::iterator shown_implement(ClientMap &clients, std::size_t page)
+	std::vector<std::uint64_t> names_of(const std::vector<ClientMap::iterator> &implements)
+	{
+		std::vector<std::uint64_t> names;
+		for (const auto &implement : implements)
+		{
+			names.push_back(implement->first->get_NAME().get_full_name());
+		}
+		return names;
+	}
+
+	/// @returns the implement the Sections page and Home show: the one with this NAME, else the first with sections
+	ClientMap::iterator shown_implement(ClientMap &clients, std::uint64_t name)
 	{
 		const auto withSections = implements_with_sections(clients);
-		return withSections.empty() ? clients.begin() : withSections[page % withSections.size()];
+		return withSections.empty() ? clients.begin() : withSections[implement_page(names_of(withSections), name)];
+	}
+
+	std::uint32_t sections_reported_on(const ClientState &implement)
+	{
+		std::uint32_t on = 0;
+		for (std::uint8_t i = 0; i < implement.get_number_of_sections(); ++i)
+		{
+			on += (SectionState::ON == implement.get_section_actual_state(i)) ? 1 : 0;
+		}
+		return on;
 	}
 
 	std::shared_ptr<isobus::task_controller_object::DeviceElementObject> first_element(isobus::DeviceDescriptorObjectPool &pool, isobus::task_controller_object::DeviceElementObject::Type type)
@@ -430,7 +451,7 @@ void Application::handle_vt_soft_key(std::uint16_t objectID)
 			// Pressed again on the Sections page, it turns to the next implement; Home shows the same one
 			if (MaskSections == vtDataMask)
 			{
-				sectionsPage++;
+				sectionsImplement = next_implement(sectionsPages, sectionsImplement);
 			}
 			vtDataMask = MaskSections;
 			break;
@@ -709,7 +730,7 @@ void Application::update_events()
 	lastCheckMs = isobus::SystemTiming::get_timestamp_ms();
 
 	auto clients = tcServer->get_clients();
-	const auto shown = shown_implement(clients, sectionsPage);
+	const auto shown = shown_implement(clients, sectionsImplement);
 	const bool implementShown = shown != clients.end();
 
 	const bool connected = 0 != lastAogPacketMs && !isobus::SystemTiming::time_expired_ms(lastAogPacketMs, AOG_CONNECTED_MS);
@@ -722,14 +743,14 @@ void Application::update_events()
 	{
 		aogLostAtMs = lastAogPacketMs;
 		std::uint32_t sectionsOn = 0;
-		if (implementShown)
+		std::size_t implementsOn = 0;
+		for (const auto &client : clients)
 		{
-			for (std::uint8_t i = 0; i < shown->second.get_number_of_sections(); ++i)
-			{
-				sectionsOn += (SectionState::ON == shown->second.get_section_actual_state(i)) ? 1 : 0;
-			}
+			const std::uint32_t on = sections_reported_on(client.second);
+			sectionsOn += on;
+			implementsOn += on > 0 ? 1 : 0;
 		}
-		add_event({ "", "AgOpenGPS lost", sectionsOn > 0 ? "The implement reported " + std::to_string(sectionsOn) + " sections on" : "No sections were on", UiColour::Red, "aog", true });
+		add_event({ "", "AgOpenGPS lost", sectionsOn > 0 ? (implementsOn > 1 ? "The implements reported " : "The implement reported ") + std::to_string(sectionsOn) + " sections on" : "No sections were on", UiColour::Red, "aog", true });
 	}
 	else if (connected && aogLostAtMs)
 	{
@@ -821,9 +842,10 @@ void Application::update_mismatch_events(const std::vector<SectionView> &views, 
 	lastViews = std::move(newViews);
 }
 
-UiInputs Application::gather_ui_inputs(ClientState *implement, std::uint64_t implementName)
+UiInputs Application::gather_ui_inputs(ClientState *implement, std::uint64_t implementName, std::uint32_t otherSectionsOn)
 {
 	UiInputs inputs;
+	inputs.otherSectionsOn = otherSectionsOn;
 	if (0 != lastAogPacketMs)
 	{
 		inputs.aogSilentMs = isobus::SystemTiming::get_time_elapsed_ms(lastAogPacketMs);
@@ -876,12 +898,26 @@ UiInputs Application::gather_ui_inputs(ClientState *implement, std::uint64_t imp
 void Application::update_vt_pages(bool full)
 {
 	auto clients = tcServer->get_clients();
-	const auto shown = shown_implement(clients, sectionsPage);
-	const std::size_t sectionPages = implements_with_sections(clients).size();
-	vtCommands->string(SectionsTitle, sectionPages > 1 ? "Sections " + std::to_string(sectionsPage % sectionPages + 1) + "/" + std::to_string(sectionPages) : "Sections", SectionsTitle_LEN);
+	const auto shown = shown_implement(clients, sectionsImplement);
+	sectionsPages = names_of(implements_with_sections(clients));
+	const std::size_t page = implement_page(sectionsPages, sectionsImplement);
+	if (!sectionsPages.empty())
+	{
+		// Hold on to it, so that an implement connecting at a lower address does not take its place
+		sectionsImplement = sectionsPages[page];
+	}
+	vtCommands->string(SectionsTitle, sectionsPages.size() > 1 ? "Sections " + std::to_string(page + 1) + "/" + std::to_string(sectionsPages.size()) : "Sections", SectionsTitle_LEN);
 	ClientState *implement = (shown == clients.end()) ? nullptr : &shown->second;
 	const std::uint64_t implementName = implement ? shown->first->get_NAME().get_full_name() : 0;
-	const UiInputs inputs = gather_ui_inputs(implement, implementName);
+	std::uint32_t otherSectionsOn = 0;
+	for (auto client = clients.begin(); client != clients.end(); ++client)
+	{
+		if (client != shown && client->second.is_section_control_enabled())
+		{
+			otherSectionsOn += sections_reported_on(client->second);
+		}
+	}
+	const UiInputs inputs = gather_ui_inputs(implement, implementName, otherSectionsOn);
 	update_mismatch_events(inputs.sections, implement, implementName);
 	const UiStatus status = compute_ui_status(inputs);
 	update_vt_alarm(status);
@@ -896,14 +932,12 @@ void Application::update_vt_pages(bool full)
 	}
 	update_vt_home(status, implement);
 	update_vt_sections(status, implement);
-	// One row per boom when there is more than one, or when one boom's sections differ in width (a reversible plough)
 	const BoomRowsLayout boomRows = (implement && implement->get_number_of_sections() > 0) ? layout_boom_rows(boom_inputs(*implement), section_geometry(*implement), BOOM_CELLS_WIDTH, BOOM_ROWS_HEIGHT) : BoomRowsLayout{};
-	sectionsBoomRows = boomRows.booms > 1 || boomRows.unequalWidths;
+	sectionsBoomRows = shows_boom_rows(boomRows, developerMode.is_on());
 	{
-		// Booms past the third row, and sections past 64, are not drawn: say so
+		// Sections past 64 are not drawn: say so
 		const std::size_t total = implement ? implement->get_number_of_sections() : 0;
-		const std::size_t beyondBars = total > MAX_UI_SECTIONS ? total - MAX_UI_SECTIONS : 0;
-		const std::size_t hidden = (sectionsBoomRows ? boomRows.hiddenSections : 0) + beyondBars;
+		const std::size_t hidden = total > MAX_UI_SECTIONS ? total - MAX_UI_SECTIONS : 0;
 		vtCommands->string(SectionsHidden, hidden_sections_text(hidden, total), SectionsHidden_LEN);
 	}
 	update_vt_bars(inputs.sections, full);
@@ -969,7 +1003,9 @@ void Application::update_vt_alarm(const UiStatus &status)
 	{
 		alarmShown = true;
 		alarmRaisedThisLoss = true;
-		log("VT") << "AgOpenGPS lost alarm raised: implement reports " << status.sectionsOn.text << " sections on" << std::endl;
+		std::string reported = status.alarmText.substr(0, status.alarmText.find("\n\n"));
+		std::replace(reported.begin(), reported.end(), '\n', ' ');
+		log("VT") << "AgOpenGPS lost alarm raised: " << reported << std::endl;
 	}
 	else if (alarmShown && !status.alarm)
 	{
@@ -979,7 +1015,7 @@ void Application::update_vt_alarm(const UiStatus &status)
 
 	if (alarmShown)
 	{
-		vtCommands->string(AlarmText, "The implement reports\n" + status.sectionsOn.text + " sections on.\n\nCheck AgIO and the network cable,\nor press All off.", AlarmText_LEN);
+		vtCommands->string(AlarmText, status.alarmText, AlarmText_LEN);
 	}
 }
 

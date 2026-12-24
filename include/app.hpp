@@ -116,7 +116,8 @@ private:
 	/// @brief Collects what compute_ui_status() needs, and feeds the section mismatch timers
 	/// @param implement the shown implement, nullptr when none
 	/// @param implementName its NAME
-	UiInputs gather_ui_inputs(ClientState *implement, std::uint64_t implementName);
+	/// @param otherSectionsOn the sections that report on at the other implements, those with section control on
+	UiInputs gather_ui_inputs(ClientState *implement, std::uint64_t implementName, std::uint32_t otherSectionsOn);
 	/// @brief Brings every VT page up to date, then makes sure the right mask is showing
 	/// @param full true on the first run after the VT connects
 	void update_vt_pages(bool full);
@@ -270,7 +271,8 @@ private:
 	std::map<std::uint64_t, ImplementSnapshot> implementSnapshots;
 	std::uint16_t vtDataMask = 0; ///< The data mask to show when no alarm is up
 	std::size_t devicesPage = 0; ///< The Devices page shown, wraps around
-	std::size_t sectionsPage = 0; ///< Which implement with sections the Sections page and Home show, wraps around
+	std::uint64_t sectionsImplement = 0; ///< NAME of the implement the Sections page and Home show, 0 until one with sections connects
+	std::vector<std::uint64_t> sectionsPages; ///< NAMEs of the implements with sections, in page order, as last shown
 	bool sectionsBoomRows = false; ///< The Sections page shows one row per boom instead of the single bar
 	bool barBoomRows = false; ///< sectionsBoomRows when the bars were last laid out
 	std::uint8_t barSections = 0xFF; ///< The section count the bars are laid out for, 0xFF = not laid out
