@@ -103,6 +103,7 @@ namespace
 void OfficeImport::load(const std::filesystem::path &directory)
 {
 	officeDirectory = directory / "office";
+	unread = true;
 	try
 	{
 		std::filesystem::create_directories(officeDirectory / "import");
@@ -201,7 +202,6 @@ const std::string &OfficeImport::get_current_folder() const
 
 void OfficeImport::read_kept()
 {
-	unread = true;
 	currentFolder.clear();
 	const auto folders = numbered_folders(officeDirectory);
 	for (auto folder = folders.rbegin(); folder != folders.rend(); ++folder)
