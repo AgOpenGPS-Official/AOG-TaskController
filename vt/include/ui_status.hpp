@@ -145,6 +145,12 @@ std::string shorten(std::string text, std::size_t capacity);
 /// @returns e.g. "Rev 3.0 km/h" for a negative speed
 std::string format_speed(std::int32_t mmPerS);
 std::string format_metres(std::int32_t mm);
+/// @brief "Working width 2.51 m, default 2.40 m"; either part is left out when it is not known (0); empty when neither is
+std::string working_width_text(std::int32_t widthMm, std::int32_t defaultWidthMm);
+/// @brief The section widths, equal neighbours grouped: "7 x 0.13, 2 x 2.10, 7 x 0.13 m"; empty when any width is not known
+std::string section_widths_text(const std::vector<std::int32_t> &widthsMm);
+/// @brief "Working width 2.51 m: 7 x 0.13, 2 x 2.10, 7 x 0.13 m", or just the working width when the sections don't fit maxLength
+std::string sections_width_text(std::int32_t widthMm, const std::vector<std::int32_t> &widthsMm, std::size_t maxLength);
 /// @brief All inputs in mm. X is along the implement, positive Y is right; connectorX gives the hitch as reference.
 std::string offset_text(std::optional<std::int32_t> boomX, std::optional<std::int32_t> boomY, std::optional<std::int32_t> connectorX);
 /// @brief Names a device class.

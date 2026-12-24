@@ -24,6 +24,7 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -254,6 +255,26 @@ namespace RateChannelState
 	constexpr std::uint8_t Confirming = 0x20; ///< A 158 command is waiting for its answer
 } // namespace RateChannelState
 
+/// @brief One geometry message for a client: a request value command, or a change threshold measurement command
+struct GeometryCommand
+{
+	std::uint16_t ddi = 0;
+	std::uint16_t element = 0;
+	bool changeThreshold = false; ///< A measurement command (answered by PDACK) rather than a request (answered by a value)
+	bool operator==(const GeometryCommand &other) const
+	{
+		return ddi == other.ddi && element == other.element && changeThreshold == other.changeThreshold;
+	}
+};
+
+/// @brief What to do with a client's geometry messages now, see ClientState::next_geometry_command()
+struct GeometryStep
+{
+	std::optional<GeometryCommand> send; ///< The message to send now, if any
+	bool retry = false; ///< The message sent is the one that had no answer
+	std::optional<GeometryCommand> abandoned; ///< The message that had no answer after its last try
+};
+
 class ClientState
 {
 public:
@@ -265,6 +286,10 @@ public:
 	std::uint8_t get_section_actual_state(std::uint8_t section) const;
 	std::uint16_t get_element_number_for_section(std::uint8_t section) const;
 	void set_element_number_for_section(std::uint8_t section, std::uint16_t elementNumber);
+	/// @brief The element that reported the section's state (Actual Condensed Work State), for a section the DDOP
+	/// gave no element of its own. A section element from the DDOP stays: per-element setpoints (DDI 141) go to it,
+	/// and its parents, the reporting element among them, are what is_element_or_parent_off() walks.
+	void note_section_reported_by(std::uint8_t section, std::uint16_t elementNumber);
 	bool try_get_section_for_element(std::uint16_t elementNumber, std::uint8_t &section) const;
 	bool is_any_section_setpoint_on() const;
 	/// @brief A section reports on, or the implement's actual work state is on: a change of rate source is refused
@@ -282,6 +307,35 @@ public:
 	isobus::DeviceDescriptorObjectPool &get_pool();
 	bool are_measurement_commands_sent() const;
 	void mark_measurement_commands_sent();
+	/// @brief Queues a geometry message, sent by next_geometry_command() one at a time
+	void queue_geometry_command(const GeometryCommand &command);
+	/// @brief Queues every change threshold again, except those still waiting in the queue. An implement stops all its
+	/// measurements when the task totals active bit changes.
+	void requeue_geometry_change_thresholds();
+	/// @brief Paces the geometry messages as ISO 11783-10 6.8 b) and c) ask: the next request or measurement command
+	/// goes to a client only after it answered the previous one. A client answers within 200 ms; one without an answer
+	/// after T3 (1.25 s, ISO 11783-3 5.12.2) is asked again, three times in all. A measurement command is not
+	/// repeated: version 3 clients acknowledge only refusals, so silence there means it was taken.
+	/// @param[in] nowMs The current time
+	/// @returns The message to send now, if any, and the one given up on
+	GeometryStep next_geometry_command(std::uint32_t nowMs);
+	/// @brief Counts an answer for (DDI, element): a value, or a PDACK (a refusal, or a measurement command taken).
+	/// It frees the way for the next geometry message when it answers the one in flight.
+	/// @returns True when (DDI, element) was a request still waiting for its answer
+	bool on_geometry_answer(std::uint16_t ddi, std::uint16_t element);
+	/// @returns The number of geometry requests not answered yet, queued or in flight
+	std::size_t get_unanswered_geometry_requests() const;
+	/// @brief Stores a geometry value (DDI 67-70, 134-136) the implement answered or reported
+	/// @returns The value it had before, if any
+	std::optional<std::int32_t> set_geometry_value(std::uint16_t ddi, std::uint16_t element, std::int32_t value);
+	std::optional<std::int32_t> get_geometry_value(std::uint16_t ddi, std::uint16_t element) const;
+
+	/// @brief Whether the geometry values asked after connect have all come, or have had 2 seconds to come
+	/// @param[in] nowMs The current time
+	/// @returns True when the widths known now are the ones to report
+	bool is_geometry_settled(std::uint32_t nowMs) const;
+	/// @brief Sets a section's width from its requested DDI 67, unless the DDOP gave it one
+	void apply_requested_section_width(std::uint8_t section, std::int32_t widthMm);
 	/// @brief Schedules the TC's section control state to be applied to this client at the given time.
 	void schedule_initial_section_control(std::uint32_t dueMs);
 	/// @brief Returns true (once) when the scheduled initial section control state is due.
@@ -322,6 +376,8 @@ public:
 	void set_section_width_mm(std::uint8_t section, std::int32_t widthMm);
 	/// @brief The width of the sections reporting on, from the DDOP widths: the width when the implement has no DDI 67
 	std::int32_t get_active_section_width_mm() const;
+	/// @returns The section's width in mm from the DDOP or a request, 0 = not known
+	std::int32_t get_section_width_mm(std::uint8_t section) const;
 	/// @brief Adds width x speed x time to the implement's own area count (used when it has no DDI 116)
 	void add_fallback_area(std::int32_t widthMm, std::int32_t speedMmPerSecond, std::uint32_t nowMs);
 	/// @brief The area counted by add_fallback_area since the implement connected, m2
@@ -348,6 +404,15 @@ public:
 private:
 	isobus::DeviceDescriptorObjectPool pool; ///< The device descriptor object pool (DDOP) for the TC
 	bool areMeasurementCommandsSent = false; ///< Whether or not the measurement commands have been sent
+	std::set<std::pair<std::uint16_t, std::uint16_t>> unansweredGeometryRequests; ///< (DDI, element) requests queued or in flight
+	std::deque<GeometryCommand> geometryQueue; ///< Geometry messages still to send, one at a time
+	std::vector<GeometryCommand> geometryChangeThresholds; ///< Every change threshold asked for, see requeue_geometry_change_thresholds()
+	std::optional<GeometryCommand> geometryInFlight; ///< The geometry message waiting for its answer
+	std::uint32_t geometrySentMs = 0; ///< When the message in flight was last sent
+	std::uint8_t geometryTries = 0; ///< How often the message in flight was sent
+	std::map<std::pair<std::uint16_t, std::uint16_t>, std::int32_t> geometryValues; ///< (DDI, element) -> the implement's last answer or report
+	std::set<std::uint8_t> sectionsWithRequestedWidth; ///< Sections whose width came from a request rather than the DDOP
+	std::uint32_t geometryFirstAskedMs = 0; ///< When the first geometry message went out: a new implement's connect message waits at most 2 s from here
 	std::optional<std::uint32_t> initialSectionControlDueMs; ///< When to apply the TC's section control state after connect
 	std::map<isobus::DataDescriptionIndex, std::uint16_t> ddiToElementNumber; ///< Mapping of DDI to element number // TODO: better way to do this?
 
@@ -381,6 +446,20 @@ private:
 };
 
 // Create the task controller server object, this will handle all the ISOBUS communication for us
+/// @brief Reads a geometry value as the implement meant it. Some send a negative offset (DDI 134-136) as 16 bits
+/// without the sign: the Kverneland plough gives -2000 mm as 63536. No part of an implement is 32.8 to 65.5 m away
+/// from its reference point, so offsets in that range are read as 16-bit values.
+/// @param[in] ddi The geometry DDI
+/// @param[in] value The value as received
+/// @returns The value to use
+std::int32_t read_geometry_value(std::uint16_t ddi, std::int32_t value);
+
+/// @brief The boom a section belongs to: the top-level element under the device, or the device itself when the
+/// section hangs on it directly (the PSD, the Kverneland plough)
+/// @returns nullptr when the section's parents don't lead to a device
+std::shared_ptr<isobus::task_controller_object::DeviceElementObject> boom_of_section(isobus::DeviceDescriptorObjectPool &pool,
+                                                                                     std::shared_ptr<isobus::task_controller_object::DeviceElementObject> section);
+
 class MyTCServer : public isobus::TaskControllerServer
 {
 public:
@@ -412,6 +491,11 @@ public:
 	/// @brief Returns a copy of the client map, so the result stays valid after clientsMutex is released.
 	std::map<std::shared_ptr<isobus::ControlFunction>, ClientState> get_clients();
 	void request_measurement_commands();
+	/// @brief Queues a request for each geometry DDI (67-70, 134-136) in the client's DDOP, and a change threshold
+	/// measurement command for those that report on change
+	void request_geometry_values(std::shared_ptr<isobus::ControlFunction> client, ClientState &state);
+	/// @brief Sends the client's next geometry message once the previous one is answered, see ClientState::next_geometry_command()
+	void send_geometry_values(std::shared_ptr<isobus::ControlFunction> client, ClientState &state);
 	void update_section_states(std::vector<bool> &sectionStates);
 	void update_section_control_enabled(bool enabled);
 
