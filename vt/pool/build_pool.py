@@ -493,7 +493,7 @@ def build():
     P.nxt = 10600
     P.add(KeyTask, key(KeyTask, DARK, 9, [(new(None, picture, icon(draw_task, 'Task'), 80), 0, 0)]))
 
-    # One implement per page, ten totals each; more go on further pages ("Task 1/2")
+    # One implement per page, eight totals each; more go on further pages ("Task 1/2")
     TaskTitle = out('TaskTitle', 320, 28, F_TITLE, initial='Task')
     TaskField = out('TaskField', 448, 20, F_VALUE)
     TaskState = out('TaskState', 448, 20, F_VALUE)
@@ -509,7 +509,8 @@ def build():
     TaskFinishGroup = new('TaskFinishGroup', container, 192, 40, 1, [(TaskFinish, 0, 0)])
     task = [(HEADER_BAR, 0, 0), (TaskTitle, 12, 10), (HeaderDot, 336, 14), (HeaderStatus, 358, 12),
             (TaskField, 16, 54), (TaskState, 16, 78), (TaskStarted, 16, 102), (SEP, 16, 122), (TaskImplement, 16, 130)]
-    task += [(TaskTotalRow0 + k, 32, 156 + 22*k) for k in range(10)] + [(SEP, 16, 382), (TaskFinishGroup, 272, 78)]
+    # Rows 8 and 9 stay in the pool unshown, so no later ID moves
+    task += [(TaskTotalRow0 + k, 32, 156 + 22*k) for k in range(8)] + [(SEP, 16, 382), (TaskFinishGroup, 272, 78)]
     masks['MaskTask'] = task
     new('MaskTask', mask, WHITE, 4000, task, fixed=1006)
 
@@ -524,6 +525,39 @@ def build():
     TaskImportStatus = out('TaskImportStatus', 448, 14, F_SOURCE)
     task += [(TaskImportStatus, 16, 402), (TaskImport, 168, 434)]
     P.objs[P.names['MaskTask']] = mask(P.names['MaskTask'], WHITE, 4000, task)
+
+    TaskPrev = new('TaskPrev', button, 88, 40, LIGHT, 42, 0, [(label(80, 20, F_VALUE, 'Prev', 1), 0, 6)])
+    TaskNext = new('TaskNext', button, 88, 40, LIGHT, 43, 0, [(label(80, 20, F_VALUE, 'Next', 1), 0, 6)])
+    TaskPageText = out('TaskPageText', 84, 20, F_VALUE, just=1)
+    TaskPaging = new('TaskPaging', container, 272, 40, 1, [(TaskPrev, 0, 0), (TaskPageText, 94, 10), (TaskNext, 184, 0)])
+    TaskListOpen = new('TaskListOpen', button, 144, 40, LIGHT, 44, 0, [(label(136, 20, F_VALUE, 'Task list', 1), 0, 6)])
+    TaskListGroup = new('TaskListGroup', container, 144, 40, 1, [(TaskListOpen, 0, 0)])
+    task += [(TaskPaging, 104, 338), (TaskListGroup, 16, 434)]
+    P.objs[P.names['MaskTask']] = mask(P.names['MaskTask'], WHITE, 4000, task)
+
+    TaskListTitle = out('TaskListTitle', 320, 28, F_TITLE, initial='Task list')
+    TaskListWork = out('TaskListWork', 448, 14, F_SOURCE)
+    TaskListNoneState = out('TaskListNoneState', 96, 14, F_LABEL, just=2)
+    TaskListNone = new('TaskListNone', button, 448, 34, LIGHT, 45, 0, [(label(240, 20, F_VALUE, 'No office task'), 8, 3), (TaskListNoneState, 336, 6)])
+    TaskListNoneGroup = new('TaskListNoneGroup', container, 448, 34, 1, [(TaskListNone, 0, 0)])
+    TaskListName0 = out('TaskListName0', 420, 20, F_VALUE, n=7)
+    TaskListField0 = out('TaskListField0', 320, 14, F_LABEL, n=7)
+    TaskListState0 = out('TaskListState0', 96, 14, F_LABEL, just=2, n=7)
+    TaskListButton0 = P.alloc('TaskListButton0', 7)
+    TaskListRow0 = P.alloc('TaskListRow0', 7)
+    for k in range(7):
+        P.add(TaskListButton0 + k, button(TaskListButton0 + k, 448, 42, LIGHT, 46 + k, 0, [(TaskListName0 + k, 8, 0), (TaskListField0 + k, 8, 20), (TaskListState0 + k, 336, 20)]))
+        P.add(TaskListRow0 + k, container(TaskListRow0 + k, 448, 42, 1, [(TaskListButton0 + k, 0, 0)]))
+    TaskListPrev = new('TaskListPrev', button, 88, 40, LIGHT, 53, 0, [(label(80, 20, F_VALUE, 'Prev', 1), 0, 6)])
+    TaskListNext = new('TaskListNext', button, 88, 40, LIGHT, 54, 0, [(label(80, 20, F_VALUE, 'Next', 1), 0, 6)])
+    TaskListPageText = out('TaskListPageText', 84, 20, F_VALUE, just=1)
+    TaskListPaging = new('TaskListPaging', container, 272, 40, 1, [(TaskListPrev, 0, 0), (TaskListPageText, 94, 10), (TaskListNext, 184, 0)])
+    TaskListBack = new('TaskListBack', button, 144, 40, LIGHT, 55, 0, [(label(136, 20, F_VALUE, 'Back', 1), 0, 6)])
+    taskList = [(HEADER_BAR, 0, 0), (TaskListTitle, 12, 10), (HeaderDot, 336, 14), (HeaderStatus, 358, 12), (TaskListWork, 16, 52), (TaskListNoneGroup, 16, 70)]
+    taskList += [(TaskListRow0 + k, 16, 108 + 44*k) for k in range(7)] + [(TaskListPaging, 16, 434), (TaskListBack, 320, 434)]
+    masks['MaskTaskList'] = taskList
+    new('MaskTaskList', mask, WHITE, 4000, taskList, fixed=1007)
+    assert P.nxt <= 10800, P.nxt  # Taken from there on by other pages
 
     check(P, masks)
     return P
@@ -542,7 +576,8 @@ PicSeeder PicSprayer PicSpreader PicCultivator PicImplement
 SetScOnConnect SetScOnField SetTecu SetTecuDetail SetNmea SetAbout1 SetAbout2 DeveloperGroup TestSpeed AlarmText
 MaskRate SoftKeyMaskRate RateElement0 RateType0 RateSource0 RateNow0 RateElementButton0 RateSourceButton0 RateRow0 RatePrev RateNext RatePageText RatePaging RateAskAgain RateAskAgainGroup RateWarning
 MaskTask KeyTask TaskTitle TaskField TaskState TaskStarted TaskImplement TaskTotal0 TaskValue0 TaskTotalRow0 TaskFinish TaskFinishText TaskFinishGroup
-TaskImport TaskImportText TaskImportStatus FontButtonOff FontButtonOn'''.split()
+TaskImport TaskImportText TaskImportStatus FontButtonOff FontButtonOn
+TaskPrev TaskNext TaskPageText TaskPaging TaskListOpen TaskListGroup MaskTaskList TaskListTitle TaskListWork TaskListNoneState TaskListNone TaskListNoneGroup TaskListName0 TaskListField0 TaskListState0 TaskListButton0 TaskListRow0 TaskListPrev TaskListNext TaskListPageText TaskListPaging TaskListBack'''.split()
 for _p in ('Home', 'Sections'):
     REQUIRED += [_p + 'Glyph' + g + s for g in ('On', 'Off', 'ShouldOn', 'ShouldOff', 'Manual') for s in ('', 'Block')]
     REQUIRED += [_p + 'GlyphShouldOnMark', _p + 'GlyphShouldOffMark']
@@ -550,7 +585,8 @@ ARRAYS = {'HomeSlot0': 64, 'SectionsSlot0': 64, 'SectionsNumber0': 64, 'TapButto
           'EventDot0': 8, 'EventTime0': 8, 'EventTitle0': 8, 'EventDetail0': 8, 'EventActive0': 8,
           'DevDot0': 6, 'DevPicture0': 6, 'DevName0': 6, 'DevLineA0': 6, 'DevLineB0': 6, 'DevSeparator0': 5,
           'RateElement0': 8, 'RateType0': 8, 'RateSource0': 8, 'RateNow0': 8, 'RateElementButton0': 8, 'RateSourceButton0': 8, 'RateRow0': 8,
-          'TaskTotal0': 10, 'TaskValue0': 10, 'TaskTotalRow0': 10}
+          'TaskTotal0': 10, 'TaskValue0': 10, 'TaskTotalRow0': 10,
+          'TaskListName0': 7, 'TaskListField0': 7, 'TaskListState0': 7, 'TaskListButton0': 7, 'TaskListRow0': 7}
 MULTILINE = {'ProblemText', 'HomeHint', 'SectionsHint', 'SectionsOffset', 'AlarmText', 'RateNow0', 'RateWarning'}
 
 

@@ -158,6 +158,28 @@
 #define TaskImportText 10644
 #define TaskImport 10645
 #define TaskImportStatus 10646
+#define TaskPrev 10648
+#define TaskNext 10650
+#define TaskPageText 10651
+#define TaskPaging 10652
+#define TaskListOpen 10654
+#define TaskListGroup 10655
+#define TaskListTitle 10656
+#define TaskListWork 10657
+#define TaskListNoneState 10658
+#define TaskListNone 10660
+#define TaskListNoneGroup 10661
+#define TaskListName0 10662
+#define TaskListField0 10669
+#define TaskListState0 10676
+#define TaskListButton0 10683
+#define TaskListRow0 10690
+#define TaskListPrev 10698
+#define TaskListNext 10700
+#define TaskListPageText 10701
+#define TaskListPaging 10702
+#define TaskListBack 10704
+#define MaskTaskList 1007
 
 #define HeaderStatus_LEN 10
 #define ProblemText_LEN 175
@@ -205,6 +227,14 @@
 #define TaskFinishText_LEN 15
 #define RowTaskValue_LEN 25
 #define TaskImportStatus_LEN 56
+#define TaskPageText_LEN 7
+#define TaskListTitle_LEN 20
+#define TaskListWork_LEN 56
+#define TaskListNoneState_LEN 12
+#define TaskListName0_LEN 35
+#define TaskListField0_LEN 40
+#define TaskListState0_LEN 12
+#define TaskListPageText_LEN 7
 
 #define ProblemText_COLS 35
 #define HomeHint_COLS 56
@@ -239,3 +269,8 @@
 #define TaskTotal0_COUNT 10
 #define TaskValue0_COUNT 10
 #define TaskTotalRow0_COUNT 10
+#define TaskListName0_COUNT 7
+#define TaskListField0_COUNT 7
+#define TaskListState0_COUNT 7
+#define TaskListButton0_COUNT 7
+#define TaskListRow0_COUNT 7

@@ -187,21 +187,34 @@ TEST_F(TaskPageTest, TwoImplementsMakeTwoPages)
 	EXPECT_EQ(next.implement, "Spreader   not connected");
 	ASSERT_EQ(next.totals.size(), 1u);
 	EXPECT_EQ(next.totals[0].name, "Work time");
-	const TaskPage wrapped = page_at(2);
-	EXPECT_EQ(wrapped.page, 0u);
-	EXPECT_EQ(wrapped.title, "Task 1/2");
+	const TaskPage pastTheEnd = page_at(2);
+	EXPECT_EQ(pastTheEnd.page, 1u);
+	EXPECT_EQ(pastTheEnd.pages, 2u);
+	EXPECT_EQ(pastTheEnd.title, "Task 2/2");
 }
 
-TEST_F(TaskPageTest, ElevenTotalsMakeTwoPages)
+TEST_F(TaskPageTest, AnOfficeTaskIsNamedBehindTheField)
+{
+	Task &task = add_task("Cojali", { "2026-12-17T08:10:00" });
+	task.office = OfficeLink{ "folder", "TSK1", "Sprayer Formation", {} };
+	EXPECT_EQ(page().field, "Cojali: Sprayer Formation");
+	task.office->name.clear();
+	EXPECT_EQ(page().field, "Cojali: TSK1");
+	task.office->name = "Sprayer Formation";
+	task.field = "A very long field name";
+	EXPECT_EQ(page().field, "A very long f..: Sprayer Formation");
+}
+
+TEST_F(TaskPageTest, NineTotalsMakeTwoPages)
 {
 	add_task("North 40", { "2026-12-17T08:10:00" });
-	for (std::int32_t i = 0; i < 11; ++i)
+	for (std::int32_t i = 0; i < 9; ++i)
 	{
 		add_value(0, 0xE001 + i, i);
 	}
 	const TaskPage first = page_at(0);
 	const TaskPage second = page_at(1);
-	EXPECT_EQ(first.totals.size(), 10u);
+	EXPECT_EQ(first.totals.size(), 8u);
 	EXPECT_EQ(second.totals.size(), 1u);
 	EXPECT_EQ(first.implement, "Sprayer   read 10:30");
 	EXPECT_EQ(second.implement, "Sprayer   read 10:30");

@@ -16,6 +16,7 @@
 
 #include "logging_utils.hpp"
 #include "rate_page.hpp"
+#include "task_list.hpp"
 #include "task_page.hpp"
 
 #include <algorithm>
@@ -26,6 +27,11 @@
 #include <optional>
 
 static_assert(TASK_TOTAL_NAME_LENGTH == TaskTotal0_LEN);
+static_assert(TASK_FIELD_LENGTH == TaskField_LEN);
+static_assert(TASK_LIST_NAME_LENGTH == TaskListName0_LEN);
+static_assert(TASK_LIST_FIELD_LENGTH == TaskListField0_LEN);
+static_assert(TASK_LIST_WORK_LENGTH == TaskListWork_LEN);
+static_assert(TASK_LIST_ROWS == TaskListRow0_COUNT);
 
 namespace
 {
@@ -42,6 +48,8 @@ namespace
 	constexpr std::uint8_t FONT_ATTRIBUTE = 4;
 	constexpr std::uint8_t LINE_ATTRIBUTE = 1;
 	constexpr std::uint32_t RATE_REFUSAL_MS = 5000;
+	// The VT takes one command at a time, so for a moment after a change it still shows the rows from before
+	constexpr std::uint32_t TASK_LIST_SETTLE_MS = 1000;
 	constexpr const char *VT_VERSIONS[] = { "2", "3", "4", "5", "6" };
 
 	std::string subnet_text(const std::array<std::uint8_t, 3> &subnet)
@@ -314,8 +322,7 @@ void Application::handle_vt_soft_key(std::uint16_t objectID)
 			vtDataMask = MaskRate;
 			break;
 		case KeyTask:
-			// Pressed again on the Task page, it turns to the next page
-			taskPage = (MaskTask == vtDataMask) ? taskPage + 1 : 0;
+			taskPage = 0;
 			vtDataMask = MaskTask;
 			break;
 		case TaskFinish:
@@ -323,6 +330,34 @@ void Application::handle_vt_soft_key(std::uint16_t objectID)
 			break;
 		case TaskImport:
 			import_office_file();
+			break;
+		case TaskPrev:
+			if (taskPage > 0)
+			{
+				--taskPage;
+			}
+			break;
+		case TaskNext:
+			++taskPage;
+			break;
+		case TaskListOpen:
+			taskListPage = 0;
+			vtDataMask = MaskTaskList;
+			break;
+		case TaskListPrev:
+			if (taskListPage > 0)
+			{
+				--taskListPage;
+			}
+			break;
+		case TaskListNext:
+			++taskListPage;
+			break;
+		case TaskListBack:
+			vtDataMask = MaskTask;
+			break;
+		case TaskListNone:
+			pick_office_task(std::nullopt);
 			break;
 		case RatePrev:
 			if (ratePage > 0)
@@ -374,6 +409,14 @@ void Application::handle_vt_soft_key(std::uint16_t objectID)
 			else if (objectID >= RateSourceButton0 && objectID < RateSourceButton0 + RATE_ROWS_PER_PAGE)
 			{
 				change_rate_source(objectID - RateSourceButton0);
+			}
+			else if (objectID >= TaskListButton0 && objectID < TaskListButton0 + TASK_LIST_ROWS)
+			{
+				const std::size_t row = objectID - TaskListButton0;
+				if (row < taskListShown.size() && !taskListShown[row].task.empty())
+				{
+					pick_office_task(taskListShown[row]);
+				}
 			}
 			break;
 	}
@@ -502,6 +545,36 @@ void Application::import_office_file()
 	officeFolderReady = officeImport.look(); // So the next check keeps the result on the page
 }
 
+void Application::pick_office_task(const std::optional<OfficeLink> &link)
+{
+	if (!taskListVisit)
+	{
+		return;
+	}
+	if (!isobus::SystemTiming::time_expired_ms(taskListChangedMs, TASK_LIST_SETTLE_MS))
+	{
+		log("VT") << "The task list has just changed, nothing picked" << std::endl;
+		return;
+	}
+	if (!tcServer->move_visit(*taskListVisit, link))
+	{
+		log("VT") << "The visit or the task changed, nothing picked" << std::endl;
+		return;
+	}
+	const TaskStore store = tcServer->get_task_store();
+	const auto visit = tcServer->current_visit();
+	const Task &record = store.tasks[visit->task];
+	officeAnsweredStart = record.periods[visit->period].start;
+	officeTasksToPick = 0;
+	const std::string title = record.office ? "Office task picked" : "No office task";
+	const std::string detail = record.office ? record.office->display_name() : record.field;
+	log("VT") << title << " by the operator: \"" << detail << "\"" << std::endl;
+	add_event({ "", title, detail, UiColour::Grey });
+	taskShown.reset(); // Else a quick "Finish task" would finish the record the visit left
+	vtDataMask = MaskTask;
+	taskPage = 0;
+}
+
 void Application::try_start_vt_client()
 {
 	const auto vtPartner = vtClient->get_partner_control_function();
@@ -561,6 +634,9 @@ void Application::handle_vt_disconnected()
 		ratePage = 0;
 		taskPage = 0;
 		taskShown.reset();
+		taskListPage = 0;
+		taskListVisit.reset();
+		taskListShown.clear();
 		rateShown.clear();
 		rateRefusal.clear();
 		{
@@ -730,6 +806,7 @@ UiInputs Application::gather_ui_inputs(ClientState *implement, std::uint64_t imp
 	inputs.taskRunning = shown && shown->running;
 	inputs.workingWithoutTask = sectionDemand.is_unrecorded();
 	inputs.interruptedField = tcServer->interrupted_field().value_or("");
+	inputs.officeTasks = officeTasksToPick;
 	inputs.sectionDemandArriving = sectionDemand.is_arriving();
 	inputs.xteRaw = lastXteValue;
 	inputs.tcAddressOk = tcCF && tcCF->get_address_valid() && (tcCF->get_address() == PREFERRED_TC_ADDRESS);
@@ -784,7 +861,7 @@ void Application::update_vt_pages(bool full)
 	vtCommands->active_mask(alarmShown ? MaskAlarm : vtDataMask);
 	if (0 != lastRateControllerMs)
 	{
-		for (const std::uint16_t dataMask : { MaskHome, MaskSections, MaskDevices, MaskEvents, MaskSettings, MaskRate, MaskTask })
+		for (const std::uint16_t dataMask : { MaskHome, MaskSections, MaskDevices, MaskEvents, MaskSettings, MaskRate, MaskTask, MaskTaskList })
 		{
 			vtCommands->soft_key_mask(dataMask, SoftKeyMaskRate);
 		}
@@ -795,6 +872,7 @@ void Application::update_vt_pages(bool full)
 	update_vt_events();
 	update_vt_rate();
 	update_vt_task();
+	update_vt_task_list();
 	update_vt_devices(status, clients, implement);
 	update_vt_settings();
 	const bool developer = developerMode.is_on();
@@ -1081,6 +1159,9 @@ void Application::update_vt_task()
 			vtCommands->string(TaskValue0 + i, shorten(view.totals[i].value, TaskValue0_LEN), TaskValue0_LEN);
 		}
 	}
+	vtCommands->string(TaskPageText, shorten(std::to_string(view.page + 1) + "/" + std::to_string(view.pages), TaskPageText_LEN), TaskPageText_LEN);
+	vtCommands->shown(TaskPaging, view.pages > 1);
+	vtCommands->shown(TaskListGroup, officeImport.get_current().has_value());
 	ok &= vtCommands->shown(TaskFinishGroup, !view.finishButton.empty());
 	if (!view.finishButton.empty())
 	{
@@ -1102,6 +1183,62 @@ void Application::update_vt_task()
 	taskShown = shown;
 	taskShownFinished = store.tasks[shown->index].finished;
 	taskShownField = store.tasks[shown->index].field;
+}
+
+void Application::update_vt_task_list()
+{
+	if (!officeImport.get_current())
+	{
+		taskListVisit.reset();
+		taskListShown.clear();
+		return;
+	}
+	const TaskStore store = tcServer->get_task_store();
+	const std::optional<Visit> visit = tcServer->current_visit();
+	const std::vector<office_tasks::Offered> offered = offered_office_tasks(store);
+	const TaskListPage view = compute_task_list(store, visit, offered, std::time(nullptr), taskListPage);
+	taskListPage = view.page;
+	vtCommands->string(TaskListTitle, shorten(view.title, TaskListTitle_LEN), TaskListTitle_LEN);
+	if (vtCommands->string(TaskListWork, shorten(view.work, TaskListWork_LEN), TaskListWork_LEN))
+	{
+		if (taskListVisit != visit)
+		{
+			taskListChangedMs = isobus::SystemTiming::get_timestamp_ms();
+		}
+		taskListVisit = visit;
+	}
+	vtCommands->string(TaskListNoneState, shorten(view.noneState, TaskListNoneState_LEN), TaskListNoneState_LEN);
+	vtCommands->shown(TaskListNoneGroup, view.canPick);
+	taskListShown.resize(TASK_LIST_ROWS);
+	const auto remember_row = [this](std::size_t i, const OfficeLink &link) {
+		if (taskListShown[i].folder != link.folder || taskListShown[i].task != link.task)
+		{
+			taskListChangedMs = isobus::SystemTiming::get_timestamp_ms();
+		}
+		taskListShown[i] = link;
+	};
+	for (std::uint16_t i = 0; i < TASK_LIST_ROWS; ++i)
+	{
+		if (i >= view.rows.size())
+		{
+			if (vtCommands->shown(TaskListRow0 + i, false))
+			{
+				remember_row(i, OfficeLink());
+			}
+			continue;
+		}
+		const TaskListRow &row = view.rows[i];
+		bool ok = vtCommands->shown(TaskListRow0 + i, true);
+		ok &= vtCommands->string(TaskListName0 + i, shorten(row.name, TaskListName0_LEN), TaskListName0_LEN);
+		ok &= vtCommands->string(TaskListField0 + i, shorten(row.field, TaskListField0_LEN), TaskListField0_LEN);
+		ok &= vtCommands->string(TaskListState0 + i, shorten(row.state, TaskListState0_LEN), TaskListState0_LEN);
+		if (ok)
+		{
+			remember_row(i, offered[view.page * TASK_LIST_ROWS + i].link);
+		}
+	}
+	vtCommands->string(TaskListPageText, shorten(std::to_string(view.page + 1) + "/" + std::to_string(view.pages), TaskListPageText_LEN), TaskListPageText_LEN);
+	vtCommands->shown(TaskListPaging, view.pages > 1);
 }
 
 void Application::update_vt_devices(const UiStatus &status, ClientMap &clients, const ClientState *implement)

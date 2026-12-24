@@ -200,6 +200,19 @@ aog_tc_add_test(
   ${AOG_TC_ROOT}/vt/pool)
 
 aog_tc_add_test(
+  task_list_tests
+  SOURCES
+  task_list_tests.cpp
+  ${AOG_TC_ROOT}/vt/src/ui_status.cpp
+  ${AOG_TC_ROOT}/vt/src/task_list.cpp
+  LIBRARIES
+  ${STACK_LIBS}
+  INCLUDES
+  ${AOG_TC_ROOT}/vt/include
+  ${AOG_TC_ROOT}/tasks/include
+  ${AOG_TC_ROOT}/vt/pool)
+
+aog_tc_add_test(
   vt_command_cache_tests
   SOURCES
   vt_command_cache_tests.cpp
