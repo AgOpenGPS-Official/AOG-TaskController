@@ -22,6 +22,15 @@ struct ShownTask
 	bool running;
 };
 
+/// One period of one record
+struct Visit
+{
+	std::size_t task; ///< In TaskStore::tasks
+	std::size_t period;
+
+	bool operator==(const Visit &) const = default;
+};
+
 class TaskTotals
 {
 public:

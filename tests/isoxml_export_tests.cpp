@@ -45,7 +45,7 @@ protected:
 	std::string field_attribute(const std::string &field)
 	{
 		TaskStore store;
-		store.tasks.push_back({ field, false, {} });
+		store.tasks.push_back({ field, false, { { "T1", "T2", {} } } });
 		const std::string xml = isoxml::task_data_xml(store);
 		const auto begin = xml.find("B=\"") + 3;
 		return xml.substr(begin, xml.find('"', begin) - begin);
@@ -128,6 +128,35 @@ TEST_F(IsoxmlExportTest, TasksHoldTheirPeriodsAndTotals)
 	  isoxml::task_data_xml(make_store()));
 }
 
+TEST_F(IsoxmlExportTest, ATotalBeyondADlvIsExportedAsItsLimit)
+{
+	TaskStore store = make_store();
+	store.tasks[0].periods[0].values = { { 0, 1, 116, 5000000000 } };
+	EXPECT_NE(std::string::npos, isoxml::task_data_xml(store).find("B=\"2147483647\""));
+}
+
+TEST_F(IsoxmlExportTest, WhetherATotalIsSettableIsReadFromTheDevice)
+{
+	auto pool = make_pool();
+	const auto total = static_cast<std::uint8_t>(ProcessData::AvailableTriggerMethods::Total);
+	const auto onChange = static_cast<std::uint8_t>(ProcessData::AvailableTriggerMethods::OnChange);
+	const auto settable = static_cast<std::uint8_t>(ProcessData::PropertiesBit::Settable);
+	ASSERT_TRUE(pool.add_device_process_data("Lifetime", 271, 0xFFFF, 0, total, 1002));
+	ASSERT_TRUE(pool.add_device_process_data("Speed", 134, 0xFFFF, settable, onChange, 1003));
+	ASSERT_TRUE(pool.add_device_process_data("Volume", 80, 0xFFFF, settable, total, 1004));
+	auto boom = std::dynamic_pointer_cast<Element>(pool.get_object_by_id(2));
+	boom->add_reference_to_child_object(1002);
+	boom->add_reference_to_child_object(1003);
+	std::dynamic_pointer_cast<Element>(pool.get_object_by_id(1))->add_reference_to_child_object(1004);
+	std::string device;
+	ASSERT_TRUE(pool.generate_device_iso_xml(device, 1));
+
+	// The speed isn't a total, and each total is listed for its own element only
+	const std::map<std::pair<std::uint16_t, std::uint16_t>, bool> expected = { { { 0, 80 }, true }, { { 1, 116 }, true }, { { 1, 271 }, false } };
+	EXPECT_EQ(expected, isoxml::device_totals(device));
+	EXPECT_TRUE(isoxml::device_totals("<DVC").empty());
+}
+
 TEST_F(IsoxmlExportTest, TextIsSafeForXml)
 {
 	EXPECT_EQ("a&lt;b&gt;&quot;c&apos;D?nger", field_attribute("a<b>\"c'\x01"
@@ -146,4 +175,16 @@ TEST_F(IsoxmlExportTest, TextIsSafeForXml)
 		expected += "\xC3\xBC";
 	}
 	EXPECT_EQ(expected, field_attribute(umlauts));
+}
+
+TEST_F(IsoxmlExportTest, ARecordWithoutVisitsIsLeftOut)
+{
+	TaskStore store;
+	store.tasks.push_back({ "North", false, { { "T1", "T2", {} } } });
+	store.tasks.push_back({ "South", false, {} });
+	store.tasks.push_back({ "East", false, { { "T3", "T4", {} } } });
+	const std::string xml = isoxml::task_data_xml(store);
+	EXPECT_NE(std::string::npos, xml.find("\"TSK-1\""));
+	EXPECT_EQ(std::string::npos, xml.find("\"TSK-2\""));
+	EXPECT_NE(std::string::npos, xml.find("\"TSK-3\""));
 }

@@ -70,6 +70,12 @@ protected:
 		return repeated("<a>", levels) + repeated("</a>", levels);
 	}
 
+	/// A device whose one element is DET1
+	std::string device() const
+	{
+		return "<DVC A=\"DVC-1\" D=\"A00C8400073FFFC7\" F=\"f1303054534554\"><DET A=\"DET1\" E=\"1\"/></DVC>";
+	}
+
 	std::filesystem::path folder;
 };
 
@@ -211,4 +217,70 @@ TEST_F(OfficeFileTest, ReadsTheSizeTheStandardAsksFor)
 	}
 	write("TASKDATA.XML", task_data(content));
 	EXPECT_EQ(2000u, isoxml::read_office_file(folder).tasks.size());
+}
+
+TEST_F(OfficeFileTest, ReadsTheTotalsOfTheLastRecordedTime)
+{
+	write("TASKDATA.XML", task_data("<TSK A=\"TSK1\">"
+	                                "<TIM D=\"4\"><DLV A=\"0074\" B=\"100\" C=\"DET1\"/></TIM>"
+	                                "<TIM D=\"4\"><DLV A=\"0074\" B=\"250\" C=\"DET1\"/><DLV A=\"0050\" B=\"30\" C=\"DET1\"/></TIM>"
+	                                "<TIM D=\"8\"/>"
+	                                "<TIM D=\"1\"><DLV A=\"0074\" B=\"999\" C=\"DET1\"/></TIM>"
+	                                "</TSK>" +
+	                                device()));
+
+	const isoxml::OfficeFile file = isoxml::read_office_file(folder);
+	ASSERT_EQ(1u, file.tasks.size());
+	const std::vector<OfficeTotal> &totals = file.tasks[0].totals;
+	ASSERT_EQ(2u, totals.size());
+	EXPECT_EQ(0xA00C8400073FFFC7u, totals[0].client);
+	EXPECT_EQ("F1303054534554", totals[0].structureLabel);
+	EXPECT_EQ(1, totals[0].element);
+	EXPECT_EQ(116, totals[0].ddi);
+	EXPECT_EQ(250, totals[0].value);
+	EXPECT_EQ(80, totals[1].ddi);
+	EXPECT_EQ(30, totals[1].value);
+}
+
+TEST_F(OfficeFileTest, TheLatestRecordedTimeCounts)
+{
+	write("TASKDATA.XML", task_data("<TSK A=\"TSK1\">"
+	                                "<TIM A=\"2026-05-02T08:00:00\" D=\"4\"><DLV A=\"0074\" B=\"250\" C=\"DET1\"/></TIM>"
+	                                "<TIM A=\"2026-05-01T08:00:00\" D=\"4\"><DLV A=\"0074\" B=\"100\" C=\"DET1\"/></TIM>"
+	                                "</TSK>" +
+	                                device()));
+
+	const isoxml::OfficeFile file = isoxml::read_office_file(folder);
+	ASSERT_EQ(1u, file.tasks.size());
+	ASSERT_EQ(1u, file.tasks[0].totals.size());
+	EXPECT_EQ(250, file.tasks[0].totals[0].value);
+}
+
+TEST_F(OfficeFileTest, SkipsTotalsItCantUse)
+{
+	write("TASKDATA.XML", task_data("<TSK A=\"TSK1\"><TIM D=\"4\">"
+	                                "<DLV A=\"0074\" B=\"1\" C=\"DET9\"/>"
+	                                "<DLV A=\"xyz\" B=\"2\" C=\"DET1\"/>"
+	                                "<DLV A=\"0074\" B=\"99999999999\" C=\"DET1\"/>"
+	                                "<DLV A=\"DFFE\" B=\"4\" C=\"DET1\"/>"
+	                                "<DLV A=\"0074\" B=\"5\" C=\"DET1\"/>"
+	                                "</TIM></TSK>" +
+	                                device()));
+
+	const isoxml::OfficeFile file = isoxml::read_office_file(folder);
+	ASSERT_EQ(1u, file.tasks.size());
+	ASSERT_EQ(1u, file.tasks[0].totals.size());
+	EXPECT_EQ(5, file.tasks[0].totals[0].value);
+}
+
+TEST_F(OfficeFileTest, ReadsTheTotalsOfReferencedFiles)
+{
+	write("DVC00001.XML", referenced(device()));
+	write("TSK00001.XML", referenced("<TSK A=\"TSK1\"><TIM D=\"4\"><DLV A=\"0074\" B=\"100\" C=\"DET1\"/></TIM></TSK>"));
+	write("TASKDATA.XML", task_data("<XFR A=\"TSK00001\"/><XFR A=\"DVC00001\"/>"));
+
+	const isoxml::OfficeFile file = isoxml::read_office_file(folder);
+	ASSERT_EQ(1u, file.tasks.size());
+	ASSERT_EQ(1u, file.tasks[0].totals.size());
+	EXPECT_EQ(100, file.tasks[0].totals[0].value);
 }

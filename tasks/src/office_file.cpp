@@ -3,11 +3,14 @@
 #include <algorithm>
 #include <boost/property_tree/ptree.hpp>
 #include <boost/property_tree/xml_parser.hpp>
+#include <cctype>
+#include <charconv>
 #include <cstdint>
 #include <fstream>
 #include <map>
 #include <set>
 #include <sstream>
+#include <system_error>
 #include <utility>
 
 namespace
@@ -17,15 +20,12 @@ namespace
 	constexpr std::uintmax_t MAX_XML_BYTES = 10 * 1024 * 1024;
 	constexpr std::size_t MAX_DEPTH = 32;
 	constexpr std::string_view WHITESPACE = " \t\r\n";
+	/// The logged PGN; above it are the default data request and manufacturers' own DDIs
+	constexpr std::uint16_t FIRST_DDI_WITHOUT_TOTAL = 0xDFFE;
 
 	char lower(char character)
 	{
 		return ((character >= 'A') && (character <= 'Z')) ? static_cast<char>(character - 'A' + 'a') : character;
-	}
-
-	bool equals_ignoring_case(std::string_view first, std::string_view second)
-	{
-		return std::equal(first.begin(), first.end(), second.begin(), second.end(), [](char a, char b) { return lower(a) == lower(b); });
 	}
 
 	bool is_utf8(std::string_view text)
@@ -65,7 +65,7 @@ namespace
 	/// @param instruction a "<?...?>" without its "?>"
 	bool declares_other_encoding(std::string_view instruction)
 	{
-		if ((instruction.size() < 6) || !equals_ignoring_case(instruction.substr(2, 3), "xml") || (std::string_view::npos == WHITESPACE.find(instruction[5])))
+		if ((instruction.size() < 6) || !isoxml::equals_ignoring_case(instruction.substr(2, 3), "xml") || (std::string_view::npos == WHITESPACE.find(instruction[5])))
 		{
 			return false;
 		}
@@ -76,7 +76,7 @@ namespace
 		}
 		const std::size_t open = instruction.find_first_of("\"'", name);
 		const std::size_t close = std::string_view::npos == open ? open : instruction.find(instruction[open], open + 1);
-		return (std::string_view::npos == close) || !equals_ignoring_case(instruction.substr(open + 1, close - open - 1), "utf-8");
+		return (std::string_view::npos == close) || !isoxml::equals_ignoring_case(instruction.substr(open + 1, close - open - 1), "utf-8");
 	}
 
 	/// Boost's parser recurses once per level and takes any closing tag for any opening one, so both are checked before it runs
@@ -209,12 +209,71 @@ namespace
 		  std::all_of(id.begin() + 3, id.end(), [](char c) { return (c >= '0') && (c <= '9'); });
 	}
 
+	/// @returns nothing unless the whole text is a number that fits T
+	template<typename T>
+	std::optional<T> parse(std::string_view text, int base = 10)
+	{
+		T value{};
+		const char *end = text.data() + text.size();
+		const auto result = std::from_chars(text.data(), end, value, base);
+		if ((std::errc() != result.ec) || (end != result.ptr))
+		{
+			return std::nullopt;
+		}
+		return value;
+	}
+
+	struct RecordedTotal
+	{
+		std::string element; ///< DET ID
+		std::uint16_t ddi;
+		std::int32_t value;
+	};
+
+	std::vector<RecordedTotal> last_recorded_totals(const ptree &task)
+	{
+		const ptree *last = nullptr;
+		for (const auto &[type, time] : task)
+		{
+			// A TC may end a task with a TIM without values, which must not hide the totals. The file may list them in any
+			// order; compared as text, so mixed time zones in one task could pick the wrong one
+			if (("TIM" == type) && ("1" != attribute(time, "D")) && (0 != time.count("DLV")) && ((nullptr == last) || (attribute(time, "A") >= attribute(*last, "A"))))
+			{
+				last = &time;
+			}
+		}
+		std::vector<RecordedTotal> totals;
+		if (nullptr == last)
+		{
+			return totals;
+		}
+		for (const auto &[type, log] : *last)
+		{
+			const auto ddi = parse<std::uint16_t>(attribute(log, "A"), 16);
+			const auto value = parse<std::int32_t>(attribute(log, "B"));
+			if (("DLV" == type) && ddi && (*ddi < FIRST_DDI_WITHOUT_TOTAL) && value)
+			{
+				totals.push_back({ attribute(log, "C"), *ddi, *value });
+			}
+		}
+		return totals;
+	}
+
+	struct Element
+	{
+		std::uint64_t client;
+		std::string structureLabel;
+		std::uint16_t number;
+	};
+
 	/// The elements of the root that are kept. A task's field holds its PFD's ID until all files are read
 	struct Contents
 	{
 		isoxml::OfficeFile file;
 		std::map<std::string, std::string> fieldNames; ///< By PFD ID
 		std::set<std::string> taskIds;
+		std::vector<std::vector<RecordedTotal>> recorded; ///< Per task
+		std::map<std::string, Element> elements; ///< By DET ID
 
 		void add(const std::string &type, const ptree &element)
 		{
@@ -243,6 +302,31 @@ namespace
 					throw isoxml::OfficeFileRefused("Two tasks have the same ID");
 				}
 				file.tasks.push_back(std::move(task));
+				recorded.push_back(last_recorded_totals(element));
+			}
+			else if ("DVC" == type)
+			{
+				add_device(element);
+			}
+		}
+
+		void add_device(const ptree &device)
+		{
+			const auto client = parse<std::uint64_t>(attribute(device, "D"), 16);
+			if (!client)
+			{
+				return;
+			}
+			std::string label = attribute(device, "F");
+			std::transform(label.begin(), label.end(), label.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+			for (const auto &[type, element] : device)
+			{
+				const std::string id = attribute(element, "A");
+				const auto number = parse<std::uint16_t>(attribute(element, "E"));
+				if (("DET" == type) && !id.empty() && number)
+				{
+					elements[id] = { *client, label, *number };
+				}
 			}
 		}
 	};
@@ -287,10 +371,19 @@ namespace isoxml
 			}
 		}
 
-		for (OfficeTask &task : contents.file.tasks)
+		for (std::size_t i = 0; i < contents.file.tasks.size(); i++)
 		{
+			OfficeTask &task = contents.file.tasks[i];
 			const auto field = contents.fieldNames.find(task.field);
 			task.field = contents.fieldNames.end() == field ? std::string() : field->second;
+			for (const RecordedTotal &total : contents.recorded[i])
+			{
+				const auto element = contents.elements.find(total.element);
+				if (contents.elements.end() != element)
+				{
+					task.totals.push_back({ element->second.client, element->second.structureLabel, element->second.number, total.ddi, total.value });
+				}
+			}
 		}
 		return std::move(contents.file);
 	}
@@ -312,5 +405,10 @@ namespace isoxml
 			}
 		}
 		return found;
+	}
+
+	bool equals_ignoring_case(std::string_view first, std::string_view second)
+	{
+		return std::equal(first.begin(), first.end(), second.begin(), second.end(), [](char a, char b) { return lower(a) == lower(b); });
 	}
 }
