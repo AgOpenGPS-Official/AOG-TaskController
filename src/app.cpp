@@ -430,6 +430,7 @@ void Application::setup_task_controller_server()
 	const auto directory = std::filesystem::path(Settings::get_filename_path("tasks.json")).parent_path();
 	tcServer->load_tasks(directory);
 	officeImport.load(directory);
+	tcServer->set_office_folder(officeImport.get_current_folder());
 	tcServer->set_section_control_on_connect(settings->is_section_control_on_connect());
 	tcServer->start_stale_client_detection();
 	// An implement still connected to a previous run of the TC (a restart takes only a few seconds) would keep
@@ -1777,6 +1778,7 @@ void Application::check_office_import()
 	if (!is_field_open())
 	{
 		officeImport.retry();
+		tcServer->set_office_folder(officeImport.get_current_folder());
 	}
 	const bool ready = officeImport.look();
 	if (ready == officeFolderReady)

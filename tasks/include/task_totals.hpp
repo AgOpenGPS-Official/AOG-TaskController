@@ -14,6 +14,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <vector>
 
 struct ShownTask
@@ -78,6 +79,13 @@ public:
 	/// finished task is not resumed the next time its field opens
 	/// @returns false when there is no such task
 	bool set_task_finished(std::size_t index, bool finished);
+	/// @brief The folder of the current office file, empty when there is none. A task of another one isn't resumed
+	void set_office_folder(const std::string &folder);
+	/// @returns the visit that runs, else the last one; nothing when there is none
+	std::optional<Visit> current_visit() const;
+	/// @brief Moves the visit and what was counted in it to an office task, or with nothing to the field's plain record. Saves at once
+	/// @returns false when it isn't the current visit any more, or the office task is finished or of an older office file: then nothing changed
+	bool move_visit(const Visit &visit, const std::optional<OfficeLink> &to);
 	/// @returns the last read time per device index of every connected implement
 	std::map<std::size_t, std::string> read_times() const;
 	/// @returns false while that total is collected: send no request for it then. Else notes the request, as its
@@ -95,6 +103,15 @@ private:
 		Pausing ///< Waits a response timeout first, so an answer to a request sent before is not taken for the final total
 	};
 
+	/// How far an implement that has counted nothing since a pick is with getting the picked record's totals
+	enum class Pick
+	{
+		None, ///< No pick, or it has counted since
+		Queued,
+		Checking, ///< All totals are requested once more: one that moved means it works, then nothing is set
+		Sent
+	};
+
 	struct Total
 	{
 		std::uint16_t element;
@@ -103,6 +120,7 @@ private:
 		bool additive = true; ///< An average, maximum or minimum can't be restored by adding the stored value
 		std::uint32_t missed = 0; ///< 0: its last request was answered. The others are requested after those, the longest ago missed first
 		std::optional<std::int32_t> restore; ///< The stored value, until the implement is known to have it or not to take it
+		std::optional<std::int64_t> held; ///< After a pick: the number the implement had before it was set to restore
 		bool ask = false; ///< Request it before setting it: it was just set, or the implement may still have its count
 		bool sent = false; ///< Set once already: a low answer is requested again, not set twice, as a late implement answers a request before it applies the set sent ahead of it
 		std::uint8_t tries = 0;
@@ -113,6 +131,12 @@ private:
 		bool operator==(const Total &other) const
 		{
 			return element == other.element && ddi == other.ddi;
+		}
+
+		/// @returns whether value is still the number from before the pick, or counted on from it
+		bool has_held(std::int64_t value) const
+		{
+			return held && restore && (additive ? value >= *held && (value < *restore || *restore < *held) : value == *held);
 		}
 	};
 
@@ -127,6 +151,7 @@ private:
 		std::uint32_t lastMissed = 0;
 		std::optional<std::uint32_t> setSentMs; ///< Nothing more is sent until SET_APPLIED_MS after it
 		bool refusedListed = false;
+		Pick pick = Pick::None;
 		std::string lastRead; ///< Local time of the last value, empty before the first
 	};
 
@@ -138,6 +163,8 @@ private:
 	void queue_totals(Client &client);
 	void queue_all();
 	void queue_restores(Client &client);
+	/// @brief Moves a pick on once the implement's queue is empty
+	void advance_pick(Client &client);
 	static void ask_first(Client &client, const Client &before);
 	void send_requests(std::uint32_t nowMs, std::vector<Message> &messages);
 	bool is_period_running() const; ///< Ends when the field closes, before the phase leaves Running
@@ -145,6 +172,17 @@ private:
 	TotalValue *find_stored(const Client &client, const Total &total);
 	/// @returns false for an implement that connected after the field closed: what it counted isn't this field's
 	bool took_part(const Client &client) const;
+	/// @returns the record a visit to this field goes on in, nothing when it needs a new one
+	std::optional<std::size_t> record_to_resume(const std::string &field) const;
+	/// @returns the field's last plain record if it is unfinished, also when its visits moved away
+	std::optional<std::size_t> plain_record(const std::string &field) const;
+	/// @returns the totals a visit starts with in this record: those of the visit before it, and the office's own
+	std::vector<TotalValue> values_before(const Task &record, std::size_t period) const;
+	/// @brief Adds the office's totals of the implements we know, unless the values have them already
+	void add_office_totals(const Task &record, std::vector<TotalValue> &values) const;
+	/// @brief After a visit moved: notes the implements that counted nothing in it, so they get the record's totals
+	void mark_picked(const std::vector<TotalValue> &before, const std::vector<TotalValue> &carried);
+	std::int64_t shift(std::size_t device, std::uint16_t element, std::uint16_t ddi) const;
 	bool all_idle() const;
 	std::size_t total_count() const;
 	void save();
@@ -160,10 +198,12 @@ private:
 	std::optional<std::string> wanted; ///< Not set until AgOpenGPS names a field or closes it
 	bool active = true;
 	bool activeWithoutTask = false; ///< See set_active_without_task()
+	std::string officeFolder; ///< See set_office_folder()
 	Phase phase = Phase::Idle;
 	std::uint32_t phaseSinceMs = 0;
 	std::optional<std::uint32_t> lastRequestOrTimeoutMs; ///< The last request, ours or from elsewhere, or our last timeout: a task starts only a response timeout after it, as a late answer could carry the last field's count
 	std::size_t task = 0; ///< Index in TaskStore::tasks, while Starting, Running or Pausing
+	std::map<std::tuple<std::size_t, std::uint16_t, std::uint16_t>, std::int64_t> shifts; ///< Of the running visit, by device, element and DDI: what the record has minus what the implement has. An implement counts on from the record the visit started in
 	bool pauseQueued = false;
 	bool pollDue = false;
 	bool polling = false;

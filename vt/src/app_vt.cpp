@@ -482,6 +482,7 @@ void Application::import_office_file()
 		return; // The page says why
 	}
 	const OfficeImport::Result result = officeImport.import_folder();
+	tcServer->set_office_folder(officeImport.get_current_folder());
 	UiEvent event{ "", "Office file not imported", result.reason, UiColour::Amber };
 	officeImportResult = "Not imported: " + result.reason;
 	if (OfficeImport::Outcome::Imported == result.outcome)

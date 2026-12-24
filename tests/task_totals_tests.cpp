@@ -21,6 +21,8 @@ constexpr std::uint64_t SPREADER = 0xA00C8400073FFFC8;
 constexpr std::uint64_t SEEDER = 0xA00C8400073FFFC9;
 constexpr std::uint16_t REQUEST_DEFAULT_DATA = 0xDFFF;
 constexpr std::uint16_t MANUFACTURER_DDI = 0xE000;
+constexpr const char *OFFICE_FOLDER = "0001_a";
+constexpr const char *SPRAYER_LABEL = "31303054534554"; ///< Of "TEST001", as connect() gives it
 
 class TaskTotalsTest : public testing::Test
 {
@@ -1708,4 +1710,979 @@ TEST_F(TaskTotalsTest, ReadTimesListConnectedImplements)
 
 	taskTotals.client_left(SPRAYER);
 	EXPECT_TRUE(taskTotals.read_times().empty());
+}
+
+class OfficeTaskTest : public TaskTotalsTest
+{
+protected:
+	void SetUp() override
+	{
+		TaskTotalsTest::SetUp();
+		taskTotals.load(directory);
+		taskTotals.set_office_folder(OFFICE_FOLDER);
+	}
+
+	OfficeTotal office_total(std::uint16_t ddi, std::int32_t value, std::uint64_t client = SPRAYER)
+	{
+		return { client, SPRAYER_LABEL, 1, ddi, value };
+	}
+
+	OfficeLink office_task(const std::string &id, const std::vector<OfficeTotal> &totals = {})
+	{
+		return { OFFICE_FOLDER, id, "Task " + id, totals };
+	}
+
+	bool pick(const std::optional<OfficeLink> &to)
+	{
+		const auto visit = taskTotals.current_visit();
+		return visit && taskTotals.move_visit(*visit, to);
+	}
+
+	std::optional<std::int64_t> value(const TaskStore &store, std::size_t record, std::uint16_t ddi, std::uint64_t client = SPRAYER) const
+	{
+		const auto device = std::find_if(store.devices.begin(), store.devices.end(), [client](const TaskDevice &d) { return d.name == client; });
+		if (device == store.devices.end() || store.tasks.at(record).periods.empty())
+		{
+			return std::nullopt;
+		}
+		for (const TotalValue &total : store.tasks.at(record).periods.back().values)
+		{
+			if (total.device == static_cast<std::size_t>(device - store.devices.begin()) && total.element == 1 && total.ddi == ddi)
+			{
+				return total.value;
+			}
+		}
+		return std::nullopt;
+	}
+
+	std::optional<std::int64_t> value(std::size_t record, std::uint16_t ddi, std::uint64_t client = SPRAYER) const
+	{
+		return value(taskTotals.get_store(), record, ddi, client);
+	}
+
+	const Task &record(std::size_t index) const
+	{
+		return taskTotals.get_store().tasks.at(index);
+	}
+
+	void count_to(std::uint16_t ddi, std::int32_t value)
+	{
+		implements[SPRAYER].totals[ddi] = value;
+		run(POLL_MS);
+	}
+
+	void start_second_visit()
+	{
+		connect(SPRAYER, { { 116, true } });
+		close_field_at(116, 500);
+		open_field("North");
+		count_to(116, 620);
+	}
+
+	/// Opens "North" again, with 500 in its record and in the implement
+	void reopen_at_500()
+	{
+		connect(SPRAYER, { { 116, true } });
+		close_field_at(116, 500);
+		open_field("North");
+		run(2000);
+	}
+
+	/// Runs until a new request, or with `set` a new set, of this total goes out
+	void run_until_sent(std::uint16_t ddi, bool set)
+	{
+		const auto count = [this, ddi, set] {
+			return std::count_if(sent.begin(), sent.end(), [ddi, set](const Sent &s) { return s.message.ddi == ddi && s.message.setValue.has_value() == set; });
+		};
+		const auto before = count();
+		for (std::uint32_t done = 0; done < 5000 && count() == before; done += STEP_MS)
+		{
+			run(STEP_MS);
+		}
+		EXPECT_GT(count(), before) << (set ? "set" : "request") << " of DDI " << ddi;
+	}
+
+	/// Sends the next set and loses one answer after it, then the implement counts 700 and the field closes
+	void miss_one_answer_and_work()
+	{
+		run_until_sent(116, true);
+		implements[SPRAYER].silent = true;
+		run_until_sent(116, false);
+		implements[SPRAYER].silent = false;
+		run(3000);
+		implements[SPRAYER].totals[116] += 700;
+		close_field();
+	}
+
+	std::size_t current_record() const
+	{
+		return taskTotals.current_visit().value().task;
+	}
+};
+
+TEST_F(OfficeTaskTest, MovingSplitsTheVisitOff)
+{
+	start_second_visit();
+	const std::size_t edgesBefore = edges.size();
+	ASSERT_TRUE(pick(office_task("T1")));
+	EXPECT_EQ(120, value(1, 116));
+	EXPECT_EQ(500, value(0, 116));
+	EXPECT_EQ(1u, record(0).periods.size());
+
+	count_to(116, 650);
+	EXPECT_EQ(150, value(1, 116));
+	EXPECT_EQ(std::vector<std::int32_t>{ 500 }, sets(116));
+	EXPECT_EQ(edgesBefore, edges.size());
+	EXPECT_TRUE(taskTotals.is_active());
+}
+
+TEST_F(OfficeTaskTest, ChangingThePickAndGoingBackAddsUp)
+{
+	start_second_visit();
+	ASSERT_TRUE(pick(office_task("T1")));
+	count_to(116, 650);
+	EXPECT_EQ(150, value(1, 116));
+
+	ASSERT_TRUE(pick(office_task("T2", { office_total(116, 1000) })));
+	EXPECT_EQ(1150, value(2, 116));
+	count_to(116, 700);
+	EXPECT_EQ(1200, value(2, 116));
+	EXPECT_TRUE(record(1).periods.empty());
+
+	ASSERT_TRUE(pick(std::nullopt));
+	EXPECT_EQ(700, value(0, 116));
+	EXPECT_TRUE(record(1).periods.empty());
+	EXPECT_TRUE(record(2).periods.empty());
+	EXPECT_EQ(3u, taskTotals.get_store().tasks.size());
+	count_to(116, 710);
+	EXPECT_EQ(710, value(0, 116));
+	EXPECT_EQ(std::vector<std::int32_t>{ 500 }, sets(116));
+}
+
+TEST_F(OfficeTaskTest, AHugeOfficeTotalLosesNothing)
+{
+	constexpr std::int32_t HUGE_TOTAL = std::numeric_limits<std::int32_t>::max() - 10;
+	start_second_visit();
+	close_field();
+	ASSERT_TRUE(pick(office_task("T1", { office_total(116, HUGE_TOTAL) })));
+	EXPECT_EQ(std::int64_t{ HUGE_TOTAL } + 120, value(1, 116));
+	ASSERT_TRUE(pick(std::nullopt));
+	EXPECT_EQ(620, value(0, 116));
+}
+
+TEST_F(OfficeTaskTest, TheNextVisitSetsTheImplementRight)
+{
+	start_second_visit();
+	ASSERT_TRUE(pick(office_task("T1")));
+	count_to(116, 650);
+	EXPECT_EQ(150, value(1, 116));
+
+	close_field();
+	open_field("North");
+	ASSERT_FALSE(sets(116).empty());
+	EXPECT_EQ(150, sets(116).back());
+	EXPECT_EQ(1u, taskTotals.current_visit().value().task);
+	count_to(116, 160);
+	EXPECT_EQ(160, value(1, 116));
+}
+
+TEST_F(OfficeTaskTest, PickedWhileTotalsAreRestored)
+{
+	connect(SPRAYER, { { 116, true } });
+	close_field_at(116, 500);
+	holding = true;
+	taskTotals.set_open_field("North");
+	run(900);
+	ASSERT_TRUE(pick(office_task("T1")));
+	EXPECT_EQ(0, value(1, 116));
+
+	release_held();
+	run(2000);
+	EXPECT_EQ(500, value(0, 116));
+	EXPECT_EQ(0, value(1, 116));
+	count_to(116, 530);
+	EXPECT_EQ(30, value(1, 116));
+	EXPECT_EQ(std::vector<std::int32_t>{ 500 }, sets(116));
+}
+
+TEST_F(OfficeTaskTest, PickedWhileTheImplementRefusesItsTotals)
+{
+	connect(SPRAYER, { { 116, true } });
+	close_field_at(116, 500);
+	implements[SPRAYER].ignoresSets = true;
+	holding = true;
+	taskTotals.set_open_field("North");
+	run(900);
+	ASSERT_TRUE(pick(office_task("T1")));
+	EXPECT_EQ(0, value(1, 116));
+
+	release_held();
+	run(2000);
+	EXPECT_EQ(0, implements[SPRAYER].totals[116]);
+	EXPECT_EQ(500, value(0, 116));
+	EXPECT_EQ(0, value(1, 116));
+	count_to(116, 30);
+	EXPECT_EQ(30, value(1, 116));
+	EXPECT_EQ(std::vector<std::int32_t>{ 500 }, sets(116));
+}
+
+TEST_F(OfficeTaskTest, PickedBeforeTheTotalsAreRestored)
+{
+	connect(SPRAYER, { { 116, true } });
+	close_field_at(116, 500);
+	taskTotals.set_open_field("North");
+	run(STEP_MS);
+	ASSERT_TRUE(pick(office_task("T1")));
+
+	run(2000);
+	EXPECT_TRUE(sets(116).empty());
+	EXPECT_EQ(0, value(1, 116));
+	count_to(116, 30);
+	EXPECT_EQ(30, value(1, 116));
+}
+
+TEST_F(OfficeTaskTest, PickedDuringAndAfterClosing)
+{
+	start_second_visit();
+	implements[SPRAYER].totals[116] = 640;
+	taskTotals.set_open_field("");
+	run(STEP_MS);
+	ASSERT_TRUE(pick(office_task("T1")));
+	run(CLOSE_MS);
+	EXPECT_EQ(140, value(1, 116));
+
+	ASSERT_TRUE(pick(office_task("T2")));
+	EXPECT_EQ(140, value(2, 116));
+	EXPECT_TRUE(record(1).periods.empty());
+
+	const auto old = taskTotals.current_visit();
+	ASSERT_TRUE(old.has_value());
+	open_field("South");
+	EXPECT_FALSE(taskTotals.move_visit(*old, std::nullopt));
+	ASSERT_EQ(4u, taskTotals.get_store().tasks.size());
+	EXPECT_EQ(1u, record(0).periods.size());
+	EXPECT_EQ(0u, record(1).periods.size());
+	EXPECT_EQ(1u, record(2).periods.size());
+	EXPECT_EQ(1u, record(3).periods.size());
+}
+
+TEST_F(OfficeTaskTest, PickedAfterARestart)
+{
+	start_second_visit();
+	close_field();
+
+	TaskTotals later{ [this] { return next_time(); } };
+	later.load(directory);
+	later.set_office_folder(OFFICE_FOLDER);
+	const auto visit = later.current_visit();
+	ASSERT_TRUE(visit.has_value());
+	ASSERT_TRUE(later.move_visit(*visit, office_task("T1")));
+	EXPECT_EQ(120, value(later.get_store(), 1, 116));
+	EXPECT_EQ(500, value(later.get_store(), 0, 116));
+
+	TaskTotals last{ [this] { return next_time(); } };
+	last.load(directory);
+	last.set_office_folder(OFFICE_FOLDER);
+	const auto moved = last.current_visit();
+	ASSERT_TRUE(moved.has_value());
+	ASSERT_TRUE(last.move_visit(*moved, std::nullopt));
+	EXPECT_EQ(620, value(last.get_store(), 0, 116));
+	EXPECT_TRUE(last.get_store().tasks.at(1).periods.empty());
+}
+
+TEST_F(OfficeTaskTest, AnInterruptedVisitStaysInterruptedWhenPicked)
+{
+	load_interrupted_task();
+	ASSERT_FALSE(HasFatalFailure());
+	taskTotals.set_open_field("");
+	EXPECT_EQ("North", taskTotals.interrupted_field());
+
+	ASSERT_TRUE(pick(office_task("T1")));
+	EXPECT_EQ("North", taskTotals.interrupted_field());
+	ASSERT_TRUE(taskTotals.set_task_finished(1, true));
+	EXPECT_FALSE(taskTotals.interrupted_field().has_value());
+}
+
+TEST_F(OfficeTaskTest, AverageAndLifetimeStayAsReported)
+{
+	connect(SPRAYER, { { 116, true }, { 262, true }, { 271, false } });
+	open_field("North");
+	implements[SPRAYER].totals = { { 116, 500 }, { 262, 150 }, { 271, 7000 } };
+	close_field();
+	open_field("North");
+	implements[SPRAYER].totals = { { 116, 620 }, { 262, 140 }, { 271, 7100 } };
+	run(POLL_MS);
+
+	ASSERT_TRUE(pick(office_task("T1", { office_total(262, 99), office_total(271, 50) })));
+	EXPECT_EQ(120, value(1, 116));
+	EXPECT_EQ(140, value(1, 262));
+	EXPECT_EQ(7100, value(1, 271));
+	run(POLL_MS);
+	EXPECT_EQ(120, value(1, 116));
+	EXPECT_EQ(140, value(1, 262));
+	EXPECT_EQ(7100, value(1, 271));
+	EXPECT_EQ(500, value(0, 116));
+	EXPECT_EQ(150, value(0, 262));
+	EXPECT_EQ(7000, value(0, 271));
+}
+
+TEST_F(OfficeTaskTest, ALifetimeTotalIsNeverCorrected)
+{
+	connect(SPRAYER, { { 271, false } });
+	run(100);
+	taskTotals.client_left(SPRAYER);
+	open_field("North");
+	ASSERT_TRUE(pick(office_task("T1", { office_total(271, 77) })));
+	connect(SPRAYER, { { 271, false } });
+	ASSERT_TRUE(pick(std::nullopt));
+	implements[SPRAYER].totals[271] = 1000;
+	run(2 * POLL_MS);
+	EXPECT_EQ(1000, value(0, 271));
+}
+
+TEST_F(OfficeTaskTest, APickBeforeTheRestoresSetsTheTasksAverage)
+{
+	connect(SPRAYER, { { 262, true } });
+	close_field_at(262, 150);
+	taskTotals.set_open_field("North");
+	run(20);
+	ASSERT_TRUE(pick(office_task("T1", { office_total(262, 99) })));
+	run(3000);
+	EXPECT_EQ(std::vector<std::int32_t>{ 99 }, sets(262));
+}
+
+TEST_F(OfficeTaskTest, AnImplementThatCountedNothingLeavesTheAverage)
+{
+	connect(SPRAYER, { { 262, true } });
+	close_field_at(262, 150);
+	implements[SPRAYER].silent = true;
+	open_field("North");
+	ASSERT_TRUE(pick(office_task("T1", { office_total(262, 99) })));
+	EXPECT_EQ(99, value(1, 262));
+	close_field();
+	EXPECT_EQ(99, value(1, 262));
+	ASSERT_TRUE(pick(std::nullopt));
+	EXPECT_EQ(150, value(0, 262));
+}
+
+TEST_F(OfficeTaskTest, AnImplementBackAfterThePickIsCountedOnce)
+{
+	start_second_visit();
+	ASSERT_TRUE(pick(office_task("T1")));
+	taskTotals.client_left(SPRAYER);
+	connect(SPRAYER, { { 116, true } });
+	implements[SPRAYER].totals[116] = 640;
+	run(2000);
+	EXPECT_EQ(140, value(1, 116));
+	EXPECT_EQ(std::vector<std::int32_t>{ 500 }, sets(116));
+
+	taskTotals.client_left(SPRAYER);
+	connect(SPRAYER, { { 116, true } });
+	run(2000);
+	ASSERT_FALSE(sets(116).empty());
+	EXPECT_EQ(640, sets(116).back());
+	count_to(116, 650);
+	EXPECT_EQ(150, value(1, 116));
+}
+
+TEST_F(OfficeTaskTest, AnImplementThatDidntTakePartStaysBehind)
+{
+	connect(SPRAYER, { { 116, true } });
+	connect(SPREADER, { { 116, true } });
+	open_field("North");
+	implements[SPRAYER].totals[116] = 500;
+	implements[SPREADER].totals[116] = 80;
+	close_field();
+	taskTotals.client_left(SPREADER);
+	open_field("North");
+	count_to(116, 620);
+
+	ASSERT_TRUE(pick(office_task("T1")));
+	EXPECT_EQ(120, value(1, 116));
+	EXPECT_FALSE(value(1, 116, SPREADER).has_value());
+	EXPECT_EQ(80, value(0, 116, SPREADER));
+
+	ASSERT_TRUE(pick(office_task("T2", { office_total(116, 70, SPREADER) })));
+	EXPECT_EQ(70, value(2, 116, SPREADER));
+	EXPECT_EQ(120, value(2, 116));
+}
+
+TEST_F(OfficeTaskTest, ATotalFirstReportedAfterThePick)
+{
+	connect(SPRAYER, { { 116, true }, { 117, true } });
+	implements[SPRAYER].unsupported = { 117 };
+	open_field("North");
+	ASSERT_TRUE(pick(office_task("T1", { office_total(117, 300) })));
+	EXPECT_EQ(300, value(1, 117));
+
+	implements[SPRAYER].unsupported.clear();
+	implements[SPRAYER].totals[117] = 20;
+	run(2 * POLL_MS);
+	EXPECT_EQ(320, value(1, 117));
+	EXPECT_TRUE(sets(117).empty());
+}
+
+TEST_F(OfficeTaskTest, OfficeTotalsOfALateImplement)
+{
+	open_field("North");
+	ASSERT_TRUE(pick(office_task("T1", { office_total(116, 900) })));
+	connect(SPRAYER, { { 116, true } });
+	run(2000);
+	EXPECT_EQ(std::vector<std::int32_t>{ 900 }, sets(116));
+	count_to(116, 950);
+	EXPECT_EQ(950, value(1, 116));
+
+	ASSERT_TRUE(pick(std::nullopt));
+	EXPECT_EQ(50, value(0, 116));
+	count_to(116, 960);
+	EXPECT_EQ(60, value(0, 116));
+}
+
+TEST_F(OfficeTaskTest, OfficeTotalsNeedTheSameImplement)
+{
+	TaskStore stored;
+	stored.devices.push_back({ SPRAYER, std::string("4241") + SPRAYER_LABEL, R"(<DVC><DET E="1"><DOR A="900"/></DET><DPD A="900" B="0074" C="2" D="16"/></DVC>)" });
+	stored.tasks.push_back({ "North", false, { { "T1", "T2", {} } } });
+	ASSERT_TRUE(stored.save(directory / "tasks.json", "T2"));
+	taskTotals.load(directory);
+
+	const OfficeTotal otherName = office_total(116, 1, SPREADER);
+	OfficeTotal otherLabel = office_total(116, 2);
+	otherLabel.structureLabel = "31303054534555";
+	OfficeTotal shortLabel = office_total(116, 3);
+	shortLabel.structureLabel = "54";
+	ASSERT_TRUE(pick(office_task("T1", { otherName, otherLabel, shortLabel })));
+	EXPECT_TRUE(record(1).periods.back().values.empty());
+
+	ASSERT_TRUE(pick(office_task("T2", { office_total(116, 900) })));
+	ASSERT_EQ(1u, record(2).periods.back().values.size());
+	EXPECT_EQ(900, record(2).periods.back().values.front().value);
+}
+
+TEST_F(OfficeTaskTest, OfficeTotalsNeedATotalOfTheImplement)
+{
+	connect(SPRAYER, { { 116, true } });
+	open_field("North");
+	ASSERT_TRUE(pick(office_task("T1", { office_total(134, 900) })));
+	EXPECT_FALSE(value(1, 134).has_value());
+}
+
+TEST_F(OfficeTaskTest, FinishedGoesAlong)
+{
+	start_second_visit();
+	close_field();
+	ASSERT_TRUE(taskTotals.set_task_finished(0, true));
+
+	EXPECT_TRUE(pick(std::nullopt));
+	ASSERT_EQ(1u, taskTotals.get_store().tasks.size());
+	EXPECT_EQ(2u, record(0).periods.size());
+	EXPECT_TRUE(record(0).finished);
+
+	ASSERT_TRUE(pick(office_task("T1")));
+	EXPECT_TRUE(record(1).finished);
+	EXPECT_FALSE(record(0).finished);
+
+	open_field("North");
+	EXPECT_EQ(0u, taskTotals.current_visit().value().task);
+	EXPECT_FALSE(pick(office_task("T1")));
+	EXPECT_EQ(0u, taskTotals.current_visit().value().task);
+	EXPECT_EQ(2u, record(0).periods.size());
+}
+
+TEST_F(OfficeTaskTest, ASecondFieldNameGoesOnInTheSameRecord)
+{
+	start_second_visit();
+	ASSERT_TRUE(pick(office_task("T1")));
+	EXPECT_EQ(120, value(1, 116));
+	close_field();
+	open_field("North 2");
+	count_to(116, 40);
+
+	ASSERT_TRUE(pick(office_task("T1")));
+	EXPECT_EQ(160, value(1, 116));
+	EXPECT_EQ("North 2", record(1).field);
+	EXPECT_EQ(2u, record(1).periods.size());
+	taskTotals.set_open_field("North 2");
+	run(1000);
+	EXPECT_TRUE(taskTotals.shown_task().value().running);
+
+	ASSERT_TRUE(pick(std::nullopt));
+	EXPECT_EQ(120, value(1, 116));
+	EXPECT_EQ("North", record(1).field);
+	EXPECT_EQ("North 2", record(2).field);
+	EXPECT_EQ(40, value(2, 116));
+}
+
+TEST_F(OfficeTaskTest, ThePausedOfficeTaskGoesOn)
+{
+	start_second_visit();
+	ASSERT_TRUE(pick(office_task("T1")));
+	close_field();
+	open_field("North");
+	EXPECT_EQ(1u, taskTotals.current_visit().value().task);
+
+	close_field();
+	ASSERT_TRUE(taskTotals.set_task_finished(1, true));
+	open_field("North");
+	EXPECT_EQ(0u, taskTotals.current_visit().value().task);
+}
+
+TEST_F(OfficeTaskTest, TheTaskOfTheFieldsLastVisitGoesOn)
+{
+	connect(SPRAYER, { { 116, true } });
+	open_field("North");
+	ASSERT_TRUE(pick(office_task("A")));
+	close_field();
+	open_field("North");
+	ASSERT_TRUE(pick(office_task("B")));
+	close_field();
+	open_field("North 2");
+	ASSERT_TRUE(pick(office_task("B")));
+	close_field();
+	open_field("North");
+	const Task &current = record(taskTotals.current_visit().value().task);
+	EXPECT_EQ("B", current.office.value().task);
+	EXPECT_EQ("North", current.field);
+}
+
+TEST_F(OfficeTaskTest, TheLastVisitIsKnownWhenTheClockGoesBack)
+{
+	open_field("North");
+	close_field();
+	clockCalls = 0;
+	open_field("South");
+	close_field();
+	EXPECT_EQ("South", record(taskTotals.current_visit().value().task).field);
+}
+
+TEST_F(OfficeTaskTest, ATaskOfAnotherOfficeFileIsNotResumed)
+{
+	start_second_visit();
+	ASSERT_TRUE(pick(office_task("T1")));
+	close_field();
+	taskTotals.set_office_folder("0002_b");
+	open_field("North");
+	EXPECT_EQ(0u, taskTotals.current_visit().value().task);
+}
+
+TEST_F(OfficeTaskTest, ATaskOfAnotherOfficeFileIsNotPicked)
+{
+	start_second_visit();
+	taskTotals.set_office_folder("0002_b");
+	EXPECT_FALSE(pick(office_task("T1")));
+	EXPECT_EQ(1u, taskTotals.get_store().tasks.size());
+}
+
+TEST_F(OfficeTaskTest, ANewOfficeFileDuringAVisitLeavesItWhereItIs)
+{
+	start_second_visit();
+	ASSERT_TRUE(pick(office_task("T1")));
+	taskTotals.set_office_folder("0002_b");
+	count_to(116, 650);
+	EXPECT_EQ(150, value(1, 116));
+
+	taskTotals.set_open_field("North");
+	count_to(116, 660);
+	EXPECT_EQ(1u, taskTotals.current_visit().value().task);
+	EXPECT_EQ(1u, record(1).periods.size());
+	EXPECT_EQ(160, value(1, 116));
+
+	close_field();
+	open_field("North");
+	EXPECT_EQ(0u, taskTotals.current_visit().value().task);
+	EXPECT_EQ(500, sets(116).back());
+	count_to(116, 510);
+	EXPECT_EQ(510, value(0, 116));
+	EXPECT_EQ(160, value(1, 116));
+}
+
+TEST_F(OfficeTaskTest, ANewOfficeFileWhileTheTaskListIsOpen)
+{
+	start_second_visit();
+	const Visit listed = taskTotals.current_visit().value();
+	ASSERT_TRUE(taskTotals.move_visit(listed, office_task("T1")));
+	const Visit visit = taskTotals.current_visit().value();
+	taskTotals.set_office_folder("0002_b");
+	EXPECT_FALSE(taskTotals.move_visit(visit, office_task("T2")));
+	EXPECT_EQ(visit, taskTotals.current_visit().value());
+	EXPECT_EQ(2u, taskTotals.get_store().tasks.size());
+	EXPECT_EQ(120, value(1, 116));
+
+	ASSERT_TRUE(taskTotals.move_visit(visit, OfficeLink{ "0002_b", "T1", "Task T1", {} }));
+	EXPECT_TRUE(record(1).periods.empty());
+	EXPECT_EQ(120, value(2, 116));
+	count_to(116, 650);
+	EXPECT_EQ(150, value(2, 116));
+}
+
+TEST_F(OfficeTaskTest, ASetThatIsIgnoredWhileItCounts)
+{
+	reopen_at_500();
+	implements[SPRAYER].ignoresSets = true;
+	ASSERT_TRUE(pick(office_task("T1", { office_total(116, 1000) })));
+	run_until_sent(116, true);
+	implements[SPRAYER].totals[116] += 7;
+	run(3000);
+	EXPECT_EQ(1007, value(1, 116));
+	EXPECT_EQ(507, implements[SPRAYER].totals[116]);
+	implements[SPRAYER].totals[116] += 3;
+	run(POLL_MS);
+	EXPECT_EQ(1010, value(1, 116));
+	EXPECT_TRUE(taskTotals.take_refused_restores().empty());
+}
+
+TEST_F(OfficeTaskTest, AMissedAnswerToTheSetIsAskedForAgain)
+{
+	// The task's total, and whether the implement ignores the set
+	const std::pair<std::int32_t, bool> rounds[] = { { 0, false }, { 0, true }, { 1000, false }, { 1000, true } };
+	for (const auto &[total, ignores] : rounds)
+	{
+		const std::string field = std::to_string(total) + (ignores ? " ignored" : " taken");
+		connect(SPRAYER, { { 116, true } });
+		open_field(field);
+		implements[SPRAYER].totals[116] = 500;
+		close_field();
+		open_field(field);
+		run(2000);
+		const std::size_t setsBefore = sets(116).size();
+		implements[SPRAYER].ignoresSets = ignores;
+		ASSERT_TRUE(pick(office_task(field, { office_total(116, total) }))) << field;
+		miss_one_answer_and_work();
+		EXPECT_EQ(total + 700, value(current_record(), 116)) << field;
+		EXPECT_EQ(setsBefore + 1, sets(116).size()) << field;
+	}
+}
+
+TEST_F(OfficeTaskTest, AMissedAnswerOnAResumeIsAskedForAgain)
+{
+	connect(SPRAYER, { { 116, true } });
+	close_field_at(116, 500);
+	implements[SPRAYER].ignoresSets = true;
+	taskTotals.set_open_field("North");
+	miss_one_answer_and_work();
+	EXPECT_EQ(1200, value(0, 116));
+	EXPECT_EQ(std::vector<std::int32_t>{ 500 }, sets(116));
+}
+
+TEST_F(OfficeTaskTest, UnpluggedBeforeItsAnswerToTheSet)
+{
+	// The task's total, and what the implement comes back with
+	const std::pair<std::int32_t, std::int32_t> rounds[] = { { 1000, 1000 }, { 1000, 500 }, { 1000, 0 }, { 200, 500 }, { 200, 200 }, { 200, 0 } };
+	for (const auto &[total, back] : rounds)
+	{
+		const std::string field = std::to_string(total) + " back with " + std::to_string(back);
+		connect(SPRAYER, { { 116, true } });
+		open_field(field);
+		implements[SPRAYER].totals[116] = 500;
+		close_field();
+		open_field(field);
+		run(2000);
+		ASSERT_TRUE(pick(office_task(field, { office_total(116, total) }))) << field;
+		run_until_sent(116, true);
+		taskTotals.client_left(SPRAYER);
+		connect(SPRAYER, { { 116, true } });
+		implements[SPRAYER].totals[116] = back;
+		run(5000);
+		EXPECT_EQ(total, value(current_record(), 116)) << field;
+		EXPECT_EQ(total, implements[SPRAYER].totals[116]) << field;
+		close_field();
+	}
+}
+
+TEST_F(OfficeTaskTest, CountsBetweenOurReadingAndTheSet)
+{
+	reopen_at_500();
+	ASSERT_TRUE(pick(office_task("T1", { office_total(116, 1000) })));
+	run_until_sent(116, false);
+	implements[SPRAYER].totals[116] += 7;
+	run(3000);
+	EXPECT_EQ(1007, value(1, 116));
+	EXPECT_EQ(1000, implements[SPRAYER].totals[116]);
+	implements[SPRAYER].totals[116] = 1003;
+	run(POLL_MS);
+	EXPECT_EQ(1010, value(1, 116));
+}
+
+TEST_F(OfficeTaskTest, ASecondTotalThatCountsStopsTheSets)
+{
+	connect(SPRAYER, { { 116, true }, { 117, true } });
+	open_field("North");
+	implements[SPRAYER].totals = { { 116, 500 }, { 117, 50 } };
+	close_field();
+	open_field("North");
+	run(2000);
+	const std::size_t setsBefore = sets(116).size() + sets(117).size();
+	implements[SPRAYER].totals[117] = 57;
+	ASSERT_TRUE(pick(office_task("T1", { office_total(116, 1000), office_total(117, 2000) })));
+	run(5000);
+	EXPECT_EQ(setsBefore, sets(116).size() + sets(117).size());
+	EXPECT_EQ(1000, value(1, 116));
+	EXPECT_EQ(2007, value(1, 117));
+}
+
+TEST_F(OfficeTaskTest, ASecondTotalThatDoesntAnswerStopsTheSets)
+{
+	connect(SPRAYER, { { 116, true }, { 117, true } });
+	open_field("North");
+	implements[SPRAYER].totals = { { 116, 500 }, { 117, 50 } };
+	close_field();
+	open_field("North");
+	run(2000);
+	const std::size_t setsBefore = sets(116).size() + sets(117).size();
+	implements[SPRAYER].totals[117] = 57;
+	implements[SPRAYER].unsupported = { 117 };
+	ASSERT_TRUE(pick(office_task("T1", { office_total(116, 1000), office_total(117, 2000) })));
+	run(5000);
+	EXPECT_EQ(setsBefore, sets(116).size() + sets(117).size());
+	implements[SPRAYER].unsupported.clear();
+	run(POLL_MS);
+	EXPECT_EQ(1000, value(1, 116));
+	EXPECT_EQ(2007, value(1, 117));
+
+	close_field();
+	open_field("North");
+	run(2000);
+	EXPECT_EQ(1000, implements[SPRAYER].totals[116]);
+	EXPECT_EQ(2007, implements[SPRAYER].totals[117]);
+}
+
+TEST_F(OfficeTaskTest, PickedAgainBeforeTheSetIsConfirmed)
+{
+	reopen_at_500();
+	ASSERT_TRUE(pick(office_task("A", { office_total(116, 1000) })));
+	run_until_sent(116, true);
+	ASSERT_TRUE(pick(office_task("B", { office_total(116, 2000) })));
+	run(5000);
+	EXPECT_EQ(2000, implements[SPRAYER].totals[116]);
+	EXPECT_EQ(2000, value(2, 116));
+	EXPECT_TRUE(record(1).periods.empty());
+	implements[SPRAYER].totals[116] += 7;
+	run(POLL_MS);
+	EXPECT_EQ(2007, value(2, 116));
+}
+
+TEST_F(OfficeTaskTest, PickedTwiceInOneStep)
+{
+	reopen_at_500();
+	ASSERT_TRUE(pick(office_task("A", { office_total(116, 1000) })));
+	ASSERT_TRUE(pick(office_task("B", { office_total(116, 2000) })));
+	run(5000);
+	EXPECT_EQ(2000, implements[SPRAYER].totals[116]);
+	EXPECT_EQ(2000, value(2, 116));
+	EXPECT_TRUE(record(1).periods.empty());
+	implements[SPRAYER].totals[116] += 7;
+	run(POLL_MS);
+	EXPECT_EQ(2007, value(2, 116));
+}
+
+TEST_F(OfficeTaskTest, APickBeforeTheWorkSetsTheImplement)
+{
+	const std::vector<OfficeTotal> totals = { office_total(116, 1000), office_total(262, 99) };
+	connect(SPRAYER, { { 116, true }, { 262, true } });
+	open_field("North");
+	implements[SPRAYER].totals = { { 116, 500 }, { 262, 150 } };
+	close_field();
+	open_field("North");
+	run(2000);
+	const std::size_t edgesBefore = edges.size();
+	ASSERT_TRUE(pick(office_task("T1", totals)));
+	run(5000);
+	EXPECT_EQ(1000, implements[SPRAYER].totals[116]);
+	EXPECT_EQ(99, implements[SPRAYER].totals[262]);
+	EXPECT_EQ(1000, value(1, 116));
+	EXPECT_EQ(99, value(1, 262));
+	EXPECT_EQ(edgesBefore, edges.size());
+	EXPECT_TRUE(taskTotals.is_active());
+
+	ASSERT_TRUE(pick(office_task("T2")));
+	run(5000);
+	EXPECT_EQ(0, implements[SPRAYER].totals[116]);
+	EXPECT_EQ(0, implements[SPRAYER].totals[262]);
+	count_to(116, 30);
+	EXPECT_EQ(30, value(2, 116));
+	EXPECT_EQ(500, value(0, 116));
+
+	const std::size_t setsBefore = sets(116).size() + sets(262).size();
+	ASSERT_TRUE(pick(office_task("T1", totals)));
+	run(5000);
+	EXPECT_EQ(setsBefore, sets(116).size() + sets(262).size());
+	EXPECT_EQ(1030, value(1, 116));
+}
+
+TEST_F(OfficeTaskTest, ASilentImplementIsNotSetByAPick)
+{
+	reopen_at_500();
+	implements[SPRAYER].silent = true;
+	const std::size_t setsBefore = sets(116).size();
+	ASSERT_TRUE(pick(office_task("T1", { office_total(116, 1000) })));
+	run(5000);
+	EXPECT_EQ(setsBefore, sets(116).size());
+	EXPECT_EQ(1000, value(1, 116));
+	implements[SPRAYER].silent = false;
+	count_to(116, 520);
+	EXPECT_EQ(1020, value(1, 116));
+}
+
+TEST_F(OfficeTaskTest, TheFieldClosesBeforeTheAnswerToTheSet)
+{
+	for (const bool ignored : { false, true })
+	{
+		const std::string field = ignored ? "Ignored" : "Taken";
+		connect(SPRAYER, { { 116, true } });
+		open_field(field);
+		implements[SPRAYER].totals[116] = 500;
+		close_field();
+		open_field(field);
+		run(2000);
+		implements[SPRAYER].ignoresSets = ignored;
+		ASSERT_TRUE(pick(office_task(field, { office_total(116, 1000) }))) << field;
+		run_until_sent(116, true);
+		close_field();
+		EXPECT_EQ(1000, value(current_record(), 116)) << field;
+	}
+}
+
+TEST_F(OfficeTaskTest, OnlyTheImplementThatCountedNothingIsSet)
+{
+	connect(SPRAYER, { { 116, true } });
+	connect(SPREADER, { { 116, true } });
+	open_field("North");
+	implements[SPRAYER].totals[116] = 500;
+	implements[SPREADER].totals[116] = 80;
+	close_field();
+	open_field("North");
+	count_to(116, 620);
+	const std::size_t setsBefore = sets(116).size();
+	ASSERT_TRUE(pick(office_task("T1", { office_total(116, 1000), office_total(116, 70, SPREADER) })));
+	run(5000);
+	ASSERT_EQ(setsBefore + 1, sets(116).size());
+	EXPECT_EQ(70, sets(116).back());
+	EXPECT_EQ(620, implements[SPRAYER].totals[116]);
+	EXPECT_EQ(70, implements[SPREADER].totals[116]);
+	EXPECT_EQ(1120, value(1, 116));
+	EXPECT_EQ(70, value(1, 116, SPREADER));
+}
+
+TEST_F(OfficeTaskTest, AnAverageIsNotSetWhenTheSumMoved)
+{
+	connect(SPRAYER, { { 116, true }, { 262, true } });
+	open_field("North");
+	implements[SPRAYER].totals = { { 116, 500 }, { 262, 150 } };
+	close_field();
+	open_field("North");
+	run(2000);
+	const std::size_t setsBefore = sets(116).size() + sets(262).size();
+	implements[SPRAYER].totals[116] = 540;
+	ASSERT_TRUE(pick(office_task("T1", { office_total(116, 1000), office_total(262, 99) })));
+	run(5000);
+	EXPECT_EQ(setsBefore, sets(116).size() + sets(262).size());
+	EXPECT_EQ(1040, value(1, 116));
+	run(POLL_MS);
+	EXPECT_EQ(150, value(1, 262));
+}
+
+TEST_F(OfficeTaskTest, RestartedRightAfterThePick)
+{
+	reopen_at_500();
+	ASSERT_TRUE(pick(office_task("T1", { office_total(116, 1000) })));
+	run_until_sent(116, true);
+
+	taskTotals = TaskTotals{ [this] { return next_time(); } };
+	taskTotals.load(directory);
+	taskTotals.set_office_folder(OFFICE_FOLDER);
+	connect(SPRAYER, { { 116, true } });
+	sent.clear();
+	open_field("North");
+	run(2000);
+	EXPECT_EQ(std::vector<std::int32_t>{ 1000 }, sets(116));
+	EXPECT_EQ(1000, implements[SPRAYER].totals[116]);
+}
+
+TEST_F(OfficeTaskTest, ALifetimeTotalFromAnotherFieldIsNoWork)
+{
+	connect(SPRAYER, { { 116, true }, { 271, false } });
+	open_field("North");
+	implements[SPRAYER].totals = { { 116, 500 }, { 271, 7000 } };
+	close_field();
+	implements[SPRAYER].totals[271] = 8000;
+	open_field("North");
+	run(2000);
+	ASSERT_TRUE(pick(office_task("T1", { office_total(116, 1000) })));
+	run(5000);
+	EXPECT_EQ(1000, implements[SPRAYER].totals[116]);
+	EXPECT_EQ(1000, value(1, 116));
+	EXPECT_EQ(8000, value(1, 271));
+}
+
+TEST_F(OfficeTaskTest, AnAverageStaysWithTheTaskItWasMeasuredIn)
+{
+	connect(SPRAYER, { { 262, true } });
+	close_field_at(262, 150);
+	implements[SPRAYER].silent = true;
+	open_field("North");
+	ASSERT_TRUE(pick(office_task("B")));
+	EXPECT_FALSE(value(1, 262).has_value()) << "from the plain record";
+	ASSERT_TRUE(pick(office_task("A", { office_total(262, 99) })));
+	ASSERT_TRUE(pick(office_task("B")));
+	EXPECT_FALSE(value(1, 262).has_value()) << "from a task with its own";
+	ASSERT_TRUE(pick(std::nullopt));
+	EXPECT_EQ(150, value(0, 262));
+}
+
+TEST_F(OfficeTaskTest, AnAverageTheImplementDoesntTakeStaysInTheRecord)
+{
+	connect(SPRAYER, { { 262, true } });
+	close_field_at(262, 150);
+	open_field("North");
+	run(2000);
+	implements[SPRAYER].ignoresSets = true;
+	ASSERT_TRUE(pick(office_task("A", { office_total(262, 99) })));
+	run(3000);
+	EXPECT_EQ(99, value(1, 262));
+	run(POLL_MS);
+	EXPECT_EQ(99, value(1, 262));
+}
+
+TEST_F(OfficeTaskTest, AnAverageStaysOutAfterAReconnect)
+{
+	connect(SPRAYER, { { 116, true }, { 262, true } });
+	open_field("North");
+	implements[SPRAYER].totals = { { 116, 500 }, { 262, 150 } };
+	close_field();
+	open_field("North");
+	run(2000);
+	ASSERT_TRUE(pick(office_task("T1", { office_total(116, 1000), office_total(262, 99) })));
+	taskTotals.client_left(SPRAYER);
+	connect(SPRAYER, { { 116, true }, { 262, true } });
+	run(5000);
+	run(POLL_MS);
+	EXPECT_EQ(1000, value(1, 116));
+	EXPECT_EQ(99, value(1, 262));
+	EXPECT_EQ(1000, implements[SPRAYER].totals[116]);
+	EXPECT_EQ(99, implements[SPRAYER].totals[262]);
+}
+
+TEST_F(OfficeTaskTest, TheLastVisitGoesOnWhenTheClockGoesBack)
+{
+	clockCalls = 1000;
+	open_field("North");
+	ASSERT_TRUE(pick(office_task("A")));
+	close_field();
+	clockCalls = 0;
+	open_field("North");
+	ASSERT_TRUE(pick(office_task("B")));
+	close_field();
+
+	TaskTotals later{ [this] { return next_time(); } };
+	later.load(directory);
+	later.set_office_folder(OFFICE_FOLDER);
+	ASSERT_TRUE(later.current_visit().has_value());
+	EXPECT_EQ(2u, later.current_visit()->task) << "after a restart, before a field opens";
+	later.set_open_field("North");
+	later.update(0);
+	later.update(TaskTotals::STATUS_SENT_MS);
+	EXPECT_EQ(2u, later.current_visit()->task) << "after a restart";
+
+	open_field("North");
+	EXPECT_EQ(2u, current_record()) << "B";
 }
