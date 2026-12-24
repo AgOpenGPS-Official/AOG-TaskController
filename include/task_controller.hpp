@@ -613,6 +613,12 @@ public:
 	std::optional<std::string> interrupted_field() const;
 	/// @brief See TaskTotals::set_task_finished()
 	bool set_task_finished(std::size_t index, bool finished);
+	/// @brief See TaskTotals::set_office_folder()
+	void set_office_folder(const std::string &folder);
+	/// @brief See TaskTotals::current_visit()
+	std::optional<Visit> current_visit() const;
+	/// @brief See TaskTotals::move_visit()
+	bool move_visit(const Visit &visit, const std::optional<OfficeLink> &to);
 	/// @brief See TaskTotals::read_times()
 	std::map<std::size_t, std::string> read_times() const;
 

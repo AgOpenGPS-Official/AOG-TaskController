@@ -3364,6 +3364,24 @@ bool MyTCServer::set_task_finished(std::size_t index, bool finished)
 	return taskTotals.set_task_finished(index, finished);
 }
 
+void MyTCServer::set_office_folder(const std::string &folder)
+{
+	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
+	taskTotals.set_office_folder(folder);
+}
+
+std::optional<Visit> MyTCServer::current_visit() const
+{
+	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
+	return taskTotals.current_visit();
+}
+
+bool MyTCServer::move_visit(const Visit &visit, const std::optional<OfficeLink> &to)
+{
+	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
+	return taskTotals.move_visit(visit, to);
+}
+
 std::map<std::size_t, std::string> MyTCServer::read_times() const
 {
 	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
