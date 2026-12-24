@@ -423,6 +423,15 @@ std::size_t implement_page(const std::vector<std::uint64_t> &names, std::uint64_
 	return found == names.end() ? 0 : static_cast<std::size_t>(found - names.begin());
 }
 
+std::uint64_t implement_to_show(const std::vector<std::uint64_t> &names, std::uint64_t picked, std::uint64_t shown)
+{
+	if (std::find(names.begin(), names.end(), picked) != names.end())
+	{
+		return picked;
+	}
+	return names.empty() ? shown : names[implement_page(names, shown)];
+}
+
 std::uint64_t next_implement(const std::vector<std::uint64_t> &names, std::uint64_t shown)
 {
 	return names.empty() ? shown : names[(implement_page(names, shown) + 1) % names.size()];

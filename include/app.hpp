@@ -272,6 +272,7 @@ private:
 	std::uint16_t vtDataMask = 0; ///< The data mask to show when no alarm is up
 	std::size_t devicesPage = 0; ///< The Devices page shown, wraps around
 	std::uint64_t sectionsImplement = 0; ///< NAME of the implement the Sections page and Home show, 0 until one with sections connects
+	std::uint64_t pickedImplement = 0; ///< NAME of the implement to go back to when it was away: the one turned to, or the first that connected
 	std::vector<std::uint64_t> sectionsPages; ///< NAMEs of the implements with sections, in page order, as last shown
 	bool sectionsBoomRows = false; ///< The Sections page shows one row per boom instead of the single bar
 	bool barBoomRows = false; ///< sectionsBoomRows when the bars were last laid out

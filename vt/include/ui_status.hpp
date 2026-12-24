@@ -86,6 +86,12 @@ UiStatus compute_ui_status(const UiInputs &in);
 /// @param names of the implements with sections, in page order
 /// @returns its index, 0 when it is not there
 std::size_t implement_page(const std::vector<std::uint64_t> &names, std::uint64_t shown);
+/// @brief The implement to show. The picked one, also when it was away for a moment (e.g. it sent its DDOP again).
+/// @param names of the implements with sections, in page order
+/// @param picked the one the operator turned to, or the first one that connected
+/// @param shown the one shown last: it stays while the picked one is away, also when another one connects
+/// @returns its NAME, shown when there are no pages
+std::uint64_t implement_to_show(const std::vector<std::uint64_t> &names, std::uint64_t picked, std::uint64_t shown);
 /// @returns the NAME on the page after the shown one, wrapping around; shown when there are no pages
 std::uint64_t next_implement(const std::vector<std::uint64_t> &names, std::uint64_t shown);
 

@@ -78,11 +78,12 @@ namespace
 		return names;
 	}
 
-	/// @returns the implement the Sections page and Home show: the one with this NAME, else the first with sections
-	ClientMap::iterator shown_implement(ClientMap &clients, std::uint64_t name)
+	/// @returns the implement the Sections page and Home show, see implement_to_show(); without any sections the first one
+	ClientMap::iterator shown_implement(ClientMap &clients, std::uint64_t picked, std::uint64_t shown)
 	{
 		const auto withSections = implements_with_sections(clients);
-		return withSections.empty() ? clients.begin() : withSections[implement_page(names_of(withSections), name)];
+		const auto names = names_of(withSections);
+		return withSections.empty() ? clients.begin() : withSections[implement_page(names, implement_to_show(names, picked, shown))];
 	}
 
 	std::uint32_t sections_reported_on(const ClientState &implement)
@@ -452,6 +453,7 @@ void Application::handle_vt_soft_key(std::uint16_t objectID)
 			if (MaskSections == vtDataMask)
 			{
 				sectionsImplement = next_implement(sectionsPages, sectionsImplement);
+				pickedImplement = sectionsImplement;
 			}
 			vtDataMask = MaskSections;
 			break;
@@ -730,7 +732,7 @@ void Application::update_events()
 	lastCheckMs = isobus::SystemTiming::get_timestamp_ms();
 
 	auto clients = tcServer->get_clients();
-	const auto shown = shown_implement(clients, sectionsImplement);
+	const auto shown = shown_implement(clients, pickedImplement, sectionsImplement);
 	const bool implementShown = shown != clients.end();
 
 	const bool connected = 0 != lastAogPacketMs && !isobus::SystemTiming::time_expired_ms(lastAogPacketMs, AOG_CONNECTED_MS);
@@ -898,13 +900,14 @@ UiInputs Application::gather_ui_inputs(ClientState *implement, std::uint64_t imp
 void Application::update_vt_pages(bool full)
 {
 	auto clients = tcServer->get_clients();
-	const auto shown = shown_implement(clients, sectionsImplement);
+	const auto shown = shown_implement(clients, pickedImplement, sectionsImplement);
 	sectionsPages = names_of(implements_with_sections(clients));
+	// Hold on to it, so that an implement connecting at a lower address does not take its place
+	sectionsImplement = implement_to_show(sectionsPages, pickedImplement, sectionsImplement);
 	const std::size_t page = implement_page(sectionsPages, sectionsImplement);
-	if (!sectionsPages.empty())
+	if (0 == pickedImplement)
 	{
-		// Hold on to it, so that an implement connecting at a lower address does not take its place
-		sectionsImplement = sectionsPages[page];
+		pickedImplement = sectionsImplement;
 	}
 	vtCommands->string(SectionsTitle, sectionsPages.size() > 1 ? "Sections " + std::to_string(page + 1) + "/" + std::to_string(sectionsPages.size()) : "Sections", SectionsTitle_LEN);
 	ClientState *implement = (shown == clients.end()) ? nullptr : &shown->second;
@@ -1033,18 +1036,18 @@ void Application::update_vt_sections(const UiStatus &status, ClientState *implem
 		auto &pool = implement->get_pool();
 		// From the DDOP, or what the implement answered to the geometry request (many keep these as process data)
 		const auto connector = first_element(pool, DeviceElementObject::Type::Connector);
-		const std::int32_t connectorX = element_value(*implement, connector, isobus::DataDescriptionIndex::DeviceElementOffsetX).value_or(0);
-		const std::int32_t connectorY = element_value(*implement, connector, isobus::DataDescriptionIndex::DeviceElementOffsetY).value_or(0);
+		// An offset that is not in the DDOP is 0. One listed as process data has not answered yet: wait for it rather than take 0.
+		const auto offsetOrZero = [&](const std::shared_ptr<DeviceElementObject> &element, isobus::DataDescriptionIndex ddi) {
+			const auto offset = element_value(*implement, element, ddi);
+			return (offset || element_declares(pool, element, ddi)) ? offset : std::optional<std::int32_t>(0);
+		};
+		const auto connectorX = offsetOrZero(connector, isobus::DataDescriptionIndex::DeviceElementOffsetX);
+		const auto connectorY = offsetOrZero(connector, isobus::DataDescriptionIndex::DeviceElementOffsetY);
 		connectorType = element_value(*implement, connector, isobus::DataDescriptionIndex::ConnectorType);
 		const auto xOf = [&](const std::shared_ptr<DeviceElementObject> &element) {
-			auto x = element_value(*implement, element, isobus::DataDescriptionIndex::DeviceElementOffsetX);
-			if (!x && element && DeviceElementObject::Type::Device == element->get_type() && !element_declares(pool, element, isobus::DataDescriptionIndex::DeviceElementOffsetX))
-			{
-				// Sections right on a device element without an X: it is the reference point, X 0. One that lists
-				// the X as process data has not answered yet: wait for it rather than show 0.
-				x = 0;
-			}
-			return x;
+			// Sections right on a device element without an X: it is the reference point, X 0
+			const bool isDevice = element && DeviceElementObject::Type::Device == element->get_type();
+			return isDevice ? offsetOrZero(element, isobus::DataDescriptionIndex::DeviceElementOffsetX) : element_value(*implement, element, isobus::DataDescriptionIndex::DeviceElementOffsetX);
 		};
 		// The distance goes to the closest sections: a section's own X, else the X of the boom it hangs on
 		std::optional<std::int32_t> boomY;
@@ -1071,28 +1074,32 @@ void Application::update_vt_sections(const UiStatus &status, ClientState *implem
 			}
 			const auto ownX = element_value(*implement, section, isobus::DataDescriptionIndex::DeviceElementOffsetX);
 			const auto x = ownX ? ownX : xOf(boom);
-			if (!x)
+			if (!x || !connectorX)
 			{
 				continue;
 			}
-			const std::int32_t fromHitch = *x - connectorX;
+			const std::int32_t fromHitch = *x - *connectorX;
 			if (!hitchToBoom || std::abs(fromHitch) < std::abs(*hitchToBoom))
 			{
 				hitchToBoom = fromHitch;
 				// The reference point (X 0, usually a trailed implement's axle) between hitch and sections
 				const bool given = ownX || element_value(*implement, boom, isobus::DataDescriptionIndex::DeviceElementOffsetX);
-				hitchToWheel = (given && connector && (connectorX > 0) != (*x > 0) && 0 != *x) ? std::optional<std::int32_t>(-connectorX) : std::nullopt;
+				hitchToWheel = (given && connector && (*connectorX > 0) != (*x > 0) && 0 != *x) ? std::optional<std::int32_t>(-*connectorX) : std::nullopt;
 				boomY = element_value(*implement, boom, isobus::DataDescriptionIndex::DeviceElementOffsetY);
 			}
 		}
 		// Sideways: the middle of the sections when all of them are known, else the boom's own offset
-		if (spanKnown && left && right)
+		if (!connectorY)
 		{
-			sideShift = static_cast<std::int32_t>((*left + *right) / 4) - connectorY;
+			// Not known from the hitch yet: leave it out
+		}
+		else if (spanKnown && left && right)
+		{
+			sideShift = static_cast<std::int32_t>((*left + *right) / 4) - *connectorY;
 		}
 		else if (boomY)
 		{
-			sideShift = *boomY - connectorY;
+			sideShift = *boomY - *connectorY;
 		}
 		if (sectionCount > 0)
 		{

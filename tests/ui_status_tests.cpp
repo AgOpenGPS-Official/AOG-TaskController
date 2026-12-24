@@ -536,6 +536,16 @@ TEST(ImplementPages, TheShownImplementKeepsItsPlace)
 	EXPECT_EQ(7u, next_implement({}, 7));
 }
 
+TEST(ImplementPages, GoesBackToThePickedImplementAfterItWasAway)
+{
+	EXPECT_EQ(7u, implement_to_show({ 5, 7 }, 7, 7));
+	EXPECT_EQ(5u, implement_to_show({ 5 }, 7, 7)) << "away: the first one meanwhile";
+	EXPECT_EQ(5u, implement_to_show({ 3, 5 }, 7, 5)) << "another one at a lower address does not take over";
+	EXPECT_EQ(7u, implement_to_show({ 3, 5, 7 }, 7, 5)) << "back";
+	EXPECT_EQ(7u, implement_to_show({}, 7, 7)) << "none left: remembered";
+	EXPECT_EQ(5u, implement_to_show({ 5, 7 }, 0, 0)) << "nothing picked yet";
+}
+
 TEST_F(UiStatusTest, Tracker)
 {
 	SectionMismatchTracker tracker;
