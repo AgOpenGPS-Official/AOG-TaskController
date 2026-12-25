@@ -917,6 +917,22 @@ TEST(DeviceRows, TractorEcuOfTheTractorIsPrimary)
 	EXPECT_EQ(UiColour::Red, device_rows(in)[1].colour);
 }
 
+TEST(DeviceRows, OurTractorEcuAsSecondary)
+{
+	DevicesInputs in = one_implement_bus();
+	in.tecu = OwnTecu::Secondary;
+	in.tecuAddress = 128;
+	in.others.push_back({ 240, 134, 0, 0, 33 });
+	const auto rows = device_rows(in);
+	EXPECT_EQ(UiColour::Green, rows[1].colour);
+	EXPECT_EQ("This program · address 128 · fills the tractor's gaps", rows[1].lineA);
+	EXPECT_EQ("Primary: maker 33 at address 240", rows[1].lineB);
+
+	in.tecu = OwnTecu::Claiming;
+	EXPECT_EQ(UiColour::Grey, device_rows(in)[1].colour);
+	EXPECT_EQ("This program: claiming an address", device_rows(in)[1].lineA);
+}
+
 TEST(DeviceRows, OtherDevicesGoAfterOursAndTurnThePage)
 {
 	DevicesInputs in = one_implement_bus();
