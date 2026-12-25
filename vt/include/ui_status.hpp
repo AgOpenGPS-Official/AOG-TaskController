@@ -60,7 +60,7 @@ struct UiInputs
 	bool sectionControlOn = false;
 	std::uint32_t otherSectionsOn = 0; ///< sections that report on at the implements not shown, those with section control on
 	bool workingWithoutDemand = false;
-	bool tcAddressOk = true;
+	bool tcAddressOk = true; ///< we have an address; it needn't be 247, another TC may hold that
 	bool tecuClaimFailed = false;
 	bool developerMode = false; ///< AOG is ignored on purpose
 	std::string aogSubnet; ///< first three octets, e.g. "192.168.5"

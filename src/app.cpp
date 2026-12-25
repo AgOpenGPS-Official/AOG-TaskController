@@ -20,6 +20,7 @@
 #include "isobus/utility/system_timing.hpp"
 
 #include "task_controller.hpp"
+#include "tc_number_conflict.hpp"
 #include "tractor_facilities.hpp"
 
 #include "logging_utils.hpp"
@@ -163,62 +164,21 @@ static void enumerate_bus_control_functions(const std::string &context)
 	async_log::stream() << "\n";
 }
 
-static bool check_tc_address_conflict(const std::shared_ptr<isobus::InternalControlFunction> &ourTC)
+// Another TC on the bus with our TC number, nullptr when there is none
+static std::shared_ptr<isobus::ControlFunction> find_tc_number_conflict(const std::shared_ptr<isobus::InternalControlFunction> &ourTC)
 {
-	static std::uint32_t lastWarnTime = 0;
-	static bool conflictDetected = false;
-	bool conflictActive = false;
-	const bool havePreferredAddress = ourTC && ourTC->get_address_valid() && (ourTC->get_address() == PREFERRED_TC_ADDRESS);
-
-	if (ourTC && !havePreferredAddress)
+	if (!ourTC || !ourTC->get_address_valid())
 	{
-		auto allCFs = isobus::CANNetworkManager::CANNetwork.get_control_functions(false);
-		for (const auto &cf : allCFs)
+		return nullptr;
+	}
+	for (const auto &cf : isobus::CANNetworkManager::CANNetwork.get_control_functions(false))
+	{
+		if (cf && (cf != ourTC) && cf->get_address_valid() && is_tc_number_conflict(ourTC->get_NAME(), cf->get_NAME()))
 		{
-			if (cf && cf->get_address_valid() && (cf->get_address() == PREFERRED_TC_ADDRESS) && (cf != ourTC))
-			{
-				const isobus::NAME otherName = cf->get_NAME();
-				const std::uint8_t funcCode = otherName.get_function_code();
-				if (funcCode == static_cast<std::uint8_t>(isobus::NAME::Function::TaskController))
-				{
-					conflictActive = true;
-
-					// Periodic warning every 30 seconds. Conflict detection itself is not throttled.
-					if (isobus::SystemTiming::time_expired_ms(lastWarnTime, 30000))
-					{
-						async_log::stream() << "\n";
-						log("WARN") << "==================================================" << std::endl;
-						log("WARN") << "TC ADDRESS CONFLICT - Another TC at preferred address " << static_cast<int>(PREFERRED_TC_ADDRESS) << std::endl;
-						log("WARN") << "Conflicting TC: Mfg=" << otherName.get_manufacturer_code()
-						            << ", Func=" << static_cast<int>(funcCode)
-						            << ", Identity=" << otherName.get_identity_number()
-						            << ", ECU Inst=" << static_cast<int>(otherName.get_ecu_instance())
-						            << ", Func Inst=" << static_cast<int>(otherName.get_function_instance()) << std::endl;
-						log("WARN") << "Our TC using address: " << static_cast<int>(ourTC->get_address()) << std::endl;
-						log("WARN") << "==================================================" << std::endl;
-						async_log::stream() << "\n";
-						lastWarnTime = isobus::SystemTiming::get_timestamp_ms();
-					}
-					break;
-				}
-			}
+			return cf;
 		}
 	}
-
-	if (conflictDetected && !conflictActive)
-	{
-		if (havePreferredAddress)
-		{
-			log("TC Address") << "Successfully claimed preferred address " << static_cast<int>(PREFERRED_TC_ADDRESS) << std::endl;
-		}
-		else
-		{
-			log("TC Address") << "TC address conflict resolved" << std::endl;
-		}
-	}
-	conflictDetected = conflictActive;
-
-	return conflictActive;
+	return nullptr;
 }
 
 Application::Application(std::shared_ptr<isobus::CANHardwarePlugin> canDriver) :
@@ -528,6 +488,39 @@ void Application::setup_tecu_interfaces()
 			log("Warning") << "TECU Control Function not available, Speed/NMEA interfaces not created" << std::endl;
 		}
 	}
+}
+
+void Application::check_tc_number_conflict()
+{
+	static const std::string EVENT_KEY = "tcnumber";
+	const auto other = find_tc_number_conflict(tcCF);
+	const std::uint64_t otherName = other ? other->get_NAME().get_full_name() : 0;
+	if (otherName == tcNumberConflict)
+	{
+		return; // Told once: a tractor's own TC can stay on the bus all day
+	}
+
+	if (0 != tcNumberConflict)
+	{
+		events.resolve(EVENT_KEY);
+	}
+	if (other)
+	{
+		const isobus::NAME name = other->get_NAME();
+		const std::string number = std::to_string(get_tc_number(name));
+		const std::string where = "maker " + std::to_string(name.get_manufacturer_code()) + " at address " + std::to_string(other->get_address());
+		log("Warning") << "TC number " << number << " (function instance " << static_cast<int>(name.get_function_instance()) << ") is also used by " << where
+		               << ", identity " << name.get_identity_number() << ". Our address is " << static_cast<int>(tcCF->get_address())
+		               << ". Implements may connect to the other task controller." << std::endl;
+		send_hardware_message("TC number " + number + " is also used by " + where, 20, HW_MSG_ALERT);
+		add_event({ "", "TC number " + number + " used twice", "Also " + where, UiColour::Red, EVENT_KEY, true });
+	}
+	else
+	{
+		log("TC") << "No other task controller has our TC number any more" << std::endl;
+		send_hardware_message("TC number conflict resolved", 5, HW_MSG_INFO);
+	}
+	tcNumberConflict = otherName;
 }
 
 void Application::on_aog_field_opened(const std::string &how)
@@ -1084,16 +1077,7 @@ bool Application::update()
 	static std::uint32_t lastConflictCheck = 0;
 	if (isobus::SystemTiming::time_expired_ms(lastConflictCheck, 15000))
 	{
-		const bool conflictActive = check_tc_address_conflict(tcCF);
-		if (conflictActive)
-		{
-			send_hardware_message("TC address conflict: preferred address in use", 20, HW_MSG_ALERT);
-		}
-		else if (tcAddressConflictActive)
-		{
-			send_hardware_message("TC address conflict resolved", 5, HW_MSG_INFO);
-		}
-		tcAddressConflictActive = conflictActive;
+		check_tc_number_conflict();
 		lastConflictCheck = isobus::SystemTiming::get_timestamp_ms();
 	}
 
