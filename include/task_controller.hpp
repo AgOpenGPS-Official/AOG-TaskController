@@ -410,8 +410,11 @@ public:
 	const std::vector<section_layout::CondensedOwner> &get_condensed_owners() const;
 	bool has_multiple_condensed_owners() const;
 	std::uint16_t get_condensed_setpoint_base_ddi() const; ///< DDI 290, or DDI 161 for the settable-actual method
-	/// @brief Maps an owner element's local condensed section to the flat section index. False if unknown.
-	bool try_get_owned_section(std::uint16_t ownerElement, std::uint8_t localSection, std::uint8_t &section) const;
+	/// @brief Elements whose DDI 161+ reports cover the sections. They can differ from the ones that take the setpoint:
+	/// an implement may take it per boom and report all sections on its device element. Empty: the setpoint owners report
+	void set_condensed_reporters(std::vector<section_layout::CondensedOwner> reporters);
+	/// @brief Maps a reporting element's local condensed section to the flat section index. False if unknown.
+	bool try_get_reported_section(std::uint16_t reportingElement, std::uint8_t localSection, std::uint8_t &section) const;
 	/// @brief Records one element's DDI 160 report; with several owners, automatic while any element is automatic
 	void set_element_section_control_state(std::uint16_t elementNumber, bool enabled);
 	/// @brief Elements that declare DDI 160 (Section Control State)
@@ -472,6 +475,7 @@ private:
 	bool trackNegotiationComplete = false; ///< Whether the implement confirmed the level written to DDI 506
 	bool trackControlDdisMapped = false; ///< Whether DDI 505/506/515 were mapped and subscribed to; independent of sections
 	std::vector<section_layout::CondensedOwner> condensedOwners; ///< One per boom with its own condensed DDIs
+	std::vector<section_layout::CondensedOwner> condensedReporters; ///< See set_condensed_reporters()
 	std::uint16_t condensedSetpointBaseDdi = 0; ///< First DDI of the condensed setpoint range the owners use
 	std::map<std::uint16_t, bool> elementSectionControlStates; ///< DDI 160 as reported per element
 	std::map<std::uint16_t, bool> ownerSetpointWorkStates; ///< DDI 289 as last sent to each boom that has its own

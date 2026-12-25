@@ -3571,6 +3571,25 @@ TEST(SectionGeometry, FixedValuesWinOverAnswers)
 	EXPECT_EQ(6000, state.get_section_geometry()[1].width_mm);
 }
 
+// Two booms that take their own setpoint, while the device element reports the sections of both
+TEST(CondensedReports, ReportingElementCanDifferFromTheSetpointOwners)
+{
+	ClientState state;
+	state.set_number_of_sections(4);
+	state.set_condensed_owners({ { 2, 0, 2 }, { 3, 2, 2 } }, 290);
+	std::uint8_t section = 0;
+
+	ASSERT_TRUE(state.try_get_reported_section(3, 1, section)) << "without reporters of their own the setpoint owners report";
+	EXPECT_EQ(3, section);
+	EXPECT_FALSE(state.try_get_reported_section(0, 0, section));
+
+	state.set_condensed_reporters({ { 0, 0, 4 } });
+	ASSERT_TRUE(state.try_get_reported_section(0, 3, section));
+	EXPECT_EQ(3, section);
+	EXPECT_FALSE(state.try_get_reported_section(0, 4, section));
+	EXPECT_FALSE(state.try_get_reported_section(2, 0, section)) << "a boom that doesn't report the sections";
+}
+
 // ISO 11783-10 6.8 b): the next request goes only after the answer to the previous one
 TEST(GeometryRequests, OneRequestAtATime)
 {
