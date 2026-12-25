@@ -334,14 +334,22 @@ UiStatus compute_ui_status(const UiInputs &in)
 		{
 			out.homeHint = "Open a field in AgOpenGPS to start.";
 		}
-		else if (!in.anySectionAsked && 0 == reportedOn)
-		{
-			out.homeHint = "Sections are off: AgOpenGPS asks for none\n(slow, reversing or already covered).";
-		}
 		else
 		{
-			out.homeHint = "Sections follow AgOpenGPS.";
-			out.sectionsHint = "Filled is on, empty is off, as the implement reports.";
+			if (!in.anySectionAsked && 0 == reportedOn)
+			{
+				out.homeHint = "Sections are off: AgOpenGPS asks for none\n(slow, reversing or already covered).";
+				out.sectionsHint = out.homeHint;
+			}
+			else
+			{
+				out.homeHint = "Sections follow AgOpenGPS.";
+				out.sectionsHint = "Filled is on, empty is off, as the implement reports.";
+			}
+			if (in.officeTasks > 0)
+			{
+				out.homeHint = "Office tasks for this field: " + std::to_string(in.officeTasks) + ".\nPick one under Task, Task list.";
+			}
 		}
 		if (out.sectionsHint.empty())
 		{

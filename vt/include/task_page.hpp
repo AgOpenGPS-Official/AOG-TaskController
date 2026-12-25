@@ -18,8 +18,9 @@
 #include <string>
 #include <vector>
 
-inline constexpr std::size_t TASK_TOTALS_PER_PAGE = 10;
+inline constexpr std::size_t TASK_TOTALS_PER_PAGE = 8;
 inline constexpr std::size_t TASK_TOTAL_NAME_LENGTH = 27; ///< Characters of a total's name on the VT
+inline constexpr std::size_t TASK_FIELD_LENGTH = 37; ///< Characters of the field and office task on the VT
 
 struct TaskTotalText
 {
@@ -33,6 +34,7 @@ struct TaskPage
 	std::vector<TaskTotalText> totals;
 	std::string finishButton; ///< Empty: no button
 	std::size_t page = 0;
+	std::size_t pages = 1;
 };
 
 struct TaskPageInputs
@@ -43,7 +45,7 @@ struct TaskPageInputs
 };
 
 /// @brief One page per implement and TASK_TOTALS_PER_PAGE totals, from the last period of the shown task
-/// @param page wraps around, so pressing the key again turns to the next one
+/// @param page stops at the last page
 TaskPage compute_task_page(const TaskStore &store, const std::optional<ShownTask> &shown, const TaskPageInputs &inputs, std::size_t page);
 
 /// The line above the Import button, and whether the button does something

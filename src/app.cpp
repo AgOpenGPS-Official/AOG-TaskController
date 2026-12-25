@@ -1077,6 +1077,7 @@ bool Application::update()
 	{
 		check_section_demand();
 		check_interrupted_task();
+		check_office_tasks();
 		check_office_import();
 		lastSectionDemandCheckMs = isobus::SystemTiming::get_timestamp_ms();
 	}
@@ -1771,6 +1772,39 @@ void Application::check_interrupted_task()
 	}
 	log("Tasks") << "Task \"" << *field << "\" was running when the TC last stopped" << std::endl;
 	add_event({ "", "Task was interrupted", "Open to go on: " + *field, UiColour::Amber, "interrupted", true });
+}
+
+void Application::check_office_tasks()
+{
+	officeTasksToPick = 0;
+	const auto visit = tcServer->current_visit();
+	if (!visit || !officeImport.get_current())
+	{
+		return;
+	}
+	const TaskStore store = tcServer->get_task_store();
+	const Task &record = store.tasks[visit->task];
+	const TaskPeriod &period = record.periods[visit->period];
+	if (!period.stop.empty() || record.office || period.start == officeAnsweredStart)
+	{
+		return;
+	}
+	const auto offered = offered_office_tasks(store);
+	officeTasksToPick = static_cast<std::size_t>(std::count_if(offered.begin(), offered.end(), [](const office_tasks::Offered &task) { return task.matches; }));
+	if (officeTasksToPick > 0 && period.start != officeAskedStart)
+	{
+		officeAskedStart = period.start;
+		add_event({ "", "Field has " + std::to_string(officeTasksToPick) + (1 == officeTasksToPick ? " office task" : " office tasks"), "Pick one under Task, Task list", UiColour::Grey });
+	}
+}
+
+std::vector<office_tasks::Offered> Application::offered_office_tasks(const TaskStore &store) const
+{
+	if (!officeImport.get_current())
+	{
+		return {};
+	}
+	return office_tasks::offered(store, tcServer->current_visit(), *officeImport.get_current(), officeImport.get_current_folder());
 }
 
 void Application::check_office_import()

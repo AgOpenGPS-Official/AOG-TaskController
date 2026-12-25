@@ -58,6 +58,12 @@ struct OfficeLink
 	std::string task; ///< ID in that file
 	std::string name;
 	std::vector<OfficeTotal> totals; ///< As the office sent them, also the ones we counted on from
+
+	/// @returns the name, or the ID when the office gave it none
+	const std::string &display_name() const
+	{
+		return name.empty() ? task : name;
+	}
 };
 
 struct Task

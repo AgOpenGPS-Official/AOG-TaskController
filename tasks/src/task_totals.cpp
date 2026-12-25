@@ -541,7 +541,7 @@ bool TaskTotals::move_visit(const Visit &visit, const std::optional<OfficeLink> 
 		mark_picked(before, carried);
 	}
 	save();
-	log("Tasks") << "Moved the visit to \"" << field << "\" to " << (picked.office ? "office task \"" + picked.office->name + "\"" : "no office task") << std::endl;
+	log("Tasks") << "Moved the visit to \"" << field << "\" to " << (picked.office ? "office task \"" + picked.office->display_name() + "\"" : "no office task") << std::endl;
 	return true;
 }
 
