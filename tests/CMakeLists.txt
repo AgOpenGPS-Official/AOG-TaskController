@@ -163,6 +163,21 @@ aog_tc_add_test(
   ${STACK_LIBS}
   isobus::HardwareIntegration)
 
+aog_tc_add_test(
+  bus_identity_tests
+  SOURCES
+  bus_identity_tests.cpp
+  timer_resolution.cpp
+  ${AOG_TC_ROOT}/src/bus_identity.cpp
+  ${AOG_TC_ROOT}/src/tractor_facilities.cpp
+  LIBRARIES
+  ${STACK_LIBS}
+  isobus::HardwareIntegration
+  Threads::Threads)
+if(WIN32)
+  target_link_libraries(bus_identity_tests PRIVATE winmm)
+endif()
+
 # The VT text capacities come from the pool header.
 aog_tc_add_test(
   ui_status_tests
