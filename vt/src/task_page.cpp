@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <ctime>
 #include <iomanip>
+#include <limits>
 #include <map>
 #include <optional>
 #include <sstream>
@@ -28,10 +29,10 @@ namespace
 		return text;
 	}
 
-	std::string clock_text(std::int32_t seconds)
+	std::string clock_text(std::int64_t seconds)
 	{
 		char text[24];
-		std::snprintf(text, sizeof(text), "%d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60);
+		std::snprintf(text, sizeof(text), "%lld:%02d:%02d", static_cast<long long>(seconds / 3600), static_cast<int>(seconds / 60 % 60), static_cast<int>(seconds % 60));
 		return text;
 	}
 
@@ -176,9 +177,9 @@ namespace
 		return task.finished ? "FINISHED" : "PAUSED";
 	}
 
-	std::int32_t largest(const std::vector<TotalValue> &values, DDI ddi)
+	std::int64_t largest(const std::vector<TotalValue> &values, DDI ddi)
 	{
-		std::int32_t result = 0;
+		std::int64_t result = 0;
 		for (const TotalValue &value : values)
 		{
 			if (static_cast<DDI>(value.ddi) == ddi)
@@ -210,8 +211,8 @@ namespace
 
 	void add_derived_rows(const std::vector<TotalValue> &values, const std::map<std::uint16_t, std::string> &designators, const std::map<std::uint16_t, std::size_t> &ddiCounts, std::vector<TaskTotalText> &rows)
 	{
-		const std::int32_t deviceArea = largest(values, DDI::TotalArea);
-		const std::int32_t time = largest(values, DDI::EffectiveTotalTime);
+		const std::int64_t deviceArea = largest(values, DDI::TotalArea);
+		const std::int64_t time = largest(values, DDI::EffectiveTotalTime);
 		if (deviceArea <= 0)
 		{
 			return;
@@ -223,7 +224,7 @@ namespace
 		for (const TotalValue &value : values)
 		{
 			const auto areaValue = std::find_if(values.begin(), values.end(), [&value](const TotalValue &other) { return static_cast<DDI>(other.ddi) == DDI::TotalArea && other.element == value.element; });
-			const std::int32_t area = areaValue != values.end() ? areaValue->value : deviceArea;
+			const std::int64_t area = areaValue != values.end() ? areaValue->value : deviceArea;
 			if (area <= 0)
 			{
 				continue;
@@ -348,7 +349,7 @@ ImportStatus import_status(bool folderReady, bool fieldOpen, const std::string &
 	return { lastResult.empty() ? "TASKDATA folder found, ready to import" : lastResult, true };
 }
 
-std::string format_total(std::uint16_t ddi, std::int32_t value)
+std::string format_total(std::uint16_t ddi, std::int64_t value)
 {
 	const isobus::DataDictionary::Entry &entry = isobus::DataDictionary::get_entry(ddi);
 	if (entry.ddi != ddi)
@@ -388,5 +389,5 @@ std::string format_total(std::uint16_t ddi, std::int32_t value)
 	{
 		return std::to_string(value);
 	}
-	return to_latin1(entry.format_value(value));
+	return to_latin1(entry.format_value(static_cast<std::int32_t>(std::clamp<std::int64_t>(value, std::numeric_limits<std::int32_t>::min(), std::numeric_limits<std::int32_t>::max()))));
 }

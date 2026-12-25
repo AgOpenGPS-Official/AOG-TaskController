@@ -11,12 +11,22 @@
 #include <string>
 #include <vector>
 
+/// A total the office's own file has for an implement
+struct OfficeTotal
+{
+	std::uint64_t client; ///< NAME
+	std::string structureLabel; ///< As hex in capitals; the 7 bytes without an extension in most files
+	std::uint16_t element;
+	std::uint16_t ddi;
+	std::int32_t value;
+};
+
 struct TotalValue
 {
 	std::size_t device; ///< Index in TaskStore::devices
 	std::uint16_t element;
 	std::uint16_t ddi;
-	std::int32_t value;
+	std::int64_t value; ///< Wider than an implement can report: a moved visit is added to what the task had
 	bool settable = true; ///< Not settable: a lifetime total, stored but never set
 };
 
@@ -34,9 +44,20 @@ struct TaskPeriod
 	std::string stop; ///< Empty while the period is running
 	std::vector<TotalValue> values;
 	std::vector<DeviceAllocation> allocations;
+	std::string field; ///< Field name of this visit. Saved for an office task only: its visits can have different ones
+	std::uint32_t number = 0; ///< Counts up with each visit: the clock can go back. Saved once there is an office record
 
 	/// @brief Stops the period and the allocations that are still running
 	void close(const std::string &time);
+};
+
+/// The office task a record belongs to
+struct OfficeLink
+{
+	std::string folder; ///< Name of its folder in office/, UTF-8
+	std::string task; ///< ID in that file
+	std::string name;
+	std::vector<OfficeTotal> totals; ///< As the office sent them, also the ones we counted on from
 };
 
 struct Task
@@ -44,6 +65,7 @@ struct Task
 	std::string field;
 	bool finished = false;
 	std::vector<TaskPeriod> periods;
+	std::optional<OfficeLink> office; ///< Nothing: a plain record
 };
 
 struct TaskDevice

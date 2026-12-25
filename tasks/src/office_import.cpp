@@ -71,6 +71,12 @@ namespace
 		return folders;
 	}
 
+	std::string utf8_name(const std::filesystem::path &path)
+	{
+		const std::u8string name = path.filename().u8string();
+		return { name.begin(), name.end() };
+	}
+
 	std::string folder_name(std::uint64_t number)
 	{
 		const std::time_t now = std::time(nullptr);
@@ -97,6 +103,7 @@ namespace
 void OfficeImport::load(const std::filesystem::path &directory)
 {
 	officeDirectory = directory / "office";
+	unread = true;
 	try
 	{
 		std::filesystem::create_directories(officeDirectory / "import");
@@ -168,6 +175,7 @@ OfficeImport::Result OfficeImport::import_folder()
 		}
 		current = std::move(file);
 		currentOriginal = kept / "original";
+		currentFolder = utf8_name(kept);
 		unread = false;
 		return { Outcome::Imported, "" };
 	}
@@ -187,9 +195,14 @@ const std::optional<isoxml::OfficeFile> &OfficeImport::get_current() const
 	return current;
 }
 
+const std::string &OfficeImport::get_current_folder() const
+{
+	return currentFolder;
+}
+
 void OfficeImport::read_kept()
 {
-	unread = true;
+	currentFolder.clear();
 	const auto folders = numbered_folders(officeDirectory);
 	for (auto folder = folders.rbegin(); folder != folders.rend(); ++folder)
 	{
@@ -198,6 +211,7 @@ void OfficeImport::read_kept()
 			const std::filesystem::path original = folder->second / "original";
 			current = isoxml::read_office_file(original);
 			currentOriginal = original;
+			currentFolder = utf8_name(folder->second);
 			unread = false;
 			log("Tasks") << "Office file " << folder->first << ", tasks: " << current->tasks.size() << std::endl;
 			return;
@@ -208,6 +222,7 @@ void OfficeImport::read_kept()
 		}
 		catch (const std::exception &e)
 		{
+			currentFolder = utf8_name(folder->second);
 			log_once(loggedErrors, "Can't read office file " + std::to_string(folder->first) + " yet: " + e.what());
 			return;
 		}

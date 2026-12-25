@@ -27,6 +27,7 @@ namespace
 	constexpr const char *TASKS_FILE = "tasks.json";
 	constexpr const char *TASKDATA_DIRECTORY = "TASKDATA";
 	constexpr const char *TASKDATA_FILE = "TASKDATA.XML";
+	constexpr std::size_t BASE_LABEL_DIGITS = 14; // The 7 bytes every structure label has; an extension stands before them
 
 	std::string system_local_time()
 	{
@@ -46,6 +47,59 @@ namespace
 	{
 		const std::string &name = isobus::DataDictionary::get_entry(ddi).name;
 		return name.find("Average") == std::string::npos && name.find("Maximum") == std::string::npos && name.find("Minimum") == std::string::npos;
+	}
+
+	std::int32_t clamped(std::int64_t value)
+	{
+		return static_cast<std::int32_t>(std::clamp<std::int64_t>(value, std::numeric_limits<std::int32_t>::min(), std::numeric_limits<std::int32_t>::max()));
+	}
+
+	/// Only a sum can be split between two records. An average or a lifetime total stays as the implement reports it
+	bool is_sum(const TotalValue &value)
+	{
+		return value.settable && is_additive(value.ddi);
+	}
+
+	/// @returns the same total in these values, or nullptr
+	const TotalValue *find_same(const std::vector<TotalValue> &values, const TotalValue &total)
+	{
+		const auto found = std::find_if(values.begin(), values.end(), [&](const TotalValue &v) { return v.device == total.device && v.element == total.element && v.ddi == total.ddi; });
+		return found != values.end() ? &*found : nullptr;
+	}
+
+	std::int64_t amount(const std::vector<TotalValue> &values, const TotalValue &total)
+	{
+		const TotalValue *found = find_same(values, total);
+		return found != nullptr ? found->value : 0;
+	}
+
+	bool has_allocation(const TaskPeriod &period, std::size_t device)
+	{
+		return std::any_of(period.allocations.begin(), period.allocations.end(), [device](const DeviceAllocation &a) { return a.device == device; });
+	}
+
+	/// @returns whether a value of this device differs from what the visit started with. A lifetime total is left out: it also grows in other fields
+	bool has_counted(const std::vector<TotalValue> &before, const std::vector<TotalValue> &values, std::size_t device)
+	{
+		return std::any_of(values.begin(), values.end(), [&](const TotalValue &v) { return v.device == device && v.settable && v.value != amount(before, v); });
+	}
+
+	bool is_later_or_same(const TaskPeriod &period, const TaskPeriod &other)
+	{
+		return std::tie(period.number, period.stop) >= std::tie(other.number, other.stop);
+	}
+
+	/// @returns the position of the field's last record without an office task
+	std::optional<std::size_t> last_plain(const std::vector<Task> &tasks, const std::string &field)
+	{
+		for (std::size_t i = tasks.size(); i-- > 0;)
+		{
+			if (tasks[i].field == field && !tasks[i].office)
+			{
+				return i;
+			}
+		}
+		return std::nullopt;
 	}
 }
 
@@ -127,6 +181,7 @@ void TaskTotals::client_connected(std::uint64_t name, isobus::DeviceDescriptorOb
 	if (is_period_running())
 	{
 		store.tasks[task].periods.back().allocations.push_back({ added.device, localTime(), {} });
+		add_office_totals(store.tasks[task], store.tasks[task].periods.back().values);
 	}
 	if ((phase == Phase::Running || phase == Phase::Pausing) && took_part(added))
 	{
@@ -135,6 +190,8 @@ void TaskTotals::client_connected(std::uint64_t name, isobus::DeviceDescriptorOb
 		if (before != leftClients.end() && before->second.device == added.device)
 		{
 			ask_first(added, before->second);
+			// The requests of a running check are gone with the old connection
+			added.pick = before->second.pick == Pick::Checking ? Pick::Queued : before->second.pick;
 		}
 	}
 	if (phase == Phase::Pausing && pauseQueued)
@@ -187,12 +244,31 @@ void TaskTotals::on_value(std::uint64_t name, std::uint16_t element, std::uint16
 		client.unansweredInARow = 0;
 	}
 	listed->missed = 0;
-	if ((phase != Phase::Running && phase != Phase::Pausing) || !took_part(client) || (listed->restore && !answer))
+	if ((phase != Phase::Running && phase != Phase::Pausing) || !took_part(client))
+	{
+		return;
+	}
+	TotalValue *stored = find_stored(client, *listed);
+	const auto key = std::make_tuple(client.device, element, ddi);
+	if (listed->additive && listed->has_held(value) && value != *listed->held)
+	{
+		// Counted before the set reached it: the set overwrites it on the implement, not in the record
+		const std::int64_t counted = value - *listed->held;
+		shifts[key] += counted;
+		if (stored != nullptr)
+		{
+			stored->value += counted;
+		}
+		listed->held = value;
+		client.pick = Pick::None;
+	}
+	if (listed->restore && !answer)
 	{
 		return;
 	}
 
-	const bool low = listed->restore && (listed->additive ? std::int64_t{ value } + listed->offset < *listed->restore : value == 0);
+	const bool held = listed->has_held(value);
+	const bool low = listed->restore && (held || (listed->additive ? std::int64_t{ value } + listed->offset < *listed->restore : value == 0 && *listed->restore != 0));
 	if (low)
 	{
 		if (may_set(*listed))
@@ -205,7 +281,11 @@ void TaskTotals::on_value(std::uint64_t name, std::uint16_t element, std::uint16
 			client.queue.push_front(index);
 			return;
 		}
-		if (listed->additive)
+		if (held)
+		{
+			shifts[key] += *listed->restore - *listed->held;
+		}
+		else if (listed->additive)
 		{
 			listed->offset = *listed->restore;
 			log("Tasks") << "Implement " << std::hex << name << std::dec << " didn't take the stored value " << *listed->restore << " of DDI " << ddi << " on element " << element << std::endl;
@@ -221,17 +301,35 @@ void TaskTotals::on_value(std::uint64_t name, std::uint16_t element, std::uint16
 		}
 	}
 	listed->restore.reset();
+	listed->held.reset();
 
-	const std::int64_t counted = std::int64_t{ value } + listed->offset;
-	const auto total = static_cast<std::int32_t>(std::clamp<std::int64_t>(counted, std::numeric_limits<std::int32_t>::min(), std::numeric_limits<std::int32_t>::max()));
-	if (TotalValue *stored = find_stored(client, *listed))
+	const bool isSum = listed->settable && listed->additive;
+	const std::int64_t counted = std::int64_t{ value } + listed->offset + shift(client.device, element, ddi);
+	if (client.pick != Pick::None && listed->settable)
 	{
-		stored->value = total;
+		if (counted != (stored != nullptr ? stored->value : 0))
+		{
+			client.pick = Pick::None;
+		}
+		else if (!isSum)
+		{
+			client.lastRead = localTime(); // Still the average of the record the visit left
+			return;
+		}
+	}
+	if (!isSum)
+	{
+		shifts.erase(key); // From here on the record has the implement's own number
+	}
+	const std::int64_t recorded = isSum ? counted : std::int64_t{ value } + listed->offset;
+	if (stored != nullptr)
+	{
+		stored->value = recorded;
 		stored->settable = listed->settable;
 	}
 	else
 	{
-		store.tasks[task].periods.back().values.push_back({ client.device, element, ddi, total, listed->settable });
+		store.tasks[task].periods.back().values.push_back({ client.device, element, ddi, recorded, listed->settable });
 	}
 	client.lastRead = localTime();
 }
@@ -288,13 +386,13 @@ std::optional<ShownTask> TaskTotals::shown_task() const
 		return ShownTask{ task, true };
 	}
 	std::optional<ShownTask> last;
-	const std::string *lastStop = nullptr;
+	const TaskPeriod *lastVisit = nullptr;
 	for (std::size_t i = 0; i < store.tasks.size(); ++i)
 	{
 		const auto &periods = store.tasks[i].periods;
-		if (!periods.empty() && (lastStop == nullptr || periods.back().stop >= *lastStop))
+		if (!periods.empty() && (lastVisit == nullptr || is_later_or_same(periods.back(), *lastVisit)))
 		{
-			lastStop = &periods.back().stop;
+			lastVisit = &periods.back();
 			last = ShownTask{ i, false };
 		}
 	}
@@ -318,6 +416,132 @@ bool TaskTotals::set_task_finished(std::size_t index, bool finished)
 	}
 	store.tasks[index].finished = finished;
 	save();
+	return true;
+}
+
+void TaskTotals::set_office_folder(const std::string &folder)
+{
+	officeFolder = folder;
+}
+
+std::optional<Visit> TaskTotals::current_visit() const
+{
+	const auto shown = shown_task();
+	return shown ? std::optional(Visit{ shown->index, store.tasks[shown->index].periods.size() - 1 }) : std::nullopt;
+}
+
+bool TaskTotals::move_visit(const Visit &visit, const std::optional<OfficeLink> &to)
+{
+	if (current_visit() != visit)
+	{
+		return false;
+	}
+	const std::size_t from = visit.task;
+	const std::string field = store.tasks[from].field;
+	std::optional<std::size_t> target;
+	if (to)
+	{
+		const auto record = std::find_if(store.tasks.begin(), store.tasks.end(), [&to](const Task &t) { return t.office && t.office->folder == to->folder && t.office->task == to->task; });
+		if (record != store.tasks.end())
+		{
+			target = static_cast<std::size_t>(record - store.tasks.begin());
+		}
+	}
+	else
+	{
+		target = store.tasks[from].office ? plain_record(field) : from;
+	}
+	if (target == from)
+	{
+		return true;
+	}
+	if (to && to->folder != officeFolder)
+	{
+		return false;
+	}
+	if (target && store.tasks[*target].finished)
+	{
+		return false;
+	}
+	if (!target)
+	{
+		target = store.tasks.size();
+		store.tasks.push_back({ field, false, {}, to });
+	}
+
+	Task &left = store.tasks[from];
+	Task &picked = store.tasks[*target];
+	const std::vector<TotalValue> before = values_before(left, visit.period);
+	const std::vector<TotalValue> already = values_before(picked, picked.periods.size());
+	TaskPeriod moved = std::move(left.periods.back());
+	left.periods.pop_back();
+
+	// What the others counted belongs to the record they were in
+	std::erase_if(moved.values, [&moved](const TotalValue &v) { return !has_allocation(moved, v.device); });
+	const std::vector<TotalValue> carried = moved.values;
+	for (TotalValue &value : moved.values)
+	{
+		if (is_sum(value))
+		{
+			value.value += amount(already, value) - amount(before, value);
+		}
+		// Can't be split. An implement that counted nothing here leaves the task's own
+		else if (const TotalValue *own = find_same(already, value); value.settable && own != nullptr && !has_counted(before, carried, value.device))
+		{
+			value.value = own->value;
+		}
+	}
+	// What isn't a sum and wasn't counted here was measured in the record the visit left
+	std::erase_if(moved.values, [&](const TotalValue &v) { return v.settable && !is_additive(v.ddi) && find_same(already, v) == nullptr && !has_counted(before, carried, v.device); });
+	for (const TotalValue &value : already)
+	{
+		if (find_same(moved.values, value) == nullptr)
+		{
+			moved.values.push_back(value);
+		}
+	}
+
+	if (phase == Phase::Starting || phase == Phase::Running || phase == Phase::Pausing)
+	{
+		for (const TotalValue &value : moved.values)
+		{
+			if (has_allocation(moved, value.device))
+			{
+				shifts[{ value.device, value.element, value.ddi }] += value.value - amount(carried, value);
+			}
+		}
+		for (const TotalValue &value : carried)
+		{
+			if (find_same(moved.values, value) == nullptr)
+			{
+				shifts[{ value.device, value.element, value.ddi }] -= value.value;
+			}
+		}
+	}
+	task = *target;
+
+	moved.field = field;
+	picked.field = field;
+	picked.finished = std::exchange(left.finished, false);
+	if (left.office && !left.periods.empty() && !left.periods.back().field.empty())
+	{
+		left.field = left.periods.back().field;
+	}
+	if (store.interrupted == from)
+	{
+		store.interrupted = target;
+	}
+	picked.periods.push_back(std::move(moved));
+	if (phase == Phase::Starting)
+	{
+		shifts.clear(); // Nothing was sent yet: the restores start from the picked record
+	}
+	else if (phase == Phase::Running || phase == Phase::Pausing)
+	{
+		mark_picked(before, carried);
+	}
+	save();
+	log("Tasks") << "Moved the visit to \"" << field << "\" to " << (picked.office ? "office task \"" + picked.office->name + "\"" : "no office task") << std::endl;
 	return true;
 }
 
@@ -466,28 +690,25 @@ void TaskTotals::begin(std::uint32_t nowMs)
 	leftClients.clear();
 	store.interrupted.reset();
 
-	task = store.tasks.size();
-	for (std::size_t i = store.tasks.size(); i-- > 0;)
-	{
-		if (store.tasks[i].field == field)
-		{
-			task = i;
-			break;
-		}
-	}
-	const bool resumed = task < store.tasks.size() && !store.tasks[task].finished;
+	const std::optional<std::size_t> resumed = record_to_resume(field);
 	if (!resumed)
 	{
-		store.tasks.push_back({ field, false, {} });
-		task = store.tasks.size() - 1;
+		store.tasks.push_back({ field });
 	}
+	task = resumed.value_or(store.tasks.size() - 1);
+	store.tasks[task].field = field;
+	shifts.clear();
 
-	std::vector<TotalValue> lastValues;
-	if (!store.tasks[task].periods.empty())
+	std::vector<TotalValue> values = values_before(store.tasks[task], store.tasks[task].periods.size());
+	std::uint32_t number = 0;
+	for (const Task &record : store.tasks)
 	{
-		lastValues = store.tasks[task].periods.back().values;
+		for (const TaskPeriod &earlier : record.periods)
+		{
+			number = std::max(number, earlier.number);
+		}
 	}
-	TaskPeriod &period = store.tasks[task].periods.emplace_back(TaskPeriod{ localTime(), {}, std::move(lastValues), {} });
+	TaskPeriod &period = store.tasks[task].periods.emplace_back(TaskPeriod{ localTime(), {}, std::move(values), {}, field, number + 1 });
 	for (const auto &[name, client] : clients)
 	{
 		period.allocations.push_back({ client.device, period.start, {} });
@@ -554,19 +775,78 @@ void TaskTotals::queue_all()
 void TaskTotals::queue_restores(Client &client)
 {
 	client.refusedListed = false;
+	client.pick = Pick::None;
 	for (std::size_t i = 0; i < client.totals.size(); i++)
 	{
 		Total &total = client.totals[i];
 		total.restore.reset();
+		total.held.reset();
 		total.ask = false;
 		total.sent = false;
 		total.tries = 0;
 		total.notSent = 0;
 		total.offset = 0;
-		const TotalValue *stored = find_stored(client, total);
-		if (total.settable && stored != nullptr && stored->value != 0)
+		if (const TotalValue *stored = find_stored(client, total); total.settable && stored != nullptr)
 		{
-			total.restore = stored->value;
+			// Its own number, not the record's: it is shifted again when it reports
+			const std::int32_t own = clamped(stored->value - shift(client.device, total.element, total.ddi));
+			if (own != 0)
+			{
+				total.restore = own;
+				client.queue.push_back(i);
+			}
+		}
+	}
+}
+
+void TaskTotals::advance_pick(Client &client)
+{
+	if (phase != Phase::Running || client.pick == Pick::None || client.pick == Pick::Sent)
+	{
+		return;
+	}
+	if (client.pick == Pick::Queued)
+	{
+		if (std::any_of(client.totals.begin(), client.totals.end(), [](const Total &total) { return total.restore.has_value(); }))
+		{
+			return;
+		}
+		for (Total &total : client.totals)
+		{
+			total.ask = total.settable;
+		}
+		client.pick = Pick::Checking;
+		queue_totals(client);
+		return;
+	}
+	client.pick = Pick::Sent;
+	if (std::any_of(client.totals.begin(), client.totals.end(), [](const Total &total) { return total.settable && total.additive && total.ask; }))
+	{
+		return; // One that didn't answer may have counted
+	}
+	for (const bool additive : { true, false }) // Sums first: their answers tell whether it has counted, before an average is read
+	{
+		for (std::size_t i = 0; i < client.totals.size(); i++)
+		{
+			Total &total = client.totals[i];
+			if (total.additive != additive || !total.settable || total.ask || total.offset != 0)
+			{
+				continue;
+			}
+			const TotalValue *stored = find_stored(client, total);
+			const std::int64_t recorded = stored != nullptr ? stored->value : 0;
+			const std::int64_t own = recorded - shift(client.device, total.element, total.ddi);
+			const std::int32_t target = clamped(recorded);
+			if (own == target)
+			{
+				continue;
+			}
+			total.restore = target;
+			total.held = own;
+			total.sent = false;
+			total.tries = 0;
+			total.notSent = 0;
+			shifts[{ client.device, total.element, total.ddi }] = recorded - target;
 			client.queue.push_back(i);
 		}
 	}
@@ -587,6 +867,18 @@ void TaskTotals::ask_first(Client &client, const Client &before)
 			total.ask = true;
 			total.offset = old->offset;
 		}
+		if (old->restore && old->held)
+		{
+			// Set by a pick: it may still have the old number, and queue_restores() leaves a 0 out
+			total.restore = old->restore;
+			total.held = old->held;
+			total.ask = true;
+			const auto index = static_cast<std::size_t>(&total - client.totals.data());
+			if (std::find(client.queue.begin(), client.queue.end(), index) == client.queue.end())
+			{
+				client.queue.push_back(index);
+			}
+		}
 	}
 }
 
@@ -603,17 +895,29 @@ void TaskTotals::send_requests(std::uint32_t nowMs, std::vector<Message> &messag
 			{
 				client.queue.push_front(*client.open);
 			}
+			else if (phase == Phase::Running && unanswered.restore && unanswered.sent)
+			{
+				client.queue.push_back(*client.open); // Soon: once it has counted on, its number no longer shows whether it took the set
+			}
 			client.open.reset();
 			if (++client.unansweredInARow >= MAX_UNANSWERED)
 			{
 				client.queue.clear();
 			}
 		}
-		if (client.open || client.queue.empty() || (client.setSentMs && (nowMs - *client.setSentMs) < SET_APPLIED_MS))
+		if (client.open || (client.setSentMs && (nowMs - *client.setSentMs) < SET_APPLIED_MS))
 		{
 			continue;
 		}
 		client.setSentMs.reset();
+		if (client.queue.empty())
+		{
+			advance_pick(client);
+		}
+		if (client.queue.empty())
+		{
+			continue;
+		}
 
 		const std::size_t index = client.queue.front();
 		const Total &next = client.totals[index];
@@ -629,6 +933,12 @@ void TaskTotals::send_requests(std::uint32_t nowMs, std::vector<Message> &messag
 					total.ask = true;
 					total.sent = true;
 					total.offset = 0;
+					if (total.held)
+					{
+						// Its answer is the last old value, so what was counted since the check isn't lost
+						messages.push_back({ name, total.element, total.ddi, std::nullopt });
+						lastRequestOrTimeoutMs = nowMs;
+					}
 					messages.push_back({ name, total.element, total.ddi, total.restore });
 				}
 			}
@@ -666,8 +976,103 @@ TotalValue *TaskTotals::find_stored(const Client &client, const Total &total)
 
 bool TaskTotals::took_part(const Client &client) const
 {
-	const auto &allocations = store.tasks[task].periods.back().allocations;
-	return std::any_of(allocations.begin(), allocations.end(), [&client](const DeviceAllocation &a) { return a.device == client.device; });
+	return has_allocation(store.tasks[task].periods.back(), client.device);
+}
+
+std::optional<std::size_t> TaskTotals::record_to_resume(const std::string &field) const
+{
+	const std::optional<std::size_t> plain = last_plain(store.tasks, field);
+	std::optional<std::size_t> last;
+	const TaskPeriod *lastVisit = nullptr;
+	for (std::size_t i = 0; i < store.tasks.size(); ++i)
+	{
+		const Task &record = store.tasks[i];
+		if (!record.office && i != plain)
+		{
+			continue;
+		}
+		const auto visit = std::find_if(record.periods.rbegin(), record.periods.rend(), [&](const TaskPeriod &p) { return (p.field.empty() ? record.field : p.field) == field; });
+		if (visit != record.periods.rend() && (lastVisit == nullptr || is_later_or_same(*visit, *lastVisit)))
+		{
+			last = i;
+			lastVisit = &*visit;
+		}
+	}
+	if (last && !store.tasks[*last].finished && (!store.tasks[*last].office || store.tasks[*last].office->folder == officeFolder))
+	{
+		return last;
+	}
+	return plain_record(field);
+}
+
+std::optional<std::size_t> TaskTotals::plain_record(const std::string &field) const
+{
+	const std::optional<std::size_t> plain = last_plain(store.tasks, field);
+	return plain && !store.tasks[*plain].finished ? plain : std::nullopt;
+}
+
+std::vector<TotalValue> TaskTotals::values_before(const Task &record, std::size_t period) const
+{
+	std::vector<TotalValue> values;
+	if (period > 0)
+	{
+		values = record.periods[period - 1].values;
+	}
+	add_office_totals(record, values);
+	return values;
+}
+
+void TaskTotals::add_office_totals(const Task &record, std::vector<TotalValue> &values) const
+{
+	if (!record.office)
+	{
+		return;
+	}
+	for (std::size_t device = 0; device < store.devices.size(); ++device)
+	{
+		const TaskDevice &known = store.devices[device];
+		std::optional<std::map<std::pair<std::uint16_t, std::uint16_t>, bool>> listed; // Reading the XML is slow, so once and only when needed
+		for (const OfficeTotal &total : record.office->totals)
+		{
+			if (known.name != total.client || total.structureLabel.size() < BASE_LABEL_DIGITS || !known.structureLabel.ends_with(total.structureLabel))
+			{
+				continue;
+			}
+			if (!listed)
+			{
+				listed = isoxml::device_totals(known.xml);
+			}
+			const auto found = listed->find({ total.element, total.ddi });
+			if (found == listed->end())
+			{
+				continue;
+			}
+			const TotalValue value{ device, total.element, total.ddi, total.value, found->second };
+			if (find_same(values, value) == nullptr)
+			{
+				values.push_back(value);
+			}
+		}
+	}
+}
+
+void TaskTotals::mark_picked(const std::vector<TotalValue> &before, const std::vector<TotalValue> &carried)
+{
+	for (auto &[name, client] : clients)
+	{
+		if (!took_part(client))
+		{
+			continue;
+		}
+		const bool restoring = std::any_of(client.totals.begin(), client.totals.end(), [](const Total &total) { return total.restore && !total.held; });
+		client.pick = !restoring && !has_counted(before, carried, client.device) ? Pick::Queued : Pick::None;
+	}
+}
+
+std::int64_t TaskTotals::shift(std::size_t device, std::uint16_t element, std::uint16_t ddi) const
+{
+	const auto found = shifts.find({ device, element, ddi });
+	return found != shifts.end() ? found->second : 0;
 }
 
 bool TaskTotals::all_idle() const

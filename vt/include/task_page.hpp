@@ -57,4 +57,4 @@ struct ImportStatus
 ImportStatus import_status(bool folderReady, bool fieldOpen, const std::string &lastResult);
 
 /// @returns the value with its unit, e.g. "12.34 ha" for DDI 116 and 123400
-std::string format_total(std::uint16_t ddi, std::int32_t value);
+std::string format_total(std::uint16_t ddi, std::int64_t value);

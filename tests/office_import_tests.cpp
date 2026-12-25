@@ -246,17 +246,30 @@ TEST_F(OfficeImportTest, WaitsForTheNewestFile)
 	const std::filesystem::path newest = office / "0002_b/original/TASKDATA.XML";
 	write_file(office / "0001_a/original/TASKDATA.XML", task_file("A"));
 	write_file(newest, task_file("B"));
+	write_file(office / "0003_c/original/TASKDATA.XML", "broken");
 	std::filesystem::permissions(newest, std::filesystem::perms::none);
 
 	OfficeImport loaded;
 	loaded.load(directory);
 	EXPECT_FALSE(loaded.get_current().has_value());
+	EXPECT_EQ("0002_b", loaded.get_current_folder());
 	loaded.retry();
 	EXPECT_FALSE(loaded.get_current().has_value());
+	EXPECT_EQ("0002_b", loaded.get_current_folder());
 
 	std::filesystem::permissions(newest, std::filesystem::perms::owner_all);
 	loaded.retry();
 	EXPECT_EQ("B", first_task_id(loaded));
+	EXPECT_EQ("0002_b", loaded.get_current_folder());
+
+	std::filesystem::permissions(newest, std::filesystem::perms::none);
+	OfficeImport other;
+	other.load(directory);
+	put("TASKDATA/TASKDATA.XML", task_file("E"));
+	expect_outcome(OfficeImport::Outcome::Imported, other.import_folder());
+	EXPECT_EQ("E", first_task_id(other));
+	EXPECT_TRUE(other.get_current_folder().starts_with("0004_")) << other.get_current_folder();
+	std::filesystem::permissions(newest, std::filesystem::perms::owner_all);
 }
 
 TEST_F(OfficeImportTest, WaitsForTheNewestFolder)
@@ -277,5 +290,25 @@ TEST_F(OfficeImportTest, WaitsForTheNewestFolder)
 	std::filesystem::permissions(newest, std::filesystem::perms::owner_all);
 	loaded.retry();
 	EXPECT_EQ("B", first_task_id(loaded));
+}
+
+TEST_F(OfficeImportTest, WaitsForTheOfficeFolder)
+{
+	if (0 == geteuid())
+	{
+		GTEST_SKIP() << "root may read anything";
+	}
+	write_file(office / "0001_a/original/TASKDATA.XML", task_file("A"));
+	std::filesystem::permissions(office, std::filesystem::perms::none);
+
+	OfficeImport loaded;
+	loaded.load(directory);
+	loaded.retry();
+	EXPECT_FALSE(loaded.get_current().has_value());
+
+	std::filesystem::permissions(office, std::filesystem::perms::owner_all);
+	loaded.retry();
+	EXPECT_EQ("A", first_task_id(loaded));
+	EXPECT_EQ("0001_a", loaded.get_current_folder());
 }
 #endif

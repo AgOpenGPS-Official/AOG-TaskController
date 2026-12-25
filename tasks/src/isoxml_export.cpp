@@ -7,9 +7,16 @@
 
 #include "isobus/isobus/can_constants.hpp"
 
+#include <algorithm>
 #include <array>
+#include <boost/property_tree/ptree.hpp>
+#include <boost/property_tree/xml_parser.hpp>
+#include <charconv>
 #include <cstdio>
+#include <limits>
 #include <memory>
+#include <sstream>
+#include <system_error>
 
 namespace
 {
@@ -164,7 +171,7 @@ namespace
 		out += "<TIM" + time_attributes(period.start, period.stop) + ">\n";
 		for (const TotalValue &total : period.values)
 		{
-			out += "<DLV" + attribute("A", hex(total.ddi, 4)) + attribute("B", std::to_string(total.value)) +
+			out += "<DLV" + attribute("A", hex(total.ddi, 4)) + attribute("B", std::to_string(std::clamp<std::int64_t>(total.value, std::numeric_limits<std::int32_t>::min(), std::numeric_limits<std::int32_t>::max()))) +
 			  attribute("C", element_reference(total.device + 1, total.element)) + "/>\n";
 		}
 		return out + "</TIM>\n";
@@ -172,7 +179,7 @@ namespace
 
 	int task_status(const Task &task)
 	{
-		if (!task.periods.empty() && task.periods.back().stop.empty())
+		if (task.periods.back().stop.empty())
 		{
 			return 2;
 		}
@@ -196,6 +203,10 @@ namespace isoxml
 		for (std::size_t i = 0; i < store.tasks.size(); i++)
 		{
 			const Task &task = store.tasks[i];
+			if (task.periods.empty())
+			{
+				continue;
+			}
 			out += "<TSK" + attribute("A", "TSK-" + std::to_string(i + 1)) + attribute("B", limited(task.field)) + attribute("G", task_status(task)) + ">\n";
 			for (const TaskPeriod &period : task.periods)
 			{
@@ -218,5 +229,58 @@ namespace isoxml
 		const auto extension = device->get_extended_structure_label();
 		label.append(extension.begin(), extension.end());
 		return reversed_hex(label);
+	}
+
+	std::map<std::pair<std::uint16_t, std::uint16_t>, bool> device_totals(const std::string &deviceXml)
+	{
+		std::map<std::pair<std::uint16_t, std::uint16_t>, bool> totals;
+		std::istringstream stream(deviceXml);
+		boost::property_tree::ptree tree;
+		try
+		{
+			boost::property_tree::read_xml(stream, tree);
+		}
+		catch (const boost::property_tree::xml_parser_error &)
+		{
+			return totals;
+		}
+		const auto device = tree.get_child_optional("DVC");
+		if (!device)
+		{
+			return totals;
+		}
+		std::multimap<std::string, std::uint16_t> elements; // By the ID of a process data object the element refers to
+		for (const auto &[type, child] : *device)
+		{
+			const auto number = child.get_optional<std::uint16_t>("<xmlattr>.E");
+			if (type != "DET" || !number)
+			{
+				continue;
+			}
+			for (const auto &[childType, reference] : child)
+			{
+				if (childType == "DOR")
+				{
+					elements.emplace(reference.get("<xmlattr>.A", ""), *number);
+				}
+			}
+		}
+		for (const auto &[type, data] : *device)
+		{
+			const std::string text = data.get("<xmlattr>.B", "");
+			std::uint16_t ddi = 0;
+			if (type != "DPD" || (data.get<int>("<xmlattr>.D", 0) & static_cast<int>(DeviceProcessDataObject::AvailableTriggerMethods::Total)) == 0 ||
+			    std::from_chars(text.data(), text.data() + text.size(), ddi, 16).ec != std::errc())
+			{
+				continue;
+			}
+			const bool settable = (data.get<int>("<xmlattr>.C", 0) & static_cast<int>(DeviceProcessDataObject::PropertiesBit::Settable)) != 0;
+			const auto [first, last] = elements.equal_range(data.get("<xmlattr>.A", ""));
+			for (auto element = first; element != last; ++element)
+			{
+				totals.emplace(std::make_pair(element->second, ddi), settable);
+			}
+		}
+		return totals;
 	}
 }
