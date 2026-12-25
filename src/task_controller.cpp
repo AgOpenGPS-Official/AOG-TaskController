@@ -674,11 +674,16 @@ std::uint16_t ClientState::get_condensed_setpoint_base_ddi() const
 	return condensedSetpointBaseDdi;
 }
 
-bool ClientState::try_get_owned_section(std::uint16_t ownerElement, std::uint8_t localSection, std::uint8_t &section) const
+void ClientState::set_condensed_reporters(std::vector<section_layout::CondensedOwner> reporters)
 {
-	for (const auto &owner : condensedOwners)
+	condensedReporters = std::move(reporters);
+}
+
+bool ClientState::try_get_reported_section(std::uint16_t reportingElement, std::uint8_t localSection, std::uint8_t &section) const
+{
+	for (const auto &owner : condensedReporters.empty() ? condensedOwners : condensedReporters)
 	{
-		if ((owner.elementNumber == ownerElement) && (localSection < owner.count))
+		if ((owner.elementNumber == reportingElement) && (localSection < owner.count))
 		{
 			section = owner.firstSection + localSection;
 			return true;
@@ -1320,7 +1325,9 @@ bool MyTCServer::activate_object_pool(std::shared_ptr<isobus::ControlFunction> p
 			const auto firstDdi = static_cast<std::uint16_t>(hasCondensedSetpoint ? isobus::DataDescriptionIndex::SetpointCondensedWorkState1_16 : isobus::DataDescriptionIndex::ActualCondensedWorkState1_16);
 			const auto lastDdi = static_cast<std::uint16_t>(hasCondensedSetpoint ? isobus::DataDescriptionIndex::SetpointCondensedWorkState241_256 : isobus::DataDescriptionIndex::ActualCondensedWorkState241_256);
 			// DDI 161 is only a command target where it is settable; a read-only one just reports
-			auto owners = section_layout::resolve_condensed_owners(state.get_pool(), element_hierarchy::build_parent_map(state.get_pool()), sectionElementNumbers, firstDdi, lastDdi, !hasCondensedSetpoint);
+			const auto parents = element_hierarchy::build_parent_map(state.get_pool());
+			auto owners = section_layout::resolve_condensed_owners(state.get_pool(), parents, sectionElementNumbers, firstDdi, lastDdi, !hasCondensedSetpoint);
+			state.set_condensed_reporters(section_layout::resolve_condensed_owners(state.get_pool(), parents, sectionElementNumbers, static_cast<std::uint16_t>(isobus::DataDescriptionIndex::ActualCondensedWorkState1_16), static_cast<std::uint16_t>(isobus::DataDescriptionIndex::ActualCondensedWorkState241_256)));
 			// A boom with its own DDI 289 gets its own work state; otherwise only the element DDI 289 maps to gets one
 			for (auto &owner : owners)
 			{
@@ -1680,11 +1687,11 @@ bool MyTCServer::on_value_command(std::shared_ptr<isobus::ControlFunction> partn
 
 			if (clients[partner].has_multiple_condensed_owners())
 			{
-				// Sections are numbered within the reporting boom
+				// Sections are numbered within the reporting element
 				for (std::uint_fast8_t i = 0; i < NUMBER_SECTIONS_PER_CONDENSED_MESSAGE; i++)
 				{
 					std::uint8_t section;
-					if (clients[partner].try_get_owned_section(elementNumber, static_cast<std::uint8_t>(sectionIndexOffset + i), section))
+					if (clients[partner].try_get_reported_section(elementNumber, static_cast<std::uint8_t>(sectionIndexOffset + i), section))
 					{
 						clients[partner].set_section_actual_state(section, ((processDataValue >> (2 * i)) & 0x03));
 					}
@@ -3707,6 +3714,12 @@ std::optional<ShownTask> MyTCServer::shown_task() const
 {
 	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
 	return taskTotals.shown_task();
+}
+
+std::optional<std::string> MyTCServer::interrupted_field() const
+{
+	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
+	return taskTotals.interrupted_field();
 }
 
 bool MyTCServer::set_task_finished(std::size_t index, bool finished)

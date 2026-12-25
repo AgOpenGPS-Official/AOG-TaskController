@@ -428,7 +428,9 @@ void Application::setup_task_controller_server()
 	languageInterface.set_send_on_address_claim(false);
 	tcServer->initialize();
 	tcServer->set_group_overlapping_sections(settings->is_group_overlapping_sections());
-	tcServer->load_tasks(std::filesystem::path(Settings::get_filename_path("tasks.json")).parent_path());
+	const auto directory = std::filesystem::path(Settings::get_filename_path("tasks.json")).parent_path();
+	tcServer->load_tasks(directory);
+	officeImport.load(directory);
 	tcServer->set_section_control_on_connect(settings->is_section_control_on_connect());
 	tcServer->start_stale_client_detection();
 	// An implement still connected to a previous run of the TC (a restart takes only a few seconds) would keep
@@ -1074,6 +1076,8 @@ bool Application::update()
 	if (isobus::SystemTiming::time_expired_ms(lastSectionDemandCheckMs, 1000))
 	{
 		check_section_demand();
+		check_interrupted_task();
+		check_office_import();
 		lastSectionDemandCheckMs = isobus::SystemTiming::get_timestamp_ms();
 	}
 
@@ -1493,6 +1497,12 @@ bool Application::is_aog_connected() const
 	return (lastAogPacketMs != 0) && !isobus::SystemTiming::time_expired_ms(lastAogPacketMs, AOG_CONNECTION_TIMEOUT_MS);
 }
 
+bool Application::is_field_open() const
+{
+	// Older AgOpenGPS versions send no field name, only section demand while a field is open
+	return is_aog_connected() && (!openFieldName.empty() || sectionDemand.is_arriving());
+}
+
 void Application::send_rate_actuals()
 {
 	// PGN 0xF5 to RateController, per announced channel (elements 0 when none match) and once after it loses them:
@@ -1834,6 +1844,43 @@ void Application::check_section_demand()
 	{
 		// The no-sections-asked event already names this cause
 		add_event({ "", "Working, no task running", "Open a field in AgOpenGPS to record it", UiColour::Amber, "unrecorded", true });
+	}
+}
+
+void Application::check_interrupted_task()
+{
+	const auto field = tcServer->interrupted_field();
+	if (field.has_value() == interruptedListed)
+	{
+		return;
+	}
+	interruptedListed = field.has_value();
+	if (!interruptedListed)
+	{
+		events.resolve("interrupted");
+		return;
+	}
+	log("Tasks") << "Task \"" << *field << "\" was running when the TC last stopped" << std::endl;
+	add_event({ "", "Task was interrupted", "Open to go on: " + *field, UiColour::Amber, "interrupted", true });
+}
+
+void Application::check_office_import()
+{
+	if (!is_field_open())
+	{
+		officeImport.retry();
+	}
+	const bool ready = officeImport.look();
+	if (ready == officeFolderReady)
+	{
+		return;
+	}
+	officeFolderReady = ready;
+	officeImportResult.clear();
+	if (ready)
+	{
+		log("Tasks") << "Found a TASKDATA folder to import" << std::endl;
+		add_event({ "", "Office file ready", "Press Import on the Task page", UiColour::Grey });
 	}
 }
 

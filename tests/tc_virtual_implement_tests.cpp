@@ -3289,6 +3289,10 @@ TEST_F(TotalsImplement, TotalsFollowTheField)
 	tc->set_open_field("");
 	pump(1500);
 	EXPECT_EQ(1234, stored_116()) << "the total at the end of the field";
+	const TaskPeriod period = tc->get_task_store().tasks.front().periods.front();
+	ASSERT_EQ(1u, period.allocations.size());
+	EXPECT_EQ(0u, period.allocations[0].device);
+	EXPECT_EQ(period.stop, period.allocations[0].stop);
 
 	set_implement_state(BOOM_ELEMENT_NUMBER, 116, 0);
 	tc->set_open_field("North");
@@ -3298,6 +3302,22 @@ TEST_F(TotalsImplement, TotalsFollowTheField)
 	{
 		EXPECT_NE(271, command.ddi) << "a total that can't be set is never commanded";
 	}
+}
+
+TEST_F(TotalsImplement, AnImplementThatLeavesEndsItsAllocation)
+{
+	tc->set_open_field("North");
+	pump(1500);
+	TaskPeriod period = tc->get_task_store().tasks.front().periods.front();
+	ASSERT_EQ(1u, period.allocations.size());
+	EXPECT_TRUE(period.allocations[0].stop.empty());
+
+	const auto partnerCF = tc->get_clients().begin()->first;
+	tc->on_client_timeout(partnerCF);
+	period = tc->get_task_store().tasks.front().periods.front();
+	ASSERT_EQ(1u, period.allocations.size());
+	EXPECT_FALSE(period.allocations[0].stop.empty());
+	EXPECT_TRUE(period.stop.empty());
 }
 
 // A late main loop: the bit changed, but the stack has not sent the status yet, so no final request may go out.
@@ -3549,6 +3569,25 @@ TEST(SectionGeometry, FixedValuesWinOverAnswers)
 	EXPECT_TRUE(state.set_section_geometry_value(7, 67, 6000));
 	EXPECT_EQ(1, state.get_section_geometry()[1].yOffset_mm) << "what the DDOP leaves out comes from the answers";
 	EXPECT_EQ(6000, state.get_section_geometry()[1].width_mm);
+}
+
+// Two booms that take their own setpoint, while the device element reports the sections of both
+TEST(CondensedReports, ReportingElementCanDifferFromTheSetpointOwners)
+{
+	ClientState state;
+	state.set_number_of_sections(4);
+	state.set_condensed_owners({ { 2, 0, 2 }, { 3, 2, 2 } }, 290);
+	std::uint8_t section = 0;
+
+	ASSERT_TRUE(state.try_get_reported_section(3, 1, section)) << "without reporters of their own the setpoint owners report";
+	EXPECT_EQ(3, section);
+	EXPECT_FALSE(state.try_get_reported_section(0, 0, section));
+
+	state.set_condensed_reporters({ { 0, 0, 4 } });
+	ASSERT_TRUE(state.try_get_reported_section(0, 3, section));
+	EXPECT_EQ(3, section);
+	EXPECT_FALSE(state.try_get_reported_section(0, 4, section));
+	EXPECT_FALSE(state.try_get_reported_section(2, 0, section)) << "a boom that doesn't report the sections";
 }
 
 // ISO 11783-10 6.8 b): the next request goes only after the answer to the previous one

@@ -26,6 +26,7 @@
 #include <optional>
 
 static_assert(TASK_TOTAL_NAME_LENGTH == TaskTotal0_LEN);
+static_assert(BOOM_LABEL_LENGTH == BoomLabel0_LEN);
 
 namespace
 {
@@ -67,11 +68,32 @@ namespace
 		return found;
 	}
 
-	/// @returns the implement the Sections page and Home show: the page-th one with sections
-	ClientMap::iterator shown_implement(ClientMap &clients, std::size_t page)
+	std::vector<std::uint64_t> names_of(const std::vector<ClientMap::iterator> &implements)
+	{
+		std::vector<std::uint64_t> names;
+		for (const auto &implement : implements)
+		{
+			names.push_back(implement->first->get_NAME().get_full_name());
+		}
+		return names;
+	}
+
+	/// @returns the implement the Sections page and Home show, see implement_to_show(); without any sections the first one
+	ClientMap::iterator shown_implement(ClientMap &clients, std::uint64_t picked, std::uint64_t shown)
 	{
 		const auto withSections = implements_with_sections(clients);
-		return withSections.empty() ? clients.begin() : withSections[page % withSections.size()];
+		const auto names = names_of(withSections);
+		return withSections.empty() ? clients.begin() : withSections[implement_page(names, implement_to_show(names, picked, shown))];
+	}
+
+	std::uint32_t sections_reported_on(const ClientState &implement)
+	{
+		std::uint32_t on = 0;
+		for (std::uint8_t i = 0; i < implement.get_number_of_sections(); ++i)
+		{
+			on += (SectionState::ON == implement.get_section_actual_state(i)) ? 1 : 0;
+		}
+		return on;
 	}
 
 	std::shared_ptr<isobus::task_controller_object::DeviceElementObject> first_element(isobus::DeviceDescriptorObjectPool &pool, isobus::task_controller_object::DeviceElementObject::Type type)
@@ -430,7 +452,8 @@ void Application::handle_vt_soft_key(std::uint16_t objectID)
 			// Pressed again on the Sections page, it turns to the next implement; Home shows the same one
 			if (MaskSections == vtDataMask)
 			{
-				sectionsPage++;
+				sectionsImplement = next_implement(sectionsPages, sectionsImplement);
+				pickedImplement = sectionsImplement;
 			}
 			vtDataMask = MaskSections;
 			break;
@@ -455,6 +478,9 @@ void Application::handle_vt_soft_key(std::uint16_t objectID)
 			break;
 		case TaskFinish:
 			toggle_shown_task_finished();
+			break;
+		case TaskImport:
+			import_office_file();
 			break;
 		case RatePrev:
 			if (ratePage > 0)
@@ -606,6 +632,33 @@ void Application::toggle_shown_task_finished()
 	add_event({ "", finish ? "Task finished" : "Task kept open", taskShownField, UiColour::Grey });
 }
 
+void Application::import_office_file()
+{
+	sectionDemand.update_arriving(isobus::SystemTiming::get_timestamp_ms()); // Else a field opened in the last second is missed
+	if (is_field_open() || !officeImport.look())
+	{
+		return; // The page says why
+	}
+	const OfficeImport::Result result = officeImport.import_folder();
+	UiEvent event{ "", "Office file not imported", result.reason, UiColour::Amber };
+	officeImportResult = "Not imported: " + result.reason;
+	if (OfficeImport::Outcome::Imported == result.outcome)
+	{
+		const std::size_t tasks = officeImport.get_current()->tasks.size();
+		const std::string count = std::to_string(tasks) + (1 == tasks ? " task" : " tasks");
+		event = { "", "Office file imported", count, UiColour::Green };
+		officeImportResult = "Imported: " + count;
+	}
+	else if (OfficeImport::Outcome::Same == result.outcome)
+	{
+		event = { "", "Office file already imported", "Nothing has changed in it", UiColour::Grey };
+		officeImportResult = "Already imported, nothing has changed in it";
+	}
+	log("Tasks") << event.title << ": " << event.detail << std::endl;
+	add_event(event);
+	officeFolderReady = officeImport.look(); // So the next check keeps the result on the page
+}
+
 void Application::try_start_vt_client()
 {
 	const auto vtPartner = vtClient->get_partner_control_function();
@@ -709,7 +762,7 @@ void Application::update_events()
 	lastCheckMs = isobus::SystemTiming::get_timestamp_ms();
 
 	auto clients = tcServer->get_clients();
-	const auto shown = shown_implement(clients, sectionsPage);
+	const auto shown = shown_implement(clients, pickedImplement, sectionsImplement);
 	const bool implementShown = shown != clients.end();
 
 	const bool connected = 0 != lastAogPacketMs && !isobus::SystemTiming::time_expired_ms(lastAogPacketMs, AOG_CONNECTED_MS);
@@ -722,14 +775,14 @@ void Application::update_events()
 	{
 		aogLostAtMs = lastAogPacketMs;
 		std::uint32_t sectionsOn = 0;
-		if (implementShown)
+		std::size_t implementsOn = 0;
+		for (const auto &client : clients)
 		{
-			for (std::uint8_t i = 0; i < shown->second.get_number_of_sections(); ++i)
-			{
-				sectionsOn += (SectionState::ON == shown->second.get_section_actual_state(i)) ? 1 : 0;
-			}
+			const std::uint32_t on = sections_reported_on(client.second);
+			sectionsOn += on;
+			implementsOn += on > 0 ? 1 : 0;
 		}
-		add_event({ "", "AgOpenGPS lost", sectionsOn > 0 ? "The implement reported " + std::to_string(sectionsOn) + " sections on" : "No sections were on", UiColour::Red, "aog", true });
+		add_event({ "", "AgOpenGPS lost", sectionsOn > 0 ? (implementsOn > 1 ? "The implements reported " : "The implement reported ") + std::to_string(sectionsOn) + " sections on" : "No sections were on", UiColour::Red, "aog", true });
 	}
 	else if (connected && aogLostAtMs)
 	{
@@ -821,9 +874,10 @@ void Application::update_mismatch_events(const std::vector<SectionView> &views, 
 	lastViews = std::move(newViews);
 }
 
-UiInputs Application::gather_ui_inputs(ClientState *implement, std::uint64_t implementName)
+UiInputs Application::gather_ui_inputs(ClientState *implement, std::uint64_t implementName, std::uint32_t otherSectionsOn)
 {
 	UiInputs inputs;
+	inputs.otherSectionsOn = otherSectionsOn;
 	if (0 != lastAogPacketMs)
 	{
 		inputs.aogSilentMs = isobus::SystemTiming::get_time_elapsed_ms(lastAogPacketMs);
@@ -833,6 +887,7 @@ UiInputs Application::gather_ui_inputs(ClientState *implement, std::uint64_t imp
 	const std::optional<ShownTask> shown = tcServer->shown_task();
 	inputs.taskRunning = shown && shown->running;
 	inputs.workingWithoutTask = sectionDemand.is_unrecorded();
+	inputs.interruptedField = tcServer->interrupted_field().value_or("");
 	inputs.sectionDemandArriving = sectionDemand.is_arriving();
 	inputs.xteRaw = lastXteValue;
 	inputs.tcAddressOk = tcCF && tcCF->get_address_valid() && (tcCF->get_address() == PREFERRED_TC_ADDRESS);
@@ -885,12 +940,27 @@ UiInputs Application::gather_ui_inputs(ClientState *implement, std::uint64_t imp
 void Application::update_vt_pages(bool full)
 {
 	auto clients = tcServer->get_clients();
-	const auto shown = shown_implement(clients, sectionsPage);
-	const std::size_t sectionPages = implements_with_sections(clients).size();
-	vtCommands->string(SectionsTitle, sectionPages > 1 ? "Sections " + std::to_string(sectionsPage % sectionPages + 1) + "/" + std::to_string(sectionPages) : "Sections", SectionsTitle_LEN);
+	const auto shown = shown_implement(clients, pickedImplement, sectionsImplement);
+	sectionsPages = names_of(implements_with_sections(clients));
+	// Hold on to it, so that an implement connecting at a lower address does not take its place
+	sectionsImplement = implement_to_show(sectionsPages, pickedImplement, sectionsImplement);
+	const std::size_t page = implement_page(sectionsPages, sectionsImplement);
+	if (0 == pickedImplement)
+	{
+		pickedImplement = sectionsImplement;
+	}
+	vtCommands->string(SectionsTitle, sectionsPages.size() > 1 ? "Sections " + std::to_string(page + 1) + "/" + std::to_string(sectionsPages.size()) : "Sections", SectionsTitle_LEN);
 	ClientState *implement = (shown == clients.end()) ? nullptr : &shown->second;
 	const std::uint64_t implementName = implement ? shown->first->get_NAME().get_full_name() : 0;
-	const UiInputs inputs = gather_ui_inputs(implement, implementName);
+	std::uint32_t otherSectionsOn = 0;
+	for (auto client = clients.begin(); client != clients.end(); ++client)
+	{
+		if (client != shown && client->second.is_section_control_enabled())
+		{
+			otherSectionsOn += sections_reported_on(client->second);
+		}
+	}
+	const UiInputs inputs = gather_ui_inputs(implement, implementName, otherSectionsOn);
 	update_mismatch_events(inputs.sections, implement, implementName);
 	const UiStatus status = compute_ui_status(inputs);
 	update_vt_alarm(status);
@@ -905,14 +975,12 @@ void Application::update_vt_pages(bool full)
 	}
 	update_vt_home(status, implement);
 	update_vt_sections(status, implement);
-	// One row per boom when there is more than one, or when one boom's sections differ in width (a reversible plough)
 	const BoomRowsLayout boomRows = (implement && implement->get_number_of_sections() > 0) ? layout_boom_rows(boom_inputs(*implement), section_geometry(*implement), BOOM_CELLS_WIDTH, BOOM_ROWS_HEIGHT) : BoomRowsLayout{};
-	sectionsBoomRows = boomRows.booms > 1 || boomRows.unequalWidths;
+	sectionsBoomRows = shows_boom_rows(boomRows, developerMode.is_on());
 	{
-		// Booms past the third row, and sections past 64, are not drawn: say so
+		// Sections past 64 are not drawn: say so
 		const std::size_t total = implement ? implement->get_number_of_sections() : 0;
-		const std::size_t beyondBars = total > MAX_UI_SECTIONS ? total - MAX_UI_SECTIONS : 0;
-		const std::size_t hidden = (sectionsBoomRows ? boomRows.hiddenSections : 0) + beyondBars;
+		const std::size_t hidden = total > MAX_UI_SECTIONS ? total - MAX_UI_SECTIONS : 0;
 		vtCommands->string(SectionsHidden, hidden_sections_text(hidden, total), SectionsHidden_LEN);
 	}
 	update_vt_bars(inputs.sections, full);
@@ -977,7 +1045,9 @@ void Application::update_vt_alarm(const UiStatus &status)
 	{
 		alarmShown = true;
 		alarmRaisedThisLoss = true;
-		log("VT") << "AgOpenGPS lost alarm raised: implement reports " << status.sectionsOn.text << " sections on" << std::endl;
+		std::string reported = status.alarmText.substr(0, status.alarmText.find("\n\n"));
+		std::replace(reported.begin(), reported.end(), '\n', ' ');
+		log("VT") << "AgOpenGPS lost alarm raised: " << reported << std::endl;
 	}
 	else if (alarmShown && !status.alarm)
 	{
@@ -987,7 +1057,7 @@ void Application::update_vt_alarm(const UiStatus &status)
 
 	if (alarmShown)
 	{
-		vtCommands->string(AlarmText, "The implement reports\n" + status.sectionsOn.text + " sections on.\n\nCheck AgIO and the network cable,\nor press All off.", AlarmText_LEN);
+		vtCommands->string(AlarmText, status.alarmText, AlarmText_LEN);
 	}
 }
 
@@ -1005,18 +1075,18 @@ void Application::update_vt_sections(const UiStatus &status, ClientState *implem
 		auto &pool = implement->get_pool();
 		// From the DDOP, or what the implement answered to the geometry request (many keep these as process data)
 		const auto connector = first_element(pool, DeviceElementObject::Type::Connector);
-		const std::int32_t connectorX = element_value(*implement, connector, isobus::DataDescriptionIndex::DeviceElementOffsetX).value_or(0);
-		const std::int32_t connectorY = element_value(*implement, connector, isobus::DataDescriptionIndex::DeviceElementOffsetY).value_or(0);
+		// An offset that is not in the DDOP is 0. One listed as process data has not answered yet: wait for it rather than take 0.
+		const auto offsetOrZero = [&](const std::shared_ptr<DeviceElementObject> &element, isobus::DataDescriptionIndex ddi) {
+			const auto offset = element_value(*implement, element, ddi);
+			return (offset || element_declares(pool, element, ddi)) ? offset : std::optional<std::int32_t>(0);
+		};
+		const auto connectorX = offsetOrZero(connector, isobus::DataDescriptionIndex::DeviceElementOffsetX);
+		const auto connectorY = offsetOrZero(connector, isobus::DataDescriptionIndex::DeviceElementOffsetY);
 		connectorType = element_value(*implement, connector, isobus::DataDescriptionIndex::ConnectorType);
 		const auto xOf = [&](const std::shared_ptr<DeviceElementObject> &element) {
-			auto x = element_value(*implement, element, isobus::DataDescriptionIndex::DeviceElementOffsetX);
-			if (!x && element && DeviceElementObject::Type::Device == element->get_type() && !element_declares(pool, element, isobus::DataDescriptionIndex::DeviceElementOffsetX))
-			{
-				// Sections right on a device element without an X: it is the reference point, X 0. One that lists
-				// the X as process data has not answered yet: wait for it rather than show 0.
-				x = 0;
-			}
-			return x;
+			// Sections right on a device element without an X: it is the reference point, X 0
+			const bool isDevice = element && DeviceElementObject::Type::Device == element->get_type();
+			return isDevice ? offsetOrZero(element, isobus::DataDescriptionIndex::DeviceElementOffsetX) : element_value(*implement, element, isobus::DataDescriptionIndex::DeviceElementOffsetX);
 		};
 		// The distance goes to the closest sections: a section's own X, else the X of the boom it hangs on
 		std::optional<std::int32_t> boomY;
@@ -1043,28 +1113,32 @@ void Application::update_vt_sections(const UiStatus &status, ClientState *implem
 			}
 			const auto ownX = element_value(*implement, section, isobus::DataDescriptionIndex::DeviceElementOffsetX);
 			const auto x = ownX ? ownX : xOf(boom);
-			if (!x)
+			if (!x || !connectorX)
 			{
 				continue;
 			}
-			const std::int32_t fromHitch = *x - connectorX;
+			const std::int32_t fromHitch = *x - *connectorX;
 			if (!hitchToBoom || std::abs(fromHitch) < std::abs(*hitchToBoom))
 			{
 				hitchToBoom = fromHitch;
 				// The reference point (X 0, usually a trailed implement's axle) between hitch and sections
 				const bool given = ownX || element_value(*implement, boom, isobus::DataDescriptionIndex::DeviceElementOffsetX);
-				hitchToWheel = (given && connector && (connectorX > 0) != (*x > 0) && 0 != *x) ? std::optional<std::int32_t>(-connectorX) : std::nullopt;
+				hitchToWheel = (given && connector && (*connectorX > 0) != (*x > 0) && 0 != *x) ? std::optional<std::int32_t>(-*connectorX) : std::nullopt;
 				boomY = element_value(*implement, boom, isobus::DataDescriptionIndex::DeviceElementOffsetY);
 			}
 		}
 		// Sideways: the middle of the sections when all of them are known, else the boom's own offset
-		if (spanKnown && left && right)
+		if (!connectorY)
 		{
-			sideShift = static_cast<std::int32_t>((*left + *right) / 4) - connectorY;
+			// Not known from the hitch yet: leave it out
+		}
+		else if (spanKnown && left && right)
+		{
+			sideShift = static_cast<std::int32_t>((*left + *right) / 4) - *connectorY;
 		}
 		else if (boomY)
 		{
-			sideShift = *boomY - connectorY;
+			sideShift = *boomY - *connectorY;
 		}
 		if (sectionCount > 0)
 		{
@@ -1384,6 +1458,10 @@ void Application::update_vt_task()
 	{
 		ok &= vtCommands->string(TaskFinishText, view.finishButton, TaskFinishText_LEN);
 	}
+	const ImportStatus importStatus = import_status(officeFolderReady, is_field_open(), officeImportResult);
+	vtCommands->string(TaskImportStatus, shorten(importStatus.text, TaskImportStatus_LEN), TaskImportStatus_LEN);
+	// Only VTs from version 4 can disable a button, so it is greyed by its font
+	vtCommands->attribute(TaskImportText, FONT_ATTRIBUTE, importStatus.enabled ? FontButtonOn : FontButtonOff);
 	if (!ok)
 	{
 		return;

@@ -562,13 +562,21 @@ def build():
     TaskFinishGroup = new('TaskFinishGroup', container, 192, 40, 1, [(TaskFinish, 0, 0)])
     task = [(HEADER_BAR, 0, 0), (TaskTitle, 12, 10), (HeaderDot, 336, 14), (HeaderStatus, 358, 12),
             (TaskField, 16, 54), (TaskState, 16, 78), (TaskStarted, 16, 102), (SEP, 16, 122), (TaskImplement, 16, 130)]
-    task += [(TaskTotalRow0 + k, 32, 156 + 22*k) for k in range(10)] + [(SEP, 16, 382), (TaskFinishGroup, 144, 420)]
+    task += [(TaskTotalRow0 + k, 32, 156 + 22*k) for k in range(10)] + [(SEP, 16, 382), (TaskFinishGroup, 272, 78)]
     masks['MaskTask'] = task
     new('MaskTask', mask, WHITE, 4000, task, fixed=1006)
 
     add_row('Task', 'Task')
     home += rows(('Task',), 50 + 4 * HOME_STEP, HOME_STEP)
     P.objs[P.names['MaskHome']] = mask(P.names['MaskHome'], WHITE, 4000, home)
+
+    F_OFF = P.font(MID, 3, 1, 'FontButtonOff')
+    F_ON = P.font(BLACK, 3, 1, 'FontButtonOn')
+    TaskImportText = out('TaskImportText', 136, 20, F_OFF, just=1, text='Import')
+    TaskImport = new('TaskImport', button, 144, 40, LIGHT, 41, 0, [(TaskImportText, 0, 6)])
+    TaskImportStatus = out('TaskImportStatus', 448, 14, F_SOURCE)
+    task += [(TaskImportStatus, 16, 402), (TaskImport, 168, 434)]
+    P.objs[P.names['MaskTask']] = mask(P.names['MaskTask'], WHITE, 4000, task)
 
     check(P, masks)
     return P
@@ -588,7 +596,8 @@ DevicesTitle DevDot0 DevPicture0 DevName0 DevLineA0 DevLineB0 DevSeparator0 PicT
 PicSeeder PicSprayer PicSpreader PicCultivator PicImplement
 SetScOnConnect SetScOnField SetTecu SetTecuDetail SetNmea SetAbout1 SetAbout2 DeveloperGroup TestSpeed AlarmText
 MaskRate SoftKeyMaskRate RateElement0 RateType0 RateSource0 RateNow0 RateElementButton0 RateSourceButton0 RateRow0 RatePrev RateNext RatePageText RatePaging RateAskAgain RateAskAgainGroup RateWarning
-MaskTask KeyTask TaskTitle TaskField TaskState TaskStarted TaskImplement TaskTotal0 TaskValue0 TaskTotalRow0 TaskFinish TaskFinishText TaskFinishGroup'''.split()
+MaskTask KeyTask TaskTitle TaskField TaskState TaskStarted TaskImplement TaskTotal0 TaskValue0 TaskTotalRow0 TaskFinish TaskFinishText TaskFinishGroup
+TaskImport TaskImportText TaskImportStatus FontButtonOff FontButtonOn'''.split()
 for _p in ('Home', 'Sections'):
     REQUIRED += [_p + 'Glyph' + g + s for g in ('On', 'Off', 'ShouldOn', 'ShouldOff', 'Manual') for s in ('', 'Block')]
     REQUIRED += [_p + 'GlyphShouldOnMark', _p + 'GlyphShouldOffMark']

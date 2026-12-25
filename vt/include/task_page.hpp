@@ -46,5 +46,15 @@ struct TaskPageInputs
 /// @param page wraps around, so pressing the key again turns to the next one
 TaskPage compute_task_page(const TaskStore &store, const std::optional<ShownTask> &shown, const TaskPageInputs &inputs, std::size_t page);
 
+/// The line above the Import button, and whether the button does something
+struct ImportStatus
+{
+	std::string text;
+	bool enabled = false;
+};
+
+/// @param lastResult how the last import went, empty when that is old news
+ImportStatus import_status(bool folderReady, bool fieldOpen, const std::string &lastResult);
+
 /// @returns the value with its unit, e.g. "12.34 ha" for DDI 116 and 123400
 std::string format_total(std::uint16_t ddi, std::int32_t value);
