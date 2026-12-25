@@ -1374,7 +1374,16 @@ bool MyTCServer::on_value_command(std::shared_ptr<isobus::ControlFunction> partn
 
 		case static_cast<std::uint16_t>(isobus::DataDescriptionIndex::SectionControlState):
 		{
-			clients[partner].set_section_control_enabled(processDataValue == 1);
+			auto &state = clients[partner];
+			const bool enabled = (processDataValue == 1);
+			const bool switchedOn = enabled && !state.is_section_control_enabled();
+			state.set_section_control_enabled(enabled);
+			if (switchedOn && !quiet && state.are_measurement_commands_sent() && (state.get_number_of_sections() > 0))
+			{
+				// Switched to automatic on the implement itself: without this it runs on its own state until the demand changes
+				log("TC") << "Client " << static_cast<int>(partner->get_address()) << " went to automatic: sending AOG's section demand" << std::endl;
+				send_setpoints_from_demand(partner, state);
+			}
 		}
 		break;
 
@@ -1820,6 +1829,19 @@ void MyTCServer::turn_all_sections_off()
 	}
 }
 
+void MyTCServer::check_section_demand_lost()
+{
+	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
+	const bool arriving = is_section_demand_current();
+	const bool lost = sectionDemandArriving && !arriving;
+	sectionDemandArriving = arriving;
+	if (lost)
+	{
+		log("TC") << "No section demand from AOG for " << SECTION_DEMAND_TIMEOUT_MS << " ms: turning every section off" << std::endl;
+		turn_all_sections_off();
+	}
+}
+
 void MyTCServer::set_section_control_on_connect(bool enabled)
 {
 	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
@@ -1852,14 +1874,19 @@ void MyTCServer::apply_section_control_state(std::shared_ptr<isobus::ControlFunc
 		// only sends changes, so an all-off demand (AOG's Auto off after a field change) would never reach
 		// the implement and it would keep running on its own state. A demand older than
 		// SECTION_DEMAND_TIMEOUT_MS (no field open) counts as all off.
-		const bool demandCurrent = is_section_demand_current();
-		for (std::uint8_t i = 0; i < state.get_number_of_sections(); i++)
-		{
-			const bool on = demandCurrent && (i < aogSectionDemand.size()) && aogSectionDemand[i];
-			state.set_section_setpoint_state(i, on ? SectionState::ON : SectionState::OFF);
-		}
-		send_all_section_setpoint_states(client);
+		send_setpoints_from_demand(client, state);
 	}
+}
+
+void MyTCServer::send_setpoints_from_demand(std::shared_ptr<isobus::ControlFunction> client, ClientState &state)
+{
+	const bool demandCurrent = is_section_demand_current();
+	for (std::uint8_t i = 0; i < state.get_number_of_sections(); i++)
+	{
+		const bool on = demandCurrent && (i < aogSectionDemand.size()) && aogSectionDemand[i];
+		state.set_section_setpoint_state(i, on ? SectionState::ON : SectionState::OFF);
+	}
+	send_all_section_setpoint_states(client);
 }
 
 bool MyTCServer::is_section_demand_current() const
