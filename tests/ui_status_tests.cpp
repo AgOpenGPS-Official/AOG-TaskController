@@ -223,6 +223,20 @@ TEST_F(UiStatusTest, SectionsOnRow)
 	check_row(compute_ui_status(in).sectionsOn, "None connected", UiColour::Grey, "no implement");
 }
 
+TEST_F(UiStatusTest, SectionsOnCountsAogSectionsWhenFolded)
+{
+	// The 14-section seeder (synthetic preset) folded onto 8 rows: the counts are AOG's
+	UiInputs in = working_inputs();
+	in.sectionCount = 14;
+	in.sections[0] = SectionView::On;
+	in.aogSectionCount = 8;
+	in.aogSectionsOn = 6;
+	const UiStatus status = compute_ui_status(in);
+	EXPECT_EQ("6 of 8", status.sectionsOn.text);
+	EXPECT_EQ("6/8", status.sectionsCount);
+	EXPECT_EQ(1, status.sectionsReportedOn) << "the implement's own sections still drive the colours";
+}
+
 TEST_F(UiStatusTest, ManualSections)
 {
 	UiInputs in = working_inputs();

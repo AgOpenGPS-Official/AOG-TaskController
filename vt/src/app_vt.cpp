@@ -905,6 +905,15 @@ UiInputs Application::gather_ui_inputs(ClientState *implement, std::uint64_t imp
 		inputs.implementPresent = true;
 		inputs.implementName = derive_implement_details(*implement).displayName;
 		inputs.sectionCount = implement->get_number_of_sections();
+		const auto &aogMap = implement->get_aog_section_map();
+		if ((aogMap.aogSectionsForSection.size() == inputs.sectionCount) && (aogMap.numberOfAogSections != inputs.sectionCount))
+		{
+			inputs.aogSectionCount = aogMap.numberOfAogSections;
+			for (std::uint8_t aogSection = 0; aogSection < aogMap.numberOfAogSections; ++aogSection)
+			{
+				inputs.aogSectionsOn += implement->is_aog_section_on(aogSection) ? 1 : 0;
+			}
+		}
 		inputs.sectionControlOn = implement->is_section_control_enabled();
 		for (std::uint8_t section = 0; section < std::min<std::uint8_t>(inputs.sectionCount, MAX_UI_SECTIONS); ++section)
 		{
@@ -1007,9 +1016,8 @@ void Application::update_vt_home(const UiStatus &status, ClientState *implement)
 	row(RowTaskDot, RowTaskValue, RowTaskValue_LEN, status.task);
 	row(RowGuidanceDot, RowGuidanceValue, RowGuidanceValue_LEN, status.guidance);
 
-	const std::uint8_t sectionCount = implement ? implement->get_number_of_sections() : 0;
 	const ImplementDetails details = implement ? derive_implement_details(*implement) : ImplementDetails{};
-	vtCommands->string(HomeSectionsCount, "Sections " + std::to_string(status.sectionsReportedOn) + "/" + std::to_string(sectionCount), HomeSectionsCount_LEN);
+	vtCommands->string(HomeSectionsCount, "Sections " + (status.sectionsCount.empty() ? std::string("0/0") : status.sectionsCount), HomeSectionsCount_LEN);
 	vtCommands->string(HomeWidth, working_width_text(details.widthMm, details.defaultWidthMm), HomeWidth_LEN);
 	const bool aogConnected = (UiColour::Green == status.aog.colour);
 	vtCommands->string(HomeSpeed, (developerMode.is_on() || aogConnected) ? format_speed(lastSpeedValue) : "-- km/h", HomeSpeed_LEN);

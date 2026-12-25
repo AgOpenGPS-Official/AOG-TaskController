@@ -226,7 +226,10 @@ UiStatus compute_ui_status(const UiInputs &in)
 	}
 	else
 	{
-		out.sectionsOn.text = std::to_string(reportedOn) + " of " + std::to_string(in.sectionCount);
+		const auto shownOn = in.aogSectionCount ? static_cast<std::size_t>(in.aogSectionsOn) : static_cast<std::size_t>(reportedOn);
+		const auto shownCount = in.aogSectionCount.value_or(in.sectionCount);
+		out.sectionsOn.text = std::to_string(shownOn) + " of " + std::to_string(shownCount);
+		out.sectionsCount = std::to_string(shownOn) + "/" + std::to_string(shownCount);
 		out.sectionsOn.colour = mismatched > 0 ? UiColour::Red : (reportedOn > 0 ? UiColour::Green : UiColour::Grey);
 	}
 

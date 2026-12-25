@@ -439,6 +439,10 @@ public:
 	std::uint8_t get_number_of_aog_sections() const;
 	/// @brief Whether any implement section in this AOG section is on
 	bool is_aog_section_on(std::uint8_t aogSection) const;
+	/// @brief Whether AOG's demand asks for this implement section: any AOG section it follows is demanded
+	bool is_section_demanded(std::uint8_t section, const std::vector<bool> &demand) const;
+	/// @brief Every AOG section this implement's sections follow
+	std::vector<std::uint8_t> get_aog_sections() const;
 
 private:
 	isobus::DeviceDescriptorObjectPool pool; ///< The device descriptor object pool (DDOP) for the TC
@@ -551,6 +555,9 @@ public:
 
 	/// @brief Whether sections that cover the same strip (same Y offset and width) share one AOG section (settings: groupOverlappingSections)
 	void set_group_overlapping_sections(bool enabled);
+	/// @brief The number of AOG sections when all implements share one set of strips (#136), else empty: each
+	/// implement then reports its own sections to AOG
+	std::optional<std::uint8_t> get_shared_aog_sections() const;
 
 	/// @brief Commands every section off on every client in automatic. Clients in manual are left alone.
 	/// @details AOG's next section demand turns sections on again.
@@ -809,8 +816,9 @@ private:
 	void send_section_setpoint_states(std::shared_ptr<isobus::ControlFunction> client, std::uint8_t ddiOffset, bool forceWorkState = false);
 	/// @brief Sends each condensed owner its own setpoint, sections numbered within that owner
 	void send_owner_section_setpoint_states(std::shared_ptr<isobus::ControlFunction> client, bool forceWorkState = false);
-	/// @brief Recomputes which AOG section drives each implement section from the known geometry, and logs a change
-	void update_aog_section_map(std::shared_ptr<isobus::ControlFunction> client, ClientState &state);
+	/// @brief Recomputes which AOG sections drive each implement section from the known geometry of all implements
+	/// (cut into strips at every section edge), and logs a change
+	void update_aog_section_maps();
 	void send_section_control_state(std::shared_ptr<isobus::ControlFunction> client, bool enabled);
 	/// @brief Sets the local auto/manual flag and commands DDI 160 if the client supports it, and DDI 515 through
 	/// apply_track_control_state(). Caller must hold clientsMutex.
@@ -827,6 +835,8 @@ private:
 	std::map<std::shared_ptr<isobus::ControlFunction>, ClientState> clients;
 	std::map<std::shared_ptr<isobus::ControlFunction>, std::deque<std::vector<std::uint8_t>>> uploadedPools;
 	bool groupOverlappingSections = false; ///< Guarded by clientsMutex
+	std::optional<std::uint8_t> sharedAogSections; ///< See get_shared_aog_sections(). Guarded by clientsMutex
+	std::string lastStripLayoutText; ///< The strip layout last logged. Guarded by clientsMutex
 	bool quiet = false; ///< See set_quiet(). Guarded by clientsMutex
 	bool lastTaskTotalsActive = false; ///< The task totals active bit last seen. Guarded by clientsMutex
 	std::optional<std::uint32_t> statusSentBeforeTotalsChange; ///< The stack's last TC Status time when the bit changed; once a newer one went out, the implements have seen the change. Guarded by clientsMutex

@@ -1172,6 +1172,10 @@ bool Application::update()
 		// While quiet the implements are reconnecting and their reports are discarded: report no sections,
 		// so AOG maps coverage on its own instead of from the last known states
 		const bool tcQuietNow = is_tc_quiet();
+		// All implements cut into one set of strips (#136): one report, a strip on while any implement's is
+		const auto sharedAogSections = tcServer->get_shared_aog_sections();
+		bool sharedAutomatic = false;
+		std::vector<bool> sharedOn(sharedAogSections.value_or(0), false);
 		for (auto &client : tcServer->get_clients())
 		{
 			if (tcQuietNow)
@@ -1186,6 +1190,16 @@ bool Application::update()
 			}
 
 			anyClientWithSections = true;
+
+			if (sharedAogSections)
+			{
+				sharedAutomatic = sharedAutomatic || state.is_section_control_enabled();
+				for (std::uint8_t s = 0; s < *sharedAogSections; s++)
+				{
+					sharedOn[s] = sharedOn[s] || state.is_aog_section_on(s);
+				}
+				continue;
+			}
 
 			// AOG's sections: overlapping implement sections are reported as one (identity mapping otherwise)
 			const std::uint8_t aogSections = state.get_number_of_aog_sections();
@@ -1202,6 +1216,21 @@ bool Application::update()
 						byte |= state.is_aog_section_on(sectionIndex) << i;
 						sectionIndex++;
 					}
+				}
+				data.push_back(byte);
+			}
+			udpConnections->send(0x80, 0xF0, data);
+		}
+
+		if (sharedAogSections && anyClientWithSections)
+		{
+			std::vector<uint8_t> data = { sharedAutomatic, *sharedAogSections };
+			for (std::uint8_t s = 0; s < *sharedAogSections; s += 8)
+			{
+				std::uint8_t byte = 0;
+				for (std::uint8_t i = 0; (i < 8) && (s + i < *sharedAogSections); i++)
+				{
+					byte |= static_cast<std::uint8_t>(sharedOn[s + i]) << i;
 				}
 				data.push_back(byte);
 			}
@@ -1775,13 +1804,12 @@ void Application::check_section_demand()
 	{
 		auto &state = client.second;
 		std::vector<bool> actual;
-		std::vector<std::uint8_t> aogSectionOf;
 		for (std::uint8_t i = 0; i < state.get_number_of_sections(); i++)
 		{
 			actual.push_back(SectionState::ON == state.get_section_actual_state(i));
-			// AOG section this implement section belongs to (grouped sections share one)
-			aogSectionOf.push_back(state.get_aog_section_for_section(i));
 		}
+		// The AOG sections this implement follows (grouped and covering sections, #131/#136)
+		const auto aogSectionOf = state.get_aog_sections();
 		workingNow = workingNow || (actual.end() != std::find(actual.begin(), actual.end(), true));
 		const auto warning = sectionDemand.check_working(client.first->get_NAME().get_full_name(),
 		                                                 format_hex_address(client.first->get_address()),

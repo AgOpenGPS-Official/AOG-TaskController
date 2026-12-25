@@ -55,6 +55,10 @@ struct UiInputs
 	bool implementPresent = false;
 	std::string implementName; ///< UTF-8
 	std::uint8_t sectionCount = 0;
+	/// AOG sections the implement's sections fold onto, when fewer than its own (#131/#136): the counts then show
+	/// AOG's sections, e.g. "6 of 8" for a 14-section seeder over 8 rows
+	std::optional<std::uint8_t> aogSectionCount;
+	std::uint8_t aogSectionsOn = 0; ///< of aogSectionCount, as the implement reports them to AOG
 	std::vector<SectionView> sections; ///< from SectionMismatchTracker, at most 64 are used
 	std::uint8_t reportedOnBeyondBars = 0; ///< sections past MAX_UI_SECTIONS that report on; they have no bar
 	bool sectionControlOn = false;
@@ -76,6 +80,7 @@ struct UiStatus
 	std::string homeHint;
 	std::string sectionsHint;
 	std::uint8_t sectionsReportedOn = 0;
+	std::string sectionsCount; ///< "on/total" for Home, in AOG's sections when the implement's are folded
 	bool alarm = false; ///< the alarm condition of any implement, before the once-per-loss rule
 	std::string alarmText; ///< empty: no alarm
 };

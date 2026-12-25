@@ -801,14 +801,66 @@ std::uint8_t ClientState::get_number_of_aog_sections() const
 
 bool ClientState::is_aog_section_on(std::uint8_t aogSection) const
 {
+	const bool mapped = (aogSectionMap.aogSectionsForSection.size() == numberOfSections) && (aogSectionMap.reportsToAog.size() == numberOfSections);
 	for (std::uint8_t i = 0; i < numberOfSections; i++)
 	{
-		if ((get_aog_section_for_section(i) == aogSection) && (get_section_actual_state(i) == SectionState::ON))
+		if (get_section_actual_state(i) != SectionState::ON)
+		{
+			continue;
+		}
+		if (!mapped)
+		{
+			if (i == aogSection)
+			{
+				return true;
+			}
+			continue;
+		}
+		// Only the narrowest sections over a strip report it (a covering section follows them, #136)
+		const auto &covered = aogSectionMap.aogSectionsForSection[i];
+		if (aogSectionMap.reportsToAog[i] && (std::find(covered.begin(), covered.end(), aogSection) != covered.end()))
 		{
 			return true;
 		}
 	}
 	return false;
+}
+
+bool ClientState::is_section_demanded(std::uint8_t section, const std::vector<bool> &demand) const
+{
+	if ((aogSectionMap.aogSectionsForSection.size() != numberOfSections) || (section >= numberOfSections))
+	{
+		return (section < demand.size()) && demand[section];
+	}
+	for (const auto aogSection : aogSectionMap.aogSectionsForSection[section])
+	{
+		if ((aogSection < demand.size()) && demand[aogSection])
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+std::vector<std::uint8_t> ClientState::get_aog_sections() const
+{
+	std::vector<std::uint8_t> result;
+	for (std::uint8_t i = 0; i < numberOfSections; i++)
+	{
+		if (aogSectionMap.aogSectionsForSection.size() != numberOfSections)
+		{
+			result.push_back(i);
+			continue;
+		}
+		for (const auto aogSection : aogSectionMap.aogSectionsForSection[i])
+		{
+			if (std::find(result.begin(), result.end(), aogSection) == result.end())
+			{
+				result.push_back(aogSection);
+			}
+		}
+	}
+	return result;
 }
 
 void ClientState::clear_rate_elements()
@@ -1318,7 +1370,7 @@ bool MyTCServer::activate_object_pool(std::shared_ptr<isobus::ControlFunction> p
 	taskTotals.client_connected(partnerCF->get_NAME().get_full_name(), clients[partnerCF].get_pool());
 	log("TC Server") << "Client " << partnerCF->get_NAME().get_full_name() << " registered successfully with "
 	                 << static_cast<int>(state.get_number_of_sections()) << " sections." << std::endl;
-	update_aog_section_map(partnerCF, clients[partnerCF]);
+	update_aog_section_maps();
 	return true;
 }
 
@@ -1333,7 +1385,7 @@ bool MyTCServer::deactivate_object_pool(std::shared_ptr<isobus::ControlFunction>
 	taskTotals.client_left(partnerCF->get_NAME().get_full_name());
 	if (clients.erase(partnerCF) > 0)
 	{
-		match_rate_elements_after_client_change(); // an Auto element held back by this implement's may resolve now
+		match_rate_elements_after_client_change(); // an Auto element held back by this implement's may resolve now		update_aog_section_maps(); // the strips may change without this implement
 	}
 	uploadedPools.erase(partnerCF);
 	return true;
@@ -1346,6 +1398,7 @@ bool MyTCServer::delete_device_descriptor_object_pool(std::shared_ptr<isobus::Co
 	if (clients.erase(partnerCF) > 0)
 	{
 		match_rate_elements_after_client_change();
+		update_aog_section_maps(); // the strips may change without this implement
 	}
 	uploadedPools.erase(partnerCF);
 	return true;
@@ -1387,6 +1440,7 @@ void MyTCServer::on_client_timeout(std::shared_ptr<isobus::ControlFunction> part
 	if (clients.erase(partner) > 0)
 	{
 		match_rate_elements_after_client_change();
+		update_aog_section_maps(); // the strips may change without this implement
 	}
 	uploadedPools.erase(partner);
 }
@@ -1607,7 +1661,7 @@ bool MyTCServer::on_value_command(std::shared_ptr<isobus::ControlFunction> partn
 		}
 		if (update_section_lateral_geometry(state, dataDescriptionIndex, elementNumber))
 		{
-			update_aog_section_map(partner, state);
+			update_aog_section_maps();
 		}
 	}
 	switch (dataDescriptionIndex)
@@ -2148,9 +2202,8 @@ void MyTCServer::apply_section_control_state(std::shared_ptr<isobus::ControlFunc
 		const bool demandCurrent = is_section_demand_current();
 		for (std::uint8_t i = 0; i < state.get_number_of_sections(); i++)
 		{
-			// Overlapping sections share one AOG section (identity mapping unless grouped)
-			const std::uint8_t aogSection = state.get_aog_section_for_section(i);
-			const bool on = demandCurrent && (aogSection < aogSectionDemand.size()) && aogSectionDemand[aogSection];
+			// On while any AOG section it follows is demanded (identity mapping unless grouped)
+			const bool on = demandCurrent && state.is_section_demanded(i, aogSectionDemand);
 			state.set_section_setpoint_state(i, on ? SectionState::ON : SectionState::OFF);
 		}
 		send_all_section_setpoint_states(client);
@@ -2194,9 +2247,8 @@ void MyTCServer::send_changed_setpoints(const std::vector<bool> &demand)
 				requiresUpdate = false;
 			}
 
-			// Overlapping sections share one AOG section (identity mapping unless grouped)
-			const std::uint8_t aogSection = state.get_aog_section_for_section(i);
-			const bool on = (aogSection < demand.size()) && demand[aogSection];
+			// On while any AOG section it follows is demanded (identity mapping unless grouped)
+			const bool on = state.is_section_demanded(i, demand);
 			if (on != (state.get_section_setpoint_state(i) == SectionState::ON))
 			{
 				state.set_section_setpoint_state(i, on ? SectionState::ON : SectionState::OFF);
@@ -4971,42 +5023,131 @@ void MyTCServer::set_group_overlapping_sections(bool enabled)
 {
 	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
 	groupOverlappingSections = enabled;
+	update_aog_section_maps();
+}
+
+// The connector's Y offset (DDI 135): a fixed value in the DDOP, else the answer to a request, else 0
+static std::int32_t connector_y_offset(ClientState &state)
+{
+	using namespace isobus::task_controller_object;
+	auto &pool = state.get_pool();
+	for (std::uint16_t i = 0; i < pool.size(); i++)
+	{
+		const auto element = std::dynamic_pointer_cast<DeviceElementObject>(pool.get_object_by_index(i));
+		if (!element || (DeviceElementObject::Type::Connector != element->get_type()))
+		{
+			continue;
+		}
+		for (std::uint16_t child = 0; child < element->get_number_child_objects(); child++)
+		{
+			const auto property = std::dynamic_pointer_cast<DevicePropertyObject>(pool.get_object_by_id(element->get_child_object_id(child)));
+			if (property && (property->get_ddi() == static_cast<std::uint16_t>(isobus::DataDescriptionIndex::DeviceElementOffsetY)))
+			{
+				return property->get_value();
+			}
+		}
+		return state.get_geometry_value(static_cast<std::uint16_t>(isobus::DataDescriptionIndex::DeviceElementOffsetY), element->get_element_number()).value_or(0);
+	}
+	return 0;
+}
+
+// e.g. "1->1, 2->(1-4), 3->(2,5)"
+static std::string describe_aog_section_map(const section_layout::AogSectionMap &map)
+{
+	std::ostringstream text;
+	for (std::size_t i = 0; i < map.aogSectionsForSection.size(); i++)
+	{
+		const auto &set = map.aogSectionsForSection[i];
+		text << (i ? ", " : "") << (i + 1) << "->";
+		const bool run = (set.size() > 1) && (static_cast<std::size_t>(set.back() - set.front()) + 1 == set.size());
+		if (1 == set.size())
+		{
+			text << (set.front() + 1);
+		}
+		else if (run)
+		{
+			text << "(" << (set.front() + 1) << "-" << (set.back() + 1) << ")";
+		}
+		else
+		{
+			text << "(";
+			for (std::size_t j = 0; j < set.size(); j++)
+			{
+				text << (j ? "," : "") << (set[j] + 1);
+			}
+			text << ")";
+		}
+	}
+	return text.str();
+}
+
+void MyTCServer::update_aog_section_maps()
+{
+	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
+	// Every implement with sections, cut together into strips at all their section edges (#136)
+	std::vector<std::pair<std::shared_ptr<isobus::ControlFunction>, ClientState *>> implements;
+	std::vector<section_layout::StripInput> inputs;
 	for (auto &client : clients)
 	{
-		update_aog_section_map(client.first, client.second);
+		if (client.second.get_number_of_sections() > 0)
+		{
+			implements.emplace_back(client.first, &client.second);
+			inputs.push_back({ client.second.get_section_geometry(), -connector_y_offset(client.second) });
+		}
+	}
+	const auto layout = section_layout::fold_into_strips(inputs);
+
+	std::ostringstream stripText;
+	if (layout.ok)
+	{
+		stripText << layout.strips.size() << " AOG section(s) over " << implements.size() << " implement(s), from the left:";
+		for (std::size_t s = 0; s < layout.strips.size(); s++)
+		{
+			stripText << (s ? "," : "") << " " << std::fixed << std::setprecision(2) << ((layout.strips[s].second - layout.strips[s].first) / 1000.0);
+		}
+		stripText << " m";
+	}
+	else
+	{
+		stripText << "no shared AOG sections: " << layout.reason;
+	}
+	if (stripText.str() != lastStripLayoutText)
+	{
+		lastStripLayoutText = stripText.str();
+		log("TC Server") << "Geometry gives " << lastStripLayoutText
+		                 << (layout.ok ? (groupOverlappingSections ? ", applied" : ", not applied: groupOverlappingSections is off") : "") << std::endl;
+	}
+	sharedAogSections = (groupOverlappingSections && layout.ok && !implements.empty()) ? std::optional<std::uint8_t>(static_cast<std::uint8_t>(layout.strips.size())) : std::nullopt;
+
+	for (std::size_t k = 0; k < implements.size(); k++)
+	{
+		auto &client = implements[k].first;
+		auto &state = *implements[k].second;
+		const auto proposed = layout.ok ? layout.maps[k] : section_layout::group_overlapping_sections(state.get_section_geometry());
+		if (proposed.aogSectionsForSection != state.get_proposed_aog_section_map().aogSectionsForSection)
+		{
+			// What the geometry says, logged whether or not it is applied
+			state.set_proposed_aog_section_map(proposed);
+			log("TC Server") << "Client " << client->get_NAME().get_full_name() << ": geometry gives " << static_cast<int>(proposed.numberOfAogSections)
+			                 << " AOG section(s) for " << static_cast<int>(state.get_number_of_sections()) << " implement section(s) (" << describe_aog_section_map(proposed) << ")"
+			                 << (proposed.grouped ? (groupOverlappingSections ? ", applied" : ", not applied: groupOverlappingSections is off") : "") << std::endl;
+		}
+
+		const auto map = groupOverlappingSections ? proposed : section_layout::identity_map(state.get_number_of_sections());
+		if ((map.aogSectionsForSection == state.get_aog_section_map().aogSectionsForSection) && (map.reportsToAog == state.get_aog_section_map().reportsToAog))
+		{
+			continue;
+		}
+		state.set_aog_section_map(map);
+		log("TC Server") << "Client " << client->get_NAME().get_full_name() << ": reporting " << static_cast<int>(map.numberOfAogSections)
+		                 << " section(s) to AOG (" << describe_aog_section_map(map) << ")" << std::endl;
 	}
 }
 
-void MyTCServer::update_aog_section_map(std::shared_ptr<isobus::ControlFunction> client, ClientState &state)
+std::optional<std::uint8_t> MyTCServer::get_shared_aog_sections() const
 {
 	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
-	const auto grouped = section_layout::group_overlapping_sections(state.get_section_geometry());
-	auto describe = [](const section_layout::AogSectionMap &map) {
-		std::ostringstream text;
-		for (std::size_t i = 0; i < map.aogSectionForSection.size(); i++)
-		{
-			text << (i ? ", " : "") << (i + 1) << "->" << (map.aogSectionForSection[i] + 1);
-		}
-		return text.str();
-	};
-
-	if (grouped.aogSectionForSection != state.get_proposed_aog_section_map().aogSectionForSection)
-	{
-		// What the geometry says, logged whether or not the grouping is applied
-		state.set_proposed_aog_section_map(grouped);
-		log("TC Server") << "Client " << client->get_NAME().get_full_name() << ": geometry gives " << static_cast<int>(grouped.numberOfAogSections)
-		                 << " AOG section(s) for " << static_cast<int>(state.get_number_of_sections()) << " implement section(s) (" << describe(grouped) << ")"
-		                 << (grouped.grouped ? (groupOverlappingSections ? ", applied" : ", not applied: groupOverlappingSections is off") : "") << std::endl;
-	}
-
-	const auto map = groupOverlappingSections ? grouped : section_layout::identity_map(state.get_number_of_sections());
-	if (map.aogSectionForSection == state.get_aog_section_map().aogSectionForSection)
-	{
-		return;
-	}
-	state.set_aog_section_map(map);
-	log("TC Server") << "Client " << client->get_NAME().get_full_name() << ": reporting " << static_cast<int>(map.numberOfAogSections)
-	                 << " section(s) to AOG (" << describe(map) << ")" << std::endl;
+	return sharedAogSections;
 }
 
 void MyTCServer::send_owner_section_setpoint_states(std::shared_ptr<isobus::ControlFunction> client, bool forceWorkState)
