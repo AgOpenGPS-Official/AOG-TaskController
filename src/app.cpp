@@ -235,6 +235,7 @@ bool Application::initialize()
 	{
 		setup_task_controller_server();
 		setup_tecu_interfaces();
+		busIdentityLogger = std::make_unique<BusIdentityLogger>(tcCF, [](const std::string &line) { log("Bus ID") << line << std::endl; });
 
 		log() << "Task controller server started." << std::endl;
 
@@ -996,6 +997,7 @@ bool Application::update()
 	// Before tcServer->update(), like AOG's packets, so a late loop never finds the demand expired
 	update_developer_mode();
 	update_vt_units();
+	busIdentityLogger->update();
 
 	if (is_tc_quiet())
 	{
@@ -1889,6 +1891,7 @@ void Application::stop()
 	isobus::CANNetworkManager::CANNetwork.remove_global_parameter_group_number_callback(static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::LanguageCommand), on_language_command, this);
 	isobus::CANNetworkManager::CANNetwork.remove_any_control_function_parameter_group_number_callback(static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::WheelBasedSpeedAndDistance), on_tractor_speed, this);
 	isobus::CANNetworkManager::CANNetwork.remove_any_control_function_parameter_group_number_callback(static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::GroundBasedSpeedAndDistance), on_tractor_speed, this);
+	busIdentityLogger.reset();
 	if (tcServer)
 	{
 		tcServer->terminate();
