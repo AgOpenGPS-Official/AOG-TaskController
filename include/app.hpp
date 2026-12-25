@@ -45,8 +45,6 @@
 // git.h defines a non-inline function, so only main.cpp can include it
 extern "C" const char *git_Describe();
 
-static constexpr std::uint8_t PREFERRED_TC_ADDRESS = isobus::preferred_addresses::IndustryGroup2::TaskController_MappingComputer;
-
 class Application
 {
 public:
@@ -83,6 +81,8 @@ private:
 	void log_section_demand();
 	/// @brief Warns about implements working while AOG asks for none of their sections. Call every second.
 	void check_section_demand();
+	/// @brief Tells the operator once when another TC has our TC number, and once when that ends
+	void check_tc_number_conflict();
 	/// @brief Lists the interrupted task as an active event while there is one. Call every second.
 	void check_interrupted_task();
 	/// @brief Looks for a folder to import and adds an event when one appears. Call every second.
@@ -278,7 +278,7 @@ private:
 	SectionDemand sectionDemand;
 	std::uint32_t vtDisconnectedSinceMs = 0;
 	std::uint32_t lastVtStatusUpdateMs = 0;
-	bool tcAddressConflictActive = false;
+	std::uint64_t tcNumberConflict = 0; ///< NAME of the other TC with our TC number, 0 = none
 	bool tecuAddressClaimFailed = false;
 	bool tecuClaimFailed = false; ///< Stays set for the VT; tecuAddressClaimFailed is cleared once the banner went out
 	std::map<std::uint64_t, ImplementSnapshot> implementSnapshots;

@@ -296,7 +296,7 @@ TEST_F(UiStatusTest, ProblemOrder)
 	in.sections[1] = SectionView::On;
 	EXPECT_EQ("AgOpenGPS stopped sending.\nImplement reports 2 sections on.\nCheck AgIO and the cable.", compute_ui_status(in).problem) << "lost with two sections on";
 	in.tcAddressOk = false;
-	EXPECT_EQ("This task controller could not\nclaim address 247. Another device\nmay use it.\nSee the Devices page.", compute_ui_status(in).problem) << "TC address beats everything";
+	EXPECT_EQ("This task controller could not\nclaim an address. Implements\ncannot connect to it.\nSee the Devices page.", compute_ui_status(in).problem) << "TC address beats everything";
 
 	in = working_inputs();
 	in.aogSilentMs.reset();
