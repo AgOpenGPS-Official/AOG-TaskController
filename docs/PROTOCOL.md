@@ -464,8 +464,8 @@ AOG-TaskController [options]
 |---|---|---|
 | `--help` | — | Print usage and exit. |
 | `--version` | — | Print git-describe version (with `-dirty` suffix on a dirty tree) and exit. |
-| `--can_adapter=<name>` | none | CAN driver. One of: `peak-pcan`, `innomaker-usb2can`, `rusoku-toucan`, `sys-tec-usb2can`, `candlelight` (alias `gs_usb`; candleLight/gs_usb firmware over WinUSB) (all Windows), `kvaser` (Kvaser interfaces through CANlib, needs the Kvaser driver, Windows), `socketcan` (Linux), `proemion` (Proemion CANlink WiFi-CAN devices over TCP, Windows and Linux). **Required** — the TC will not start without a driver. |
-| `--can_channel=<id>` | — | Driver-specific channel. Numeric (`1`, `2`, ...) for Windows USB adapters (for `candlelight`, which adapter when several are plugged in; empty = `1`; for `kvaser`, `1` = CANlib channel 0); interface name (`can0`, `vcan0`) for SocketCAN; `<ip-or-host>[:port]` for `proemion` (port defaults to 30000). |
+| `--can_adapter=<name>` | none | CAN driver. One of: `peak-pcan`, `innomaker-usb2can`, `rusoku-toucan`, `sys-tec-usb2can`, `candlelight` (alias `gs_usb`; candleLight/gs_usb firmware over WinUSB) (all Windows), `kvaser` (Kvaser interfaces through CANlib, needs the Kvaser driver, Windows), `socketcan` (Linux), `proemion` (Proemion CANlink WiFi-CAN devices over TCP, Windows and Linux), `isobridge` (Teensy ISOBridge over UDP, see [ISOBRIDGE_TESTING.md](ISOBRIDGE_TESTING.md)). **Required** — the TC will not start without a driver. |
+| `--can_channel=<id>` | — | Driver-specific channel. Numeric (`1`, `2`, ...) for Windows USB adapters (for `candlelight`, which adapter when several are plugged in; empty = `1`; for `kvaser`, `1` = CANlib channel 0); interface name (`can0`, `vcan0`) for SocketCAN; `<ip-or-host>[:port]` for `proemion` (port defaults to 30000); the Teensy's IPv4 address for `isobridge`. |
 | `--log_level=<lvl>` | — | One of `debug`, `info`, `warning`, `error`, `critical`. Filters AgIsoStack log output. |
 | `--log2file` | off | Also write all output to `<config>/logs/AOG-TaskController_YYYY-M-D_H-M.log`. |
 
