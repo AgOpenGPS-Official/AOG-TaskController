@@ -181,9 +181,11 @@ The TC maps each field name to a persistent 16-bit index, stored one `index,name
 
 **Task totals.** A new field name starts a task for that field, or resumes the one it already has. An empty payload pauses it. The TC Status task totals active bit is 1 while a task runs. When it goes to 1, implements set their settable totals to 0 (ISO 11783-10 6.8.3.1); on a resume the TC then sets each one back to its stored value. If an implement doesn't take that value, the TC adds it to what the implement reports from then on.
 
-While the field is open the TC requests every total with the Total trigger method once a minute, and once more after it closes, for at most 15 s. They are stored per field in `tasks.json` (see §3). An implement whose DDOP can't be exported as valid ISOXML, for example one that uses an element number twice, is left out. From a sender without `0xF3` the bit stays 1 and no totals are stored.
+While the field is open the TC requests every total with the Total trigger method once a minute, and once more after it closes, for at most 15 s. Manufacturer-specific DDIs (`0xE000` and up) are skipped, as nothing says what they mean. The totals are stored per field in `tasks.json` (see §3). An implement whose DDOP can't be exported as valid ISOXML, for example one that uses an element number twice, is left out. From a sender without `0xF3` the bit stays 1 and no totals are stored.
 
 A task goes on each time its field opens again, until the operator finishes it on the VT's Task page. Finishing doesn't stop a task whose field is open: it stops when the field closes, and the next time that field opens a new task starts. "Keep task open" takes the finish back.
+
+If the TC stops while a task runs (a power cut, or the PC shut down with the field open), the period ends at the last save. After the next start, once AgOpenGPS reports no open field, the VT asks the operator to open that field again or to finish the task. When AgOpenGPS still has the field open, the task just goes on.
 
 #### `0xF4` — Guidance track context
 
@@ -419,10 +421,36 @@ The totals the TC collects per field (see `0xF3`) are kept next to `settings.jso
 
 | File | Contents |
 |---|---|
-| `tasks.json` | One task per field, with a period for each time the field was open: start, stop and the implements' totals. Read at start-up. |
-| `TASKDATA/TASKDATA.XML` | The same tasks, implements and totals as ISOXML (ISO 11783-10, version 3.3), for farm management software. The TC only writes it. |
+| `tasks.json` | One task per field, with a period for each time the field was open: start, stop, when each implement was connected, and the totals. Read at start-up. |
+| `TASKDATA/TASKDATA.XML` | The same tasks, implements and totals as ISOXML (ISO 11783-10, version 3.3), with a device allocation (`DAN`) for each time an implement was connected, for farm management software. The TC only writes it. |
 
-Both are saved once a minute while a field is open and when it closes. A `tasks.json` that can't be read is renamed to `tasks.json.<Unix time>.bad` and the TC starts with an empty one.
+Both are saved when a field opens, once a minute while it is open, and when it closes. A `tasks.json` that can't be read is renamed to `tasks.json.<Unix time>.bad` and the TC starts with an empty one.
+
+To take the export to farm management software, close the field, wait until the VT's Task page shows PAUSED or FINISHED (the final totals take up to 15 s), then copy the whole `TASKDATA` folder to the root of a USB stick.
+
+The TC can also take in the `TASKDATA` folder your farm management software made. It checks it and keeps it. Its tasks can't be picked on the VT yet.
+
+```
+office/
+  import/              put the TASKDATA folder here
+  0001_2026-12-22/     one folder per file taken in
+    original/          as it came, never changed
+```
+
+Unzip the export first. Put the whole `TASKDATA` folder in `office/import/`, next to `settings.json`. The TC ignores everything else there: a zip, files outside a `TASKDATA` folder, and a `TASKDATA` folder inside another folder.
+
+The TC takes nothing in by itself. Once the copy has finished, press Import on the VT's Task page, with no field open in AgOpenGPS (when AgOpenGPS has been silent for 3 s, the field counts as closed). The TC can't tell a missing or cut-off map file, so wait until the copy is done. The VT's events then say what happened, and the Task page shows the last result above the button:
+
+| Event | What happened |
+|---|---|
+| Office file ready | There is a `TASKDATA` folder to import. |
+| Office file imported | It is in a new numbered folder, and replaces the one before. |
+| Office file already imported | Nothing in it changed. It stays in `office/import/`. |
+| Office file not imported | The event says why. The folder stays in `office/import/` and the one before stays in use: put it right and press Import again. |
+
+If another program has the current file open when the TC starts, the TC tries it again every second while no field is open, and uses no older one until then.
+
+The TC never deletes a file in `office/`. The XML files must be UTF-8 without a DOCTYPE, at most 10 MB together and 32 levels deep.
 
 ---
 
@@ -436,8 +464,8 @@ AOG-TaskController [options]
 |---|---|---|
 | `--help` | — | Print usage and exit. |
 | `--version` | — | Print git-describe version (with `-dirty` suffix on a dirty tree) and exit. |
-| `--can_adapter=<name>` | none | CAN driver. One of: `peak-pcan`, `innomaker-usb2can`, `rusoku-toucan`, `sys-tec-usb2can`, `candlelight` (alias `gs_usb`; candleLight/gs_usb firmware over WinUSB) (all Windows), `socketcan` (Linux), `proemion` (Proemion CANlink WiFi-CAN devices over TCP, Windows and Linux). **Required** — the TC will not start without a driver. |
-| `--can_channel=<id>` | — | Driver-specific channel. Numeric (`1`, `2`, ...) for Windows USB adapters (for `candlelight`, which adapter when several are plugged in; empty = `1`); interface name (`can0`, `vcan0`) for SocketCAN; `<ip-or-host>[:port]` for `proemion` (port defaults to 30000). |
+| `--can_adapter=<name>` | none | CAN driver. One of: `peak-pcan`, `innomaker-usb2can`, `rusoku-toucan`, `sys-tec-usb2can`, `candlelight` (alias `gs_usb`; candleLight/gs_usb firmware over WinUSB) (all Windows), `kvaser` (Kvaser interfaces through CANlib, needs the Kvaser driver, Windows), `socketcan` (Linux), `proemion` (Proemion CANlink WiFi-CAN devices over TCP, Windows and Linux). **Required** — the TC will not start without a driver. |
+| `--can_channel=<id>` | — | Driver-specific channel. Numeric (`1`, `2`, ...) for Windows USB adapters (for `candlelight`, which adapter when several are plugged in; empty = `1`; for `kvaser`, `1` = CANlib channel 0); interface name (`can0`, `vcan0`) for SocketCAN; `<ip-or-host>[:port]` for `proemion` (port defaults to 30000). |
 | `--log_level=<lvl>` | — | One of `debug`, `info`, `warning`, `error`, `critical`. Filters AgIsoStack log output. |
 | `--log2file` | off | Also write all output to `<config>/logs/AOG-TaskController_YYYY-M-D_H-M.log`. |
 

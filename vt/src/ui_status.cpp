@@ -97,7 +97,13 @@ UiStatus compute_ui_status(const UiInputs &in)
 	}
 	reportedOn += in.reportedOnBeyondBars;
 	out.sectionsReportedOn = static_cast<std::uint8_t>(reportedOn);
-	out.alarm = lostAlarm && in.sectionControlOn && reportedOn > 0;
+	const std::size_t reportedOnAnywhere = reportedOn + in.otherSectionsOn;
+	out.alarm = lostAlarm && ((in.sectionControlOn && reportedOn > 0) || in.otherSectionsOn > 0);
+	if (out.alarm)
+	{
+		const std::string who = in.otherSectionsOn > 0 ? "The implements report\n" + std::to_string(reportedOnAnywhere) : "The implement reports\n" + std::to_string(reportedOn) + " of " + std::to_string(in.sectionCount);
+		out.alarmText = who + " sections on.\n\nCheck AgIO and the network cable,\nor press All off.";
+	}
 
 	if (connected)
 	{
@@ -256,9 +262,9 @@ UiStatus compute_ui_status(const UiInputs &in)
 	{
 		out.problem = "This task controller could not\nclaim address 247. Another device\nmay use it.\nSee the Devices page.";
 	}
-	else if (lostAlarm && reportedOn > 0)
+	else if (lostAlarm && reportedOnAnywhere > 0)
 	{
-		out.problem = "AgOpenGPS stopped sending.\nImplement reports " + std::to_string(reportedOn) + (1 == reportedOn ? " section on." : " sections on.") + "\nCheck AgIO and the cable.";
+		out.problem = std::string("AgOpenGPS stopped sending.\n") + (in.otherSectionsOn > 0 ? "Implements report " : "Implement reports ") + std::to_string(reportedOnAnywhere) + (1 == reportedOnAnywhere ? " section on." : " sections on.") + "\nCheck AgIO and the cable.";
 	}
 	else if (mismatched > 0)
 	{
@@ -315,13 +321,17 @@ UiStatus compute_ui_status(const UiInputs &in)
 				out.homeHint = in.pcAddress.empty() ? "This PC has no network address.\nCheck the network cable and the subnet in AgIO." : "This PC is " + in.pcAddress + ", not on " + in.aogSubnet + ".x.\nCheck the network cable and the subnet in AgIO.";
 			}
 		}
+		else if (in.implementPresent && in.workingWithoutTask)
+		{
+			out.homeHint = "The implement is working, but no task is running.\nOpen a field in AgOpenGPS to record the work.";
+		}
+		else if (!in.interruptedField.empty())
+		{
+			out.homeHint = "Task \"" + shorten(to_latin1(in.interruptedField), 32) + "\" was interrupted.\nOpen it in AgOpenGPS, or finish it on the Task page.";
+		}
 		else if (!in.implementPresent)
 		{
 			out.homeHint = "Waiting for an implement to connect.";
-		}
-		else if (in.workingWithoutTask)
-		{
-			out.homeHint = "The implement is working, but no task is running.\nOpen a field in AgOpenGPS to record the work.";
 		}
 		else if (!in.sectionControlOn)
 		{
@@ -409,6 +419,26 @@ BarLayout layout_bar(std::uint8_t sections, std::uint16_t barWidth)
 		layout.labelBelow.push_back(!layout.numbersInside && labelled);
 	}
 	return layout;
+}
+
+std::size_t implement_page(const std::vector<std::uint64_t> &names, std::uint64_t shown)
+{
+	const auto found = std::find(names.begin(), names.end(), shown);
+	return found == names.end() ? 0 : static_cast<std::size_t>(found - names.begin());
+}
+
+std::uint64_t implement_to_show(const std::vector<std::uint64_t> &names, std::uint64_t picked, std::uint64_t shown)
+{
+	if (std::find(names.begin(), names.end(), picked) != names.end())
+	{
+		return picked;
+	}
+	return names.empty() ? shown : names[implement_page(names, shown)];
+}
+
+std::uint64_t next_implement(const std::vector<std::uint64_t> &names, std::uint64_t shown)
+{
+	return names.empty() ? shown : names[(implement_page(names, shown) + 1) % names.size()];
 }
 
 void EventList::add(UiEvent event)
@@ -767,6 +797,22 @@ namespace
 		const auto [low, high] = std::minmax_element(sections.begin(), sections.end());
 		return (*low == *high) ? std::to_string(*low + 1) : std::to_string(*low + 1) + "-" + std::to_string(*high + 1);
 	}
+
+	std::string boom_label_text(const BoomInput &boom, std::size_t capacity)
+	{
+		constexpr std::size_t READABLE_NAME = 8;
+		const std::string name = to_latin1(boom.label);
+		const std::string numbers = " " + section_range(boom.sections);
+		if (name.size() + numbers.size() <= capacity)
+		{
+			return name + numbers;
+		}
+		if (capacity >= READABLE_NAME + numbers.size())
+		{
+			return shorten(name, capacity - numbers.size()) + numbers;
+		}
+		return name.substr(0, capacity);
+	}
 } // namespace
 
 BoomRowsLayout layout_boom_rows(const std::vector<BoomInput> &booms, const std::vector<CellGeometry> &geometry, std::uint16_t barWidth, std::uint16_t areaHeight)
@@ -925,14 +971,8 @@ BoomRowsLayout layout_boom_rows(const std::vector<BoomInput> &booms, const std::
 			{
 				// The label may run on over the gap to the next boom
 				const std::int64_t room = ((k + 1 < spans.size()) ? spans[k + 1].from - 4 : static_cast<std::int64_t>(barWidth)) - spans[k].from;
-				const auto chars = static_cast<std::size_t>((std::max)(room, static_cast<std::int64_t>(0)) / BOOM_LABEL_CHAR_WIDTH);
-				const auto &boom = booms[spans[k].boom];
-				std::string text = boom.label + " " + section_range(boom.sections);
-				if (text.size() > chars)
-				{
-					text = boom.label.substr(0, chars);
-				}
-				layout.labels.push_back({ text, static_cast<std::int16_t>(spans[k].from), top });
+				const auto chars = (std::min)(static_cast<std::size_t>((std::max)(room, static_cast<std::int64_t>(0)) / BOOM_LABEL_CHAR_WIDTH), BOOM_LABEL_LENGTH);
+				layout.labels.push_back({ boom_label_text(booms[spans[k].boom], chars), static_cast<std::int16_t>(spans[k].from), top });
 			}
 			if (k > 0)
 			{
@@ -960,6 +1000,11 @@ BoomRowsLayout layout_boom_rows(const std::vector<BoomInput> &booms, const std::
 		layout.gaps.push_back(gapText);
 	}
 	return layout;
+}
+
+bool shows_boom_rows(const BoomRowsLayout &layout, bool developerMode)
+{
+	return !developerMode && 0 == layout.hiddenSections && (layout.booms > 1 || layout.unequalWidths);
 }
 
 std::string hidden_sections_text(std::size_t hidden, std::size_t total)

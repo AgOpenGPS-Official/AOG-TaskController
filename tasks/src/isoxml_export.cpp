@@ -144,14 +144,24 @@ namespace
 		return out;
 	}
 
-	std::string period_xml(const TaskPeriod &period)
+	std::string time_attributes(const std::string &start, const std::string &stop)
 	{
-		std::string out = "<TIM" + attribute("A", period.start);
-		if (!period.stop.empty())
+		std::string out = attribute("A", start);
+		if (!stop.empty())
 		{
-			out += attribute("B", period.stop);
+			out += attribute("B", stop);
 		}
-		out += attribute("D", 4) + ">\n";
+		return out + attribute("D", 4);
+	}
+
+	std::string period_xml(const TaskPeriod &period, const std::vector<TaskDevice> &devices)
+	{
+		std::string out;
+		for (const DeviceAllocation &allocation : period.allocations)
+		{
+			out += "<DAN" + attribute("A", hex(devices[allocation.device].name, 16)) + attribute("C", "DVC-" + std::to_string(allocation.device + 1)) + ">\n<ASP" + time_attributes(allocation.start, allocation.stop) + "/>\n</DAN>\n";
+		}
+		out += "<TIM" + time_attributes(period.start, period.stop) + ">\n";
 		for (const TotalValue &total : period.values)
 		{
 			out += "<DLV" + attribute("A", hex(total.ddi, 4)) + attribute("B", std::to_string(total.value)) +
@@ -189,7 +199,7 @@ namespace isoxml
 			out += "<TSK" + attribute("A", "TSK-" + std::to_string(i + 1)) + attribute("B", limited(task.field)) + attribute("G", task_status(task)) + ">\n";
 			for (const TaskPeriod &period : task.periods)
 			{
-				out += period_xml(period);
+				out += period_xml(period, store.devices);
 			}
 			out += "</TSK>\n";
 		}
