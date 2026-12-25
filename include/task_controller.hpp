@@ -325,7 +325,7 @@ public:
 	bool on_geometry_answer(std::uint16_t ddi, std::uint16_t element);
 	/// @returns The number of geometry requests not answered yet, queued or in flight
 	std::size_t get_unanswered_geometry_requests() const;
-	/// @brief Stores a geometry value (DDI 67-70, 134-136) the implement answered or reported
+	/// @brief Stores a geometry value (DDI 67-70, 134-136, 157) the implement answered or reported
 	/// @returns The value it had before, if any
 	std::optional<std::int32_t> set_geometry_value(std::uint16_t ddi, std::uint16_t element, std::int32_t value);
 	std::optional<std::int32_t> get_geometry_value(std::uint16_t ddi, std::uint16_t element) const;

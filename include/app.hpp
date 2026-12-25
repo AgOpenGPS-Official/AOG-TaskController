@@ -123,7 +123,8 @@ private:
 	/// @brief Collects what compute_ui_status() needs, and feeds the section mismatch timers
 	/// @param implement the shown implement, nullptr when none
 	/// @param implementName its NAME
-	UiInputs gather_ui_inputs(ClientState *implement, std::uint64_t implementName);
+	/// @param otherSectionsOn the sections that report on at the other implements, those with section control on
+	UiInputs gather_ui_inputs(ClientState *implement, std::uint64_t implementName, std::uint32_t otherSectionsOn);
 	/// @brief Brings every VT page up to date, then makes sure the right mask is showing
 	/// @param full true on the first run after the VT connects
 	void update_vt_pages(bool full);
@@ -137,6 +138,8 @@ private:
 	/// @brief Positions and sizes the bars for the given section count
 	/// @param sections the number of sections to lay out, at most 64
 	void layout_vt_bars(std::uint8_t sections);
+	/// @brief Draws one row per boom on the Sections page when sectionsBoomRows
+	void update_vt_boom_rows(const BoomRowsLayout &layout, const std::vector<SectionView> &views);
 	void update_vt_events();
 	/// @brief Sends the rows, warning and paging of the rate page, and remembers the rows sent
 	void update_vt_rate();
@@ -281,6 +284,11 @@ private:
 	std::map<std::uint64_t, ImplementSnapshot> implementSnapshots;
 	std::uint16_t vtDataMask = 0; ///< The data mask to show when no alarm is up
 	std::size_t devicesPage = 0; ///< The Devices page shown, wraps around
+	std::uint64_t sectionsImplement = 0; ///< NAME of the implement the Sections page and Home show, 0 until one with sections connects
+	std::uint64_t pickedImplement = 0; ///< NAME of the implement to go back to when it was away: the one turned to, or the first that connected
+	std::vector<std::uint64_t> sectionsPages; ///< NAMEs of the implements with sections, in page order, as last shown
+	bool sectionsBoomRows = false; ///< The Sections page shows one row per boom instead of the single bar
+	bool barBoomRows = false; ///< sectionsBoomRows when the bars were last laid out
 	std::uint8_t barSections = 0xFF; ///< The section count the bars are laid out for, 0xFF = not laid out
 	std::uint16_t barMask = 0; ///< The data mask whose bar was last brought up to date
 	std::uint32_t lastBarUpdateMs = 0;

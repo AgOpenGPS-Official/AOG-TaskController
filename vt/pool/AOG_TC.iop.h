@@ -7,6 +7,7 @@
 
 #define FontNumberLarge 10011
 #define FontNumberSmall 10012
+#define LineDark 10015
 #define LineGrey1 10016
 #define LineGrey2 10017
 #define LineRed1 10018
@@ -75,9 +76,27 @@
 #define SectionsGlyphManualBlock 10156
 #define SectionsGlyphManual 10157
 #define SectionsName 10158
-#define SectionsOffset 10159
 #define SectionsWidth 10160
+#define SectionsTitle 10802
+#define SectionsBoomLine 10803
+#define MountTractor 10804
+#define MountBox 10805
+#define MountHitch 10806
+#define MountLine1 10807
+#define MountLine2 10808
+#define MountLine3 10809
+#define MountWheel 10810
+#define MountText1 10811
+#define MountText2 10812
+#define MountText3 10813
+#define MountDiagram 10814
+#define BoomLabel0 10815
+#define BoomGap0 10821
+#define BoomSep0 10826
+#define BoomCell0 10831
+#define BoomRows 10895
 #define SectionsHint 10161
+#define SectionsHidden 10896
 #define SectionsSlot0 10173
 #define SectionsNumber0 10237
 #define TapButton0 10301
@@ -171,10 +190,16 @@
 #define HomeSpeed_LEN 13
 #define HomeWidth_LEN 56
 #define HomeHint_LEN 168
-#define SectionsName_LEN 15
-#define SectionsOffset_LEN 81
+#define SectionsName_LEN 37
 #define SectionsWidth_LEN 56
+#define SectionsTitle_LEN 20
+#define MountText1_LEN 7
+#define MountText2_LEN 7
+#define MountText3_LEN 7
+#define BoomLabel0_LEN 24
+#define BoomGap0_LEN 7
 #define SectionsHint_LEN 168
+#define SectionsHidden_LEN 56
 #define SectionsNumber0_LEN 2
 #define EventTime0_LEN 5
 #define EventTitle0_LEN 29
@@ -208,12 +233,15 @@
 
 #define ProblemText_COLS 35
 #define HomeHint_COLS 56
-#define SectionsOffset_COLS 27
 #define SectionsHint_COLS 56
 #define AlarmText_COLS 37
 #define RateNow0_COLS 17
 #define RateWarning_COLS 56
 
+#define BoomLabel0_COUNT 6
+#define BoomGap0_COUNT 5
+#define BoomSep0_COUNT 5
+#define BoomCell0_COUNT 64
 #define HomeSlot0_COUNT 64
 #define SectionsSlot0_COUNT 64
 #define SectionsNumber0_COUNT 64

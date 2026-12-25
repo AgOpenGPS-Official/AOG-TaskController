@@ -58,6 +58,7 @@ struct UiInputs
 	std::vector<SectionView> sections; ///< from SectionMismatchTracker, at most 64 are used
 	std::uint8_t reportedOnBeyondBars = 0; ///< sections past MAX_UI_SECTIONS that report on; they have no bar
 	bool sectionControlOn = false;
+	std::uint32_t otherSectionsOn = 0; ///< sections that report on at the implements not shown, those with section control on
 	bool workingWithoutDemand = false;
 	bool tcAddressOk = true;
 	bool tecuClaimFailed = false;
@@ -75,11 +76,25 @@ struct UiStatus
 	std::string homeHint;
 	std::string sectionsHint;
 	std::uint8_t sectionsReportedOn = 0;
-	bool alarm = false; ///< the alarm condition, before the once-per-loss rule
+	bool alarm = false; ///< the alarm condition of any implement, before the once-per-loss rule
+	std::string alarmText; ///< empty: no alarm
 };
 
 /// @brief Works out every text and colour of the VT screens from the inputs.
 UiStatus compute_ui_status(const UiInputs &in);
+
+/// @brief The page of the implement shown, by its NAME: the page numbers move when an implement comes or goes
+/// @param names of the implements with sections, in page order
+/// @returns its index, 0 when it is not there
+std::size_t implement_page(const std::vector<std::uint64_t> &names, std::uint64_t shown);
+/// @brief The implement to show. The picked one, also when it was away for a moment (e.g. it sent its DDOP again).
+/// @param names of the implements with sections, in page order
+/// @param picked the one the operator turned to, or the first one that connected
+/// @param shown the one shown last: it stays while the picked one is away, also when another one connects
+/// @returns its NAME, shown when there are no pages
+std::uint64_t implement_to_show(const std::vector<std::uint64_t> &names, std::uint64_t picked, std::uint64_t shown);
+/// @returns the NAME on the page after the shown one, wrapping around; shown when there are no pages
+std::uint64_t next_implement(const std::vector<std::uint64_t> &names, std::uint64_t shown);
 
 /// @brief Flags sections whose reported state has differed from the setpoint for HOLD_MS.
 class SectionMismatchTracker
@@ -114,6 +129,135 @@ struct BarLayout
 
 /// @brief Places the section boxes and their numbers across the bar.
 BarLayout layout_bar(std::uint8_t sections, std::uint16_t barWidth = 445);
+
+inline constexpr std::size_t MAX_BOOM_ROWS = 6; ///< The most booms drawn
+inline constexpr std::size_t MAX_BOOM_ROW_LINES = 3; ///< The most rows: more leave no room for the names over the cells
+inline constexpr std::uint16_t BOOM_LABEL_CHAR_WIDTH = 6; ///< The small font of the boom labels
+inline constexpr std::size_t BOOM_LABEL_LENGTH = 24; ///< Characters a boom label holds
+
+/// @brief One boom (the element its sections hang on) of the shown implement
+struct BoomInput
+{
+	std::string label; ///< UTF-8
+	std::vector<std::uint8_t> sections; ///< Indexes in the implement's flat section list, left to right
+	std::optional<std::int32_t> xOffset_mm; ///< Fore+/aft- of the boom, for the gaps between the rows
+};
+
+/// @brief Lateral position of one section, left-/right+, as far as it is known
+struct CellGeometry
+{
+	std::optional<std::int32_t> yOffset_mm;
+	std::optional<std::int32_t> width_mm;
+};
+
+struct BoomCell
+{
+	std::uint8_t section = 0; ///< Index in the implement's flat section list
+	std::int16_t x = 0; ///< Relative to the left edge of the cells
+	std::int16_t y = 0; ///< Relative to the top of the first row
+	std::uint16_t width = 0;
+};
+
+/// @brief A boom's name and its section numbers, over the left end of its cells
+struct BoomLabel
+{
+	std::string text; ///< Already cut to the room it has
+	std::int16_t x = 0; ///< Relative to the left edge of the cells
+	std::int16_t y = 0;
+};
+
+/// @brief A thin bar between two booms that sit side by side in one row
+struct BoomSeparator
+{
+	std::int16_t x = 0; ///< Relative to the left edge of the cells
+	std::int16_t y = 0;
+	std::uint16_t height = 0;
+};
+
+/// @brief The fore/aft distance between two rows, in the band left of the cells
+struct BoomGap
+{
+	std::string text; ///< Empty when not known
+	std::int16_t y = 0;
+};
+
+struct BoomRowsLayout
+{
+	std::size_t booms = 0; ///< Drawn booms, at most MAX_BOOM_ROWS
+	std::vector<std::int16_t> rowY; ///< Top of each row's cells
+	std::uint16_t height = 0; ///< Of every cell
+	std::vector<BoomCell> cells;
+	std::vector<BoomLabel> labels; ///< One per boom above its cells; none when the rows are too low for them
+	std::vector<BoomSeparator> separators;
+	std::vector<BoomGap> gaps; ///< Between row i and i + 1
+	bool toScale = false; ///< true when the cells follow the sections' widths and offsets
+	bool unequalWidths = false; ///< toScale, and the sections are not all as wide: worth drawing even for one boom
+	std::size_t hiddenSections = 0; ///< Of the booms given, the sections that did not fit
+};
+
+/// @returns the warning at the bottom of the Sections page, empty when nothing is hidden
+std::string hidden_sections_text(std::size_t hidden, std::size_t total);
+
+/// @brief Places the booms in rows, at most MAX_BOOM_ROW_LINES rows, MAX_BOOM_ROWS booms and MAX_UI_SECTIONS cells.
+/// @details Booms one after the other with the same fore/aft offset share a row, side by side (a spreader's left and
+/// right half), with a separator between them; the others get a row each. Each boom's name and section numbers go
+/// above its cells while the rows are high enough. When every section's offset and width are known the cells are
+/// drawn to scale over the span of the whole implement, so a 4.5 m fertiliser bar lines up with the seed rows under
+/// it; otherwise each row is split evenly. A name that is too long is shortened before its section numbers; without room
+/// for a readable name and the numbers, only the name is left.
+BoomRowsLayout layout_boom_rows(const std::vector<BoomInput> &booms, const std::vector<CellGeometry> &geometry, std::uint16_t barWidth, std::uint16_t areaHeight);
+
+/// @brief Whether the Sections page shows the boom rows; otherwise it shows the single bar
+/// @details Rows are for more than one boom, or one boom whose sections differ in width (a reversible plough). The bar
+/// stays when the rows would leave out sections, and in developer mode, whose tap buttons lie over the bar.
+bool shows_boom_rows(const BoomRowsLayout &layout, bool developerMode);
+
+/// @brief How the implement hangs on the tractor, from its connector (DDI 157) and where its booms are
+enum class MountKind : std::uint8_t
+{
+	Rear,
+	Front,
+	Trailed
+};
+
+/// @param connectorType DDI 157 of the connector element, when there is one
+/// @param hitchToBoomMm fore+/aft- from the connector (or the reference point) to the nearest boom
+MountKind mount_kind(std::optional<std::int32_t> connectorType, std::optional<std::int32_t> hitchToBoomMm);
+
+/// @brief The mount diagram of the Sections page: the tractor seen from above with its front to the left,
+/// the implement as a box, a small square for a drawbar hitch, a circle for the wheel and the distances over the lines. All x are relative to the
+/// diagram, which is MOUNT_DIAGRAM_WIDTH wide.
+struct MountLayout
+{
+	std::int16_t tractorX = 0;
+	std::int16_t boxX = 0;
+	std::optional<std::int16_t> hitchX; ///< Only for a trailed implement
+	std::optional<std::int16_t> wheelX; ///< Only for a trailed implement whose reference point is between hitch and booms
+	std::int16_t line1X = 0;
+	std::uint16_t line1Width = 0;
+	std::int16_t line2X = 0;
+	std::uint16_t line2Width = 0; ///< 0 when there is no second line
+	std::int16_t line3X = 0;
+	std::uint16_t line3Width = 0; ///< 0 when there is no wheel
+	std::string text1;
+	std::string text2;
+	std::string text3;
+};
+
+inline constexpr std::uint16_t MOUNT_DIAGRAM_WIDTH = 264;
+inline constexpr std::uint16_t MOUNT_TEXT_WIDTH = 56;
+inline constexpr std::uint16_t MOUNT_WHEEL_WIDTH = 12;
+inline constexpr std::uint16_t MOUNT_HITCH_WIDTH = 6;
+
+/// @param hitchToBoomMm distance from the hitch to the nearest boom; the tractor's own drawbar length is not in
+/// the DDOP, so a trailed implement's first line has no text
+/// @param hitchToWheelMm a trailed implement's hitch to its reference point (usually the axle), when the reference
+/// point lies between hitch and booms: the distance is then shown in two parts, hitch to wheel and wheel to booms
+MountLayout layout_mount(MountKind kind, std::optional<std::int32_t> hitchToBoomMm, std::optional<std::int32_t> hitchToWheelMm = std::nullopt);
+
+/// @returns how far to move the tractor down in the mount diagram for an implement shifted sideways (right+):
+/// 1 px per 10 cm, at least 3 px so a shift of 5 cm or more shows, at most 8 px
+std::int16_t mount_side_offset(std::int32_t sideShiftMm);
 
 struct UiEvent
 {
@@ -151,11 +295,14 @@ std::string working_width_text(std::int32_t widthMm, std::int32_t defaultWidthMm
 std::string section_widths_text(const std::vector<std::int32_t> &widthsMm);
 /// @brief "Working width 2.51 m: 7 x 0.13, 2 x 2.10, 7 x 0.13 m", or just the working width when the sections don't fit maxLength
 std::string sections_width_text(std::int32_t widthMm, const std::vector<std::int32_t> &widthsMm, std::size_t maxLength);
-/// @brief All inputs in mm. X is along the implement, positive Y is right; connectorX gives the hitch as reference.
-std::string offset_text(std::optional<std::int32_t> boomX, std::optional<std::int32_t> boomY, std::optional<std::int32_t> connectorX);
 /// @brief Names a device class.
 /// @returns the isobus.net device class short name, "Implement" for an unknown class
 const char *device_class_name(std::uint8_t deviceClass);
+
+/// @brief A name for an implement whose DDOP designators are empty: its software's name (the DDOP software
+/// version up to the first comma) with the device class, e.g. "PWRW_II_ISO_SIM (primary tillage)"; the device class
+/// alone when there is no software version either
+std::string implement_name_without_designator(const std::string &softwareVersion, std::uint8_t deviceClass);
 
 inline constexpr std::size_t DEVICE_ROWS_PER_PAGE = 6;
 inline constexpr std::uint8_t PRIMARY_TECU_ADDRESS = 240; ///< the only address a Tractor ECU can have

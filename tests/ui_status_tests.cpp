@@ -501,6 +501,64 @@ TEST_F(UiStatusTest, Alarm)
 	EXPECT_EQ(1, beyond.sectionsReportedOn) << "a section past the bars counts as on";
 }
 
+// The alarm must not depend on which implement's page was left open
+TEST_F(UiStatusTest, AlarmCountsTheImplementsNotShown)
+{
+	UiInputs in = working_inputs();
+	in.aogSilentMs = 8000;
+	in.sections[0] = SectionView::On;
+	EXPECT_EQ("The implement reports\n1 of 6 sections on.\n\nCheck AgIO and the network cable,\nor press All off.", compute_ui_status(in).alarmText);
+
+	in.sections[0] = SectionView::Off;
+	in.otherSectionsOn = 4;
+	UiStatus status = compute_ui_status(in);
+	EXPECT_TRUE(status.alarm) << "the shown implement is off, another one works";
+	EXPECT_EQ("The implements report\n4 sections on.\n\nCheck AgIO and the network cable,\nor press All off.", status.alarmText);
+	EXPECT_EQ("AgOpenGPS stopped sending.\nImplements report 4 sections on.\nCheck AgIO and the cable.", status.problem);
+	EXPECT_EQ("0 of 6", status.sectionsOn.text) << "the page itself stays about the shown implement";
+	EXPECT_EQ(0, status.sectionsReportedOn);
+
+	in.sectionControlOn = false;
+	EXPECT_TRUE(compute_ui_status(in).alarm) << "section control off on the shown implement only";
+	in.sectionControlOn = true;
+	in.sections[0] = SectionView::On;
+	EXPECT_EQ(0u, compute_ui_status(in).alarmText.find("The implements report\n5 sections on.")) << "both work";
+
+	in.otherSectionsOn = 999;
+	expect_texts_fit(in, "lost with many sections on elsewhere");
+	EXPECT_LE(compute_ui_status(in).alarmText.size(), static_cast<std::size_t>(AlarmText_LEN));
+	EXPECT_TRUE(lines_fit(compute_ui_status(in).alarmText, AlarmText_COLS));
+
+	in.aogSilentMs = 100;
+	EXPECT_FALSE(compute_ui_status(in).alarm) << "connected is no alarm";
+	EXPECT_EQ("", compute_ui_status(in).alarmText);
+	in.aogSilentMs = 8000;
+	in.developerMode = true;
+	EXPECT_FALSE(compute_ui_status(in).alarm) << "developer mode ignores AgOpenGPS";
+}
+
+TEST(ImplementPages, TheShownImplementKeepsItsPlace)
+{
+	EXPECT_EQ(7u, next_implement({ 7 }, 7)) << "one implement: pressing again stays on it";
+	EXPECT_EQ(1u, implement_page({ 5, 7 }, 7)) << "another one connects at a lower address: still on the same implement";
+	EXPECT_EQ(0u, implement_page({ 7, 9 }, 7));
+	EXPECT_EQ(5u, next_implement({ 5, 7 }, 7)) << "wraps around";
+	EXPECT_EQ(7u, next_implement({ 5, 7 }, 5));
+	EXPECT_EQ(0u, implement_page({ 5, 9 }, 7)) << "gone: the first one";
+	EXPECT_EQ(0u, implement_page({}, 7));
+	EXPECT_EQ(7u, next_implement({}, 7));
+}
+
+TEST(ImplementPages, GoesBackToThePickedImplementAfterItWasAway)
+{
+	EXPECT_EQ(7u, implement_to_show({ 5, 7 }, 7, 7));
+	EXPECT_EQ(5u, implement_to_show({ 5 }, 7, 7)) << "away: the first one meanwhile";
+	EXPECT_EQ(5u, implement_to_show({ 3, 5 }, 7, 5)) << "another one at a lower address does not take over";
+	EXPECT_EQ(7u, implement_to_show({ 3, 5, 7 }, 7, 5)) << "back";
+	EXPECT_EQ(7u, implement_to_show({}, 7, 7)) << "none left: remembered";
+	EXPECT_EQ(5u, implement_to_show({ 5, 7 }, 0, 0)) << "nothing picked yet";
+}
+
 TEST_F(UiStatusTest, Tracker)
 {
 	SectionMismatchTracker tracker;
@@ -643,13 +701,6 @@ TEST_F(UiStatusTest, TextHelpers)
 	EXPECT_EQ("Sections 12 x 0.50 m", sections_width_text(0, std::vector<std::int32_t>(12, 500), 56));
 	EXPECT_EQ("Working width 2.51 m", sections_width_text(2508, plough, 30)) << "too long: the working width alone";
 	EXPECT_EQ("Working width 2.51 m", sections_width_text(2508, {}, 56));
-
-	EXPECT_EQ("1.20 m behind hitch\ncentred", offset_text(-1500, 0, -300)) << "behind the hitch";
-	EXPECT_EQ("0.40 m ahead of reference point\n0.30 m right", offset_text(400, 300, std::nullopt)) << "ahead of the reference point";
-	EXPECT_EQ("0.30 m ahead of hitch\n0.30 m left", offset_text(400, -300, 100)) << "left of the hitch";
-	EXPECT_EQ("At hitch", offset_text(-300, std::nullopt, -300)) << "at the hitch, no Y";
-	EXPECT_EQ("At reference point", offset_text(0, std::nullopt, std::nullopt)) << "at the reference point";
-	EXPECT_EQ("Offset not given", offset_text(std::nullopt, 300, -300)) << "no X";
 
 	EXPECT_STREQ("Implement", device_class_name(0)) << "class 0";
 	EXPECT_STREQ("Seeder", device_class_name(4)) << "class 4";
@@ -998,4 +1049,347 @@ TEST(DeviceRows, FunctionCodesAbove127NeedDeviceClass0)
 	EXPECT_EQ((std::vector<std::string>{ "Task controller", "Tractor ECU", "Seeder", "Sprayer", "Virtual terminal", "Tractor", "Implement" }), names(rows));
 	EXPECT_EQ("Address 140 · maker 33 · function 130", rows[5].lineA);
 	EXPECT_EQ("Address 141 · maker 33 · function 134", rows[6].lineA);
+}
+
+namespace
+{
+	// The 6 m seeder of the virtual implement: fertiliser 2 x 3 m, seed 8 x 0.75 m, micro fertiliser 4 x 1.5 m
+	std::vector<CellGeometry> seeder_geometry()
+	{
+		std::vector<CellGeometry> geometry;
+		for (int i = 0; i < 2; ++i)
+		{
+			geometry.push_back({ -1500 + 3000 * i, 3000 });
+		}
+		for (int i = 0; i < 8; ++i)
+		{
+			geometry.push_back({ -2625 + 750 * i, 750 });
+		}
+		for (int i = 0; i < 4; ++i)
+		{
+			geometry.push_back({ -2250 + 1500 * i, 1500 });
+		}
+		return geometry;
+	}
+
+	std::vector<std::uint8_t> run(std::uint8_t first, std::uint8_t count)
+	{
+		std::vector<std::uint8_t> sections;
+		for (std::uint8_t i = 0; i < count; ++i)
+		{
+			sections.push_back(static_cast<std::uint8_t>(first + i));
+		}
+		return sections;
+	}
+
+	std::vector<BoomInput> seeder_booms()
+	{
+		return { { "Fertiliser", run(0, 2) }, { "Seed", run(2, 8) }, { "Micro fert.", run(10, 4) } };
+	}
+} // namespace
+
+TEST(BoomRowLayout, SeederRowsAreDrawnToScale)
+{
+	const auto layout = layout_boom_rows(seeder_booms(), seeder_geometry(), 325, 96);
+	ASSERT_TRUE(layout.toScale);
+	ASSERT_EQ(3u, layout.labels.size());
+	EXPECT_EQ("Fertiliser 1-2", layout.labels[0].text);
+	EXPECT_EQ("Seed 3-10", layout.labels[1].text);
+	EXPECT_EQ("Micro fert. 11-14", layout.labels[2].text);
+	// Each name over its row's cells
+	EXPECT_EQ((std::vector<std::int16_t>{ 15, 47, 79 }), layout.rowY);
+	EXPECT_EQ(0, layout.labels[0].y);
+	EXPECT_EQ(32, layout.labels[1].y);
+	EXPECT_EQ(13, layout.height);
+	EXPECT_LE(layout.rowY.back() + layout.height, 96);
+	EXPECT_TRUE(layout.separators.empty());
+	ASSERT_EQ(14u, layout.cells.size());
+	// The left fertiliser half covers the first four seed rows and the first two micro strips
+	EXPECT_EQ(layout.cells[0].x, layout.cells[2].x);
+	EXPECT_EQ(layout.cells[0].x, layout.cells[10].x);
+	EXPECT_EQ(layout.cells[1].x, layout.cells[6].x);
+	EXPECT_EQ(layout.cells[1].x, layout.cells[12].x);
+	for (const auto &cell : layout.cells)
+	{
+		EXPECT_LE(cell.x + cell.width, 325);
+		EXPECT_EQ(layout.rowY[cell.section < 2 ? 0 : (cell.section < 10 ? 1 : 2)], cell.y);
+	}
+}
+
+TEST(BoomRowLayout, OneWideSectionSpansTheRowsUnderIt)
+{
+	// The Amazone: fertiliser 4.5 m in one, seed and micro fertiliser 6 x 0.75 m
+	std::vector<CellGeometry> geometry{ { 0, 4500 } };
+	for (int boom = 0; boom < 2; ++boom)
+	{
+		for (int i = 0; i < 6; ++i)
+		{
+			geometry.push_back({ -1875 + 750 * i, 750 });
+		}
+	}
+	const auto layout = layout_boom_rows({ { "Fertiliser", run(0, 1) }, { "Seed", run(1, 6) }, { "Micro", run(7, 6) } }, geometry, 325, 96);
+	ASSERT_TRUE(layout.toScale);
+	EXPECT_EQ(1, layout.cells[0].x);
+	EXPECT_EQ(322, layout.cells[0].width); // 4.5 m is also the width of the six rows
+}
+
+TEST(BoomRowLayout, UnknownGeometrySplitsEachRowEvenly)
+{
+	auto geometry = seeder_geometry();
+	geometry[5].width_mm.reset();
+	const auto layout = layout_boom_rows(seeder_booms(), geometry, 325, 96);
+	EXPECT_FALSE(layout.toScale);
+	EXPECT_EQ(1, layout.cells[0].x);
+	EXPECT_EQ(159, layout.cells[0].width);
+	EXPECT_EQ(1, layout.cells[2].x);
+	EXPECT_EQ(37, layout.cells[2].width);
+}
+
+TEST(BoomRowLayout, ManyBoomsStopAtThreeRowsAndTheRestIsCounted)
+{
+	std::vector<BoomInput> booms;
+	for (std::uint8_t i = 0; i < 8; ++i)
+	{
+		booms.push_back({ "Boom " + std::to_string(i + 1), run(i, 1) });
+	}
+	const auto layout = layout_boom_rows(booms, {}, 325, 96);
+	EXPECT_EQ(MAX_BOOM_ROW_LINES, layout.booms);
+	EXPECT_EQ(MAX_BOOM_ROW_LINES, layout.rowY.size());
+	EXPECT_EQ(MAX_BOOM_ROW_LINES, layout.cells.size());
+	EXPECT_EQ(MAX_BOOM_ROW_LINES, layout.labels.size()) << "three rows still have room for the names";
+	EXPECT_EQ(5u, layout.hiddenSections);
+	EXPECT_EQ("Some sections are hidden: 3 of 8 shown", hidden_sections_text(layout.hiddenSections, 8));
+	EXPECT_EQ("", hidden_sections_text(0, 8));
+	EXPECT_EQ(13, layout.height);
+	EXPECT_LE(layout.rowY.back() + layout.height, 96);
+	EXPECT_TRUE(layout_boom_rows({}, {}, 325, 96).cells.empty());
+}
+
+TEST(MountLayoutTest, KindFollowsTheConnectorAndTheBooms)
+{
+	EXPECT_EQ(MountKind::Rear, mount_kind(std::nullopt, -1500));
+	EXPECT_EQ(MountKind::Front, mount_kind(std::nullopt, 1500));
+	EXPECT_EQ(MountKind::Rear, mount_kind(3, -800));
+	EXPECT_EQ(MountKind::Front, mount_kind(3, 800));
+	EXPECT_EQ(MountKind::Trailed, mount_kind(1, -6000));
+	EXPECT_EQ(MountKind::Trailed, mount_kind(2, -2500));
+	EXPECT_EQ(MountKind::Trailed, mount_kind(10, -6000));
+	EXPECT_EQ(MountKind::Rear, mount_kind(0, std::nullopt));
+}
+
+TEST(MountLayoutTest, PartsSitInTheOrderOfTheImplement)
+{
+	const auto front = layout_mount(MountKind::Front, 1500);
+	EXPECT_LT(front.boxX, front.line1X);
+	EXPECT_LT(front.line1X + front.line1Width, front.tractorX);
+	EXPECT_EQ("1.50 m", front.text1);
+	EXPECT_FALSE(front.hitchX);
+
+	const auto rear = layout_mount(MountKind::Rear, -1500);
+	EXPECT_LT(rear.tractorX, rear.line1X);
+	EXPECT_LT(rear.line1X + rear.line1Width, rear.boxX);
+	EXPECT_EQ("1.50 m", rear.text1);
+
+	const auto trailed = layout_mount(MountKind::Trailed, -6000);
+	ASSERT_TRUE(trailed.hitchX);
+	EXPECT_LT(trailed.line1X + trailed.line1Width, *trailed.hitchX);
+	EXPECT_LT(*trailed.hitchX, trailed.line2X);
+	EXPECT_LT(trailed.line2X + trailed.line2Width, trailed.boxX);
+	EXPECT_EQ("", trailed.text1);
+	EXPECT_EQ("6.00 m", trailed.text2);
+	EXPECT_LE(trailed.boxX + 36, MOUNT_DIAGRAM_WIDTH);
+	EXPECT_LE(format_metres(12500).size(), static_cast<std::size_t>(MountText1_LEN));
+	EXPECT_FALSE(trailed.wheelX);
+	EXPECT_EQ(0u, trailed.line3Width);
+}
+
+TEST(MountLayoutTest, TrailedImplementShowsHitchToWheelAndWheelToBooms)
+{
+	// The demo seeder: connector 5.26 m ahead of the reference point (its axle), booms 1.57 m behind it
+	const auto seeder = layout_mount(MountKind::Trailed, -6830, -5260);
+	ASSERT_TRUE(seeder.hitchX);
+	ASSERT_TRUE(seeder.wheelX);
+	EXPECT_LT(*seeder.hitchX, seeder.line2X);
+	EXPECT_LT(seeder.line2X + seeder.line2Width, *seeder.wheelX);
+	EXPECT_LT(*seeder.wheelX + MOUNT_WHEEL_WIDTH, seeder.line3X + 1);
+	EXPECT_LT(seeder.line3X + seeder.line3Width, seeder.boxX);
+	EXPECT_EQ("5.26 m", seeder.text2);
+	EXPECT_EQ("1.57 m", seeder.text3);
+	// The two texts sit over their lines without overlapping
+	const int text2End = seeder.line2X + seeder.line2Width / 2 + MOUNT_TEXT_WIDTH / 2;
+	const int text3Start = seeder.line3X + seeder.line3Width / 2 - MOUNT_TEXT_WIDTH / 2;
+	EXPECT_LE(text2End, text3Start);
+	EXPECT_LE(seeder.boxX + 36, MOUNT_DIAGRAM_WIDTH);
+
+	EXPECT_FALSE(layout_mount(MountKind::Trailed, -6830, std::nullopt).wheelX) << "no reference point given";
+	EXPECT_FALSE(layout_mount(MountKind::Trailed, -2000, -5000).wheelX) << "the reference point is not between hitch and booms";
+}
+
+TEST(BoomRowLayout, GapsAreTheDistancesBetweenTheRows)
+{
+	auto booms = seeder_booms();
+	booms[0].xOffset_mm = -1500;
+	booms[1].xOffset_mm = -2400;
+	const auto layout = layout_boom_rows(booms, seeder_geometry(), 323, 96);
+	ASSERT_EQ(2u, layout.gaps.size());
+	EXPECT_EQ("0.90 m", layout.gaps[0].text);
+	EXPECT_EQ("", layout.gaps[1].text);
+	// Between the first row's cells and the second row's
+	EXPECT_GE(layout.gaps[0].y, layout.rowY[0] + layout.height - 7);
+	EXPECT_LE(layout.gaps[0].y + 14, layout.rowY[1] + 7);
+}
+
+namespace
+{
+	// The EDW2 spreader: 24 x 1 m, the left twelve on sub-boom 16 and the right twelve on 17, both 1 m behind the hitch
+	std::vector<CellGeometry> spreader_geometry()
+	{
+		std::vector<CellGeometry> geometry;
+		for (int i = 0; i < 24; ++i)
+		{
+			geometry.push_back({ -11500 + 1000 * i, 1000 });
+		}
+		return geometry;
+	}
+} // namespace
+
+TEST(BoomRowLayout, HalvesSideBySideShareARowWithASeparator)
+{
+	const auto layout = layout_boom_rows({ { "Boom 1", run(0, 12), -1000 }, { "Boom 2", run(12, 12), -1000 } }, spreader_geometry(), 399, 96);
+	EXPECT_EQ(2u, layout.booms);
+	ASSERT_EQ(1u, layout.rowY.size());
+	ASSERT_EQ(2u, layout.labels.size());
+	EXPECT_EQ("Boom 1 1-12", layout.labels[0].text);
+	EXPECT_EQ("Boom 2 13-24", layout.labels[1].text);
+	EXPECT_EQ(layout.cells[0].x, layout.labels[0].x);
+	EXPECT_EQ(layout.cells[12].x, layout.labels[1].x);
+	ASSERT_EQ(1u, layout.separators.size());
+	// Between the halves, from the names down to the bottom of the cells
+	EXPECT_GT(layout.separators[0].x, layout.cells[11].x + layout.cells[11].width - 3);
+	EXPECT_LT(layout.separators[0].x, layout.cells[12].x);
+	EXPECT_EQ(0, layout.separators[0].y);
+	EXPECT_EQ(layout.rowY[0] + layout.height, layout.separators[0].height);
+	EXPECT_TRUE(layout.gaps.empty());
+
+	// Four booms, two at the front and two behind: two rows of two
+	auto geometry = spreader_geometry();
+	geometry.resize(8);
+	const auto four = layout_boom_rows({ { "Boom 1", run(0, 2), -500 }, { "Boom 2", run(2, 2), -500 }, { "Boom 3", run(4, 2), -1500 }, { "Boom 4", run(6, 2), -1500 } },
+	                                   { geometry[0], geometry[1], geometry[2], geometry[3], geometry[0], geometry[1], geometry[2], geometry[3] },
+	                                   399,
+	                                   96);
+	ASSERT_EQ(2u, four.rowY.size());
+	ASSERT_EQ(4u, four.labels.size());
+	EXPECT_EQ("Boom 3 5-6", four.labels[2].text);
+	EXPECT_EQ(2u, four.separators.size());
+	ASSERT_EQ(1u, four.gaps.size());
+	EXPECT_EQ("1.00 m", four.gaps[0].text);
+}
+
+TEST(BoomRowLayout, OverlappingBoomsAtOneOffsetKeepARowEach)
+{
+	// Two dispensers over the same 6 m (the RDS Artemis): they share the offset but not the ground
+	std::vector<CellGeometry> geometry{ { 0, 6000 }, { 0, 6000 } };
+	const auto layout = layout_boom_rows({ { "Seed", run(0, 1), -1000 }, { "Fertiliser", run(1, 1), -1000 } }, geometry, 399, 96);
+	EXPECT_EQ(2u, layout.rowY.size());
+	EXPECT_TRUE(layout.separators.empty());
+	ASSERT_EQ(1u, layout.gaps.size());
+	EXPECT_EQ("", layout.gaps[0].text) << "no distance between booms in the same place";
+}
+
+TEST(BoomRowLayout, LongNameIsCutToItsBoom)
+{
+	const auto layout = layout_boom_rows({ { "Left boom of the spreader", run(0, 12), -1000 }, { "Right", run(12, 12), -1000 } }, spreader_geometry(), 120, 96);
+	ASSERT_EQ(2u, layout.labels.size());
+	EXPECT_LE(layout.labels[0].x + static_cast<int>(layout.labels[0].text.size()) * BOOM_LABEL_CHAR_WIDTH, layout.labels[1].x);
+	EXPECT_EQ(0u, layout.labels[0].text.find("Left"));
+}
+
+TEST(BoomRowLayout, LabelsAreLatin1AndKeepTheirSectionNumbers)
+{
+	const auto label = [](const std::string &name, std::uint8_t first, std::uint8_t count) {
+		return layout_boom_rows({ { name, run(first, count) } }, {}, 399, 96).labels.at(0).text;
+	};
+	EXPECT_EQ(static_cast<std::size_t>(BoomLabel0_LEN), BOOM_LABEL_LENGTH);
+	EXPECT_EQ("Micro fertiliser .. 9-16", label("Micro fertiliser tank", 8, 8)) << "shortened to what the label holds";
+	EXPECT_EQ("D\xFCnger 1-6", label("D\xC3\xBCnger", 0, 6)) << "UTF-8 to Latin-1";
+	// The Precea: its name has a letter Latin-1 lacks
+	EXPECT_EQ("Vet?mag lead\xE1si po.. 1-6", label("Vet\xC5\x91mag lead\xC3\xA1si pontja", 0, 6));
+	EXPECT_EQ("Exactly nineteen ch 9-16", label("Exactly nineteen ch", 8, 8)) << "24 characters fit";
+}
+
+TEST(BoomRowLayout, TheBarStaysWhenTheRowsDoNotDo)
+{
+	// Five booms of two sections, no offsets known: only three rows fit
+	std::vector<BoomInput> booms;
+	for (std::uint8_t i = 0; i < 5; ++i)
+	{
+		booms.push_back({ "Boom", run(static_cast<std::uint8_t>(2 * i), 2) });
+	}
+	const auto five = layout_boom_rows(booms, {}, 399, 96);
+	EXPECT_EQ(4u, five.hiddenSections);
+	EXPECT_FALSE(shows_boom_rows(five, false)) << "the bar has all ten";
+
+	booms.resize(3);
+	const auto three = layout_boom_rows(booms, {}, 399, 96);
+	EXPECT_TRUE(shows_boom_rows(three, false));
+	EXPECT_FALSE(shows_boom_rows(three, true)) << "the tap buttons of developer mode lie over the bar";
+
+	booms.resize(1);
+	EXPECT_FALSE(shows_boom_rows(layout_boom_rows(booms, {}, 399, 96), false)) << "one boom of equal sections";
+	const auto plough = layout_boom_rows({ { "Plough", run(0, 2) } }, { { -500, 1000 }, { 1000, 2000 } }, 399, 96);
+	EXPECT_TRUE(shows_boom_rows(plough, false)) << "one boom of unequal sections";
+	EXPECT_FALSE(shows_boom_rows(plough, true));
+	EXPECT_FALSE(shows_boom_rows(layout_boom_rows({}, {}, 399, 96), false)) << "nothing to draw";
+}
+
+TEST(ImplementName, WithoutDesignatorsTheSoftwareNamesIt)
+{
+	EXPECT_EQ("PWRW_II_ISO_SIM (primary tillage)", implement_name_without_designator("PWRW_II_ISO_SIM,1.03,2017-2-9", 2));
+	EXPECT_EQ("E_COM_UD_DEMO (seeder)", implement_name_without_designator("E_COM_UD_DEMO,1.13.0.24,2022-01-", 4));
+	EXPECT_EQ("Spreader", implement_name_without_designator("", 5)) << "nothing else to go by";
+	EXPECT_EQ("Spreader", implement_name_without_designator(" ,1.0", 5));
+	EXPECT_EQ("NW110-M.012 (sprayer)", implement_name_without_designator(" NW110-M.012 ", 6));
+}
+
+TEST(MountLayoutTest, SideShiftMovesTheTractor)
+{
+	EXPECT_EQ(0, mount_side_offset(0));
+	EXPECT_EQ(0, mount_side_offset(40));
+	EXPECT_EQ(3, mount_side_offset(60)) << "small, but visible";
+	EXPECT_EQ(5, mount_side_offset(500));
+	EXPECT_EQ(-5, mount_side_offset(-500));
+	EXPECT_EQ(8, mount_side_offset(2000)) << "at most 8 px";
+}
+
+// The Kverneland reversible plough: 16 sections on one element, 7 x 0.128 m per turn side and the 2.104 m minimum
+// width in the middle. One boom, but the widths differ, so it is worth drawing to scale.
+TEST(BoomRowLayout, OneBoomWithUnequalWidthsIsDrawnToScale)
+{
+	std::vector<CellGeometry> geometry;
+	for (int i = 0; i < 7; ++i)
+	{
+		geometry.push_back({ -2936 + 128 * i, 128 });
+	}
+	geometry.push_back({ -1052, 2104 });
+	geometry.push_back({ 1052, 2104 });
+	for (int i = 0; i < 7; ++i)
+	{
+		geometry.push_back({ 2168 + 128 * i, 128 });
+	}
+	const auto layout = layout_boom_rows({ { "Plough", run(0, 16) } }, geometry, 323, 96);
+	ASSERT_TRUE(layout.toScale);
+	EXPECT_TRUE(layout.unequalWidths);
+	ASSERT_EQ(16u, layout.cells.size());
+	EXPECT_GT(layout.cells[7].width, 10 * layout.cells[0].width);
+	EXPECT_LE(layout.cells[15].x + layout.cells[15].width, 323);
+
+	std::vector<CellGeometry> even;
+	for (int i = 0; i < 12; ++i)
+	{
+		even.push_back({ -2750 + 500 * i, 500 });
+	}
+	const auto psd = layout_boom_rows({ { "PSD", run(0, 12) } }, even, 323, 96);
+	EXPECT_TRUE(psd.toScale);
+	EXPECT_FALSE(psd.unequalWidths);
 }
