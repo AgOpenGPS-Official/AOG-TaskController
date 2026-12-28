@@ -33,6 +33,9 @@ jobs:
           -DCMAKE_BUILD_TYPE=Release
           -Wno-dev
 
+      - name: Compile task_controller.cpp on its own, without warnings
+        run: cmake --build build --config Release --target task_controller_standalone
+
       - name: Build
         run: cmake --build build --config Release --target aog_tc_tests
 

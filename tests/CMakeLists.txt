@@ -256,6 +256,28 @@ if(WIN32)
   target_link_libraries(tc_virtual_implement_tests PRIVATE winmm)
 endif()
 
+# Compiles task_controller.cpp on its own, for programs that take the file
+# without the rest of ours (#101). It sees only the headers it needs, and our
+# own code must not give a warning. SYSTEM keeps the libraries' warnings out.
+add_library(task_controller_standalone OBJECT
+            EXCLUDE_FROM_ALL ${AOG_TC_ROOT}/src/task_controller.cpp)
+target_compile_features(task_controller_standalone PRIVATE cxx_std_20)
+set_target_properties(task_controller_standalone PROPERTIES CXX_EXTENSIONS OFF)
+target_include_directories(
+  task_controller_standalone PRIVATE ${AOG_TC_ROOT}/include
+                                     ${AOG_TC_ROOT}/tasks/include)
+target_include_directories(
+  task_controller_standalone SYSTEM
+  PRIVATE
+    $<TARGET_PROPERTY:isobus::Isobus,INTERFACE_INCLUDE_DIRECTORIES>
+    $<TARGET_PROPERTY:isobus::Utility,INTERFACE_INCLUDE_DIRECTORIES>
+    $<TARGET_PROPERTY:nlohmann_json::nlohmann_json,INTERFACE_INCLUDE_DIRECTORIES>
+)
+if(NOT MSVC)
+  target_compile_options(task_controller_standalone PRIVATE -Wall -Wextra
+                                                            -Werror)
+endif()
+
 # The real pool must pass, and a deliberately broken one must be caught.
 aog_tc_add_test(
   object_pool_tests

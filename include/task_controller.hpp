@@ -728,7 +728,7 @@ private:
 	/// implement turns 158 back on goes ACTIVE and gets the channel's setpoint. Caller must hold clientsMutex.
 	void on_rx_value(std::shared_ptr<isobus::ControlFunction> client, ClientState &state, std::uint16_t ddi, std::uint16_t elementNumber, std::int32_t value);
 	/// @brief Finds 158, 287, 288 and the default rate on the element or a parent, and asks for 158 / 288 on change
-	void find_rx_ddis(std::shared_ptr<isobus::ControlFunction> client, ClientState &state, RateElement &element);
+	void find_rx_ddis(ClientState &state, RateElement &element);
 	static std::string rate_element_text(const RateElement &element);
 
 	/// @brief The source an element follows under its assignment: Auto = the only in-use source of its type, while no
@@ -821,7 +821,7 @@ private:
 	/// channels are known. Called at activation and every update. Caller must hold clientsMutex.
 	void update_rate_subscriptions(std::shared_ptr<isobus::ControlFunction> client, ClientState &state);
 	/// @brief Finds the element's actual rate DDI and a total, and asks the implement to send them. Caller must hold clientsMutex.
-	void subscribe_rate_actuals(std::shared_ptr<isobus::ControlFunction> client, ClientState &state, RateElement &element);
+	void subscribe_rate_actuals(ClientState &state, RateElement &element);
 
 	/// @brief Guards clients, uploadedPools and the section-control fields above.
 	///
