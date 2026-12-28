@@ -1525,6 +1525,27 @@ void MyTCServer::turn_all_sections_off()
 	}
 }
 
+bool MyTCServer::release_implements()
+{
+	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
+	desiredSectionControlEnabled = false;
+	if (quiet)
+	{
+		return false; // Implements are reconnecting; none of them is in automatic with us
+	}
+	turn_all_sections_off();
+	bool released = false;
+	for (auto &client : clients)
+	{
+		if (client.second.is_section_control_enabled())
+		{
+			apply_section_control_state(client.first, client.second, false);
+			released = true;
+		}
+	}
+	return released;
+}
+
 void MyTCServer::check_section_demand_lost()
 {
 	std::lock_guard<std::recursive_mutex> lock(clientsMutex);

@@ -1778,6 +1778,12 @@ void Application::send_task_controller_status_message()
 
 void Application::stop()
 {
+	// First, while CAN is still running. The main loop has ended, so nothing turns the sections on again.
+	const bool implementsReleased = tcServer && isobus::CANHardwareInterface::is_running() && tcServer->release_implements();
+	if (implementsReleased)
+	{
+		log("TC") << "Stopping: every section off and section control off" << std::endl;
+	}
 	if (vtClient && vtClientStarted)
 	{
 		vtClient->terminate();
@@ -1793,6 +1799,11 @@ void Application::stop()
 	// rather than whether start() succeeded.
 	if (isobus::CANHardwareInterface::is_running())
 	{
+		if (implementsReleased)
+		{
+			// CANHardwareInterface::stop() drops the frames still in its transmit queue
+			std::this_thread::sleep_for(std::chrono::milliseconds(100));
+		}
 		isobus::CANHardwareInterface::stop();
 	}
 }

@@ -421,6 +421,11 @@ public:
 	/// @brief Turns every section off once when AOG's section demand stops arriving (field closed, AOG stopped). Implements
 	/// in automatic would otherwise keep the last setpoint. Call every update.
 	void check_section_demand_lost();
+	/// @brief Turns every section off, then switches section control off, on every client in automatic. For when the TC stops.
+	/// @details In this order: setpoints only apply in automatic, and an implement that only went to manual could keep its
+	/// sections on. Clients in manual are left alone.
+	/// @returns true if a client was in automatic, so the messages need time to go out before CAN is closed
+	bool release_implements();
 
 	/// @brief Sets whether implements are switched to section control when they connect (settings: sectionControlOnConnect).
 	/// @details When on, section control starts enabled for implements that connect before AOG asks for a state.

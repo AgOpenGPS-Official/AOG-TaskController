@@ -3514,6 +3514,34 @@ TEST_P(SectionOverrides, LostDemandTurnsEverySectionOffOnce)
 	EXPECT_EQ(ALL_ON, take_commands()) << "the demand is back";
 }
 
+TEST_P(SectionOverrides, StoppingTurnsSectionsOffThenGoesToManual)
+{
+	enable_auto();
+	demand_all_on();
+	take_commands_in_order();
+
+	EXPECT_TRUE(tc->release_implements());
+	pump(100);
+	const std::vector<Command> commands = take_commands_in_order();
+	std::set<Command> expected = ALL_OFF;
+	expected.insert({ 1, 160, 0 });
+	EXPECT_EQ(expected, std::set<Command>(commands.begin(), commands.end()));
+	ASSERT_FALSE(commands.empty());
+	EXPECT_EQ((Command{ 1, 160, 0 }), commands.back()) << "manual comes last";
+}
+
+TEST_P(SectionOverrides, StoppingWhileManualSendsNothing)
+{
+	enable_auto();
+	tc->update_section_control_enabled(false);
+	pump(100);
+	take_commands();
+
+	EXPECT_FALSE(tc->release_implements());
+	pump(100);
+	EXPECT_EQ(std::set<Command>{}, take_commands());
+}
+
 TEST_P(SectionOverrides, AllOffWhileManualSendsNothing)
 {
 	enable_auto();
