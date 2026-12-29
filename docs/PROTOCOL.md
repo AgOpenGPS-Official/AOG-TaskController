@@ -357,11 +357,11 @@ Messages the TC currently emits:
 |---|---|---|---|
 | `Implement: <name> (<n> sections, <w> m)` | Info | 5 | An implement with sections registers. The `, <w> m` clause is omitted when the DDOP has no usable geometry. |
 | `Implement lost: <name>` | Alert | 10 | A previously seen implement disappears from the client list. |
-| `TC address conflict: preferred address in use` | Alert | 20 | Another control function claiming `NAME::Function::TaskController` holds address `0xF7`. Re-sent every 15 s while true. |
-| `TC address conflict resolved` | Info | 5 | The above clears. |
+| `TC number <n> is also used by maker <code> at address <a>` | Alert | 20 | Another task controller on the bus has our TC number (NAME function instance + 1, ISO 11783-10). Sent once per conflict. Another TC merely holding address `0xF7` is not a conflict: ours then runs on another address. |
+| `TC number conflict resolved` | Info | 5 | The above clears. |
 | `TECU failed to claim address 240` | Alert | 10 | Once at startup, when the TECU is enabled but could not claim its fixed address. |
 
-The conflict messages surface on the operator's screen what the TC already writes to its console log; the console warning remains and keeps its own 30 s throttle.
+The conflict messages are also written to the console log, and the conflict is listed on the VT's Events page while it lasts.
 
 #### `0xF0` — Section heartbeat / state
 
