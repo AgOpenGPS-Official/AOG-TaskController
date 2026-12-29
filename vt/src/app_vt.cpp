@@ -690,8 +690,8 @@ void Application::handle_vt_disconnected()
 	    isobus::SystemTiming::time_expired_ms(vtDisconnectedSinceMs, 30000))
 	{
 		log("VT") << "WARNING: VT address was detected, but the client did not connect within 30 seconds. "
-		          << "Reported VT capabilities: " << describe_vt(*vtClient)
-		          << ". The pool requires six navigation softkeys. Check VT paging support and clear the terminal's cached/stored object pool before retrying."
+		          << "Reported VT version " << vt_version_text(*vtClient) << ", capabilities: " << describe_vt(*vtClient)
+		          << ". If the VT rejected the object pool, the faulty object is logged above. The pool requires six navigation softkeys. Check VT paging support and clear the terminal's cached/stored object pool before retrying."
 		          << std::endl;
 		vtConnectionWarningLogged = true;
 	}
