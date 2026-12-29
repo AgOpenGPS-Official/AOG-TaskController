@@ -597,6 +597,36 @@ TEST_F(UiStatusTest, Tracker)
 	EXPECT_TRUE(2 == views.size() && SectionView::On == views[0] && SectionView::Off == views[1]) << "a missing setpoint counts as off";
 }
 
+TEST_F(UiStatusTest, LayoutTaps)
+{
+	// Wide sections: the bar and its number fit in the face of the button
+	TapLayout taps = layout_taps(layout_bar(6));
+	EXPECT_EQ(186, taps.layerY);
+	EXPECT_EQ(62, taps.barWidth);
+	EXPECT_EQ(19, taps.numberX);
+	EXPECT_EQ(12, taps.numberY);
+	EXPECT_TRUE(taps.largeNumbers);
+
+	// Just wide enough: two large digits no longer fit
+	taps = layout_taps(layout_bar(17));
+	EXPECT_EQ(186, taps.layerY);
+	EXPECT_EQ(16, taps.barWidth);
+	EXPECT_EQ(-4, taps.numberX);
+	EXPECT_FALSE(taps.largeNumbers);
+
+	// Narrow sections: the buttons go above the bar, which keeps its width
+	for (const std::uint8_t sections : { 18, 64 })
+	{
+		const BarLayout bar = layout_bar(sections);
+		taps = layout_taps(bar);
+		EXPECT_LE(taps.layerY + TAP_BUTTON_HEIGHT, 184) << int{ sections };
+		EXPECT_EQ(bar.width, taps.barWidth) << int{ sections };
+		EXPECT_EQ(TAP_BUTTON_HEIGHT, taps.numberY) << int{ sections };
+	}
+
+	EXPECT_EQ(0, layout_taps(layout_bar(0)).barWidth) << "no sections";
+}
+
 TEST_F(UiStatusTest, LayoutBar)
 {
 	BarLayout layout = layout_bar(1);

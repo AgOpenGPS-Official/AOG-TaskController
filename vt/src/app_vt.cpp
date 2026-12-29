@@ -1198,7 +1198,7 @@ void Application::update_vt_sections(const UiStatus &status, ClientState *implem
 void Application::update_vt_bars(const std::vector<SectionView> &views, bool full)
 {
 	const auto sections = static_cast<std::uint8_t>(std::min<std::size_t>(views.size(), MAX_UI_SECTIONS));
-	const bool relayout = full || sections != barSections || sectionsBoomRows != barBoomRows;
+	const bool relayout = full || sections != barSections || sectionsBoomRows != barBoomRows || developerMode.is_on() != barDeveloper;
 	if (relayout)
 	{
 		layout_vt_bars(sections);
@@ -1222,7 +1222,8 @@ void Application::update_vt_bars(const std::vector<SectionView> &views, bool ful
 void Application::layout_vt_bars(std::uint8_t sections)
 {
 	const BarLayout layout = layout_bar(sections);
-	const std::uint16_t width = layout.width;
+	const bool developer = developerMode.is_on();
+	const TapLayout taps = layout_taps(layout);
 	bool ok = true;
 	static constexpr struct
 	{
@@ -1234,6 +1235,7 @@ void Application::layout_vt_bars(std::uint8_t sections)
 	};
 	for (const auto &bar : bars)
 	{
+		const std::uint16_t width = (developer && MaskSections == bar.parent) ? taps.barWidth : layout.width;
 		for (const std::uint16_t glyph : { bar.glyphOn, bar.glyphOff, bar.glyphShouldOn, bar.glyphShouldOff, bar.glyphManual })
 		{
 			ok &= vtCommands->size(glyph, width, bar.height);
@@ -1267,8 +1269,8 @@ void Application::layout_vt_bars(std::uint8_t sections)
 		const bool labelled = !sectionsBoomRows && i < sections && (layout.numbersInside || layout.labelBelow[i]);
 		if (labelled)
 		{
-			const auto x = static_cast<std::int16_t>(16 + layout.x[i] + width / 2 - 12);
-			ok &= vtCommands->attribute(SectionsNumber0 + i, FONT_ATTRIBUTE, layout.numbersInside ? FontNumberLarge : FontNumberSmall);
+			const auto x = static_cast<std::int16_t>(16 + layout.x[i] + layout.width / 2 - 12);
+			ok &= vtCommands->attribute(SectionsNumber0 + i, FONT_ATTRIBUTE, (layout.numbersInside && (!developer || taps.largeNumbers)) ? FontNumberLarge : FontNumberSmall);
 			ok &= vtCommands->size(SectionsNumber0 + i, 24, layout.numbersInside ? 16 : 12);
 			ok &= vtCommands->position(SectionsNumber0 + i, MaskSections, x, layout.numbersInside ? 202 : 232);
 		}
@@ -1277,19 +1279,22 @@ void Application::layout_vt_bars(std::uint8_t sections)
 	const bool numbersBelow = !sectionsBoomRows && sections > 0 && !layout.numbersInside;
 	ok &= vtCommands->position(SectionsWidth, MaskSections, 16, numbersBelow ? 246 : 238);
 
-	if (developerMode.is_on())
+	if (developer)
 	{
+		ok &= vtCommands->position(DeveloperTapLayer, MaskSections, 16, taps.layerY);
 		for (std::uint8_t i = 0; i < MAX_UI_SECTIONS; ++i)
 		{
-			ok &= vtCommands->size(TapButton0 + i, i < sections ? width : 0, i < sections ? 40 : 0);
+			ok &= vtCommands->size(TapButton0 + i, i < sections ? layout.width : 0, i < sections ? TAP_BUTTON_HEIGHT : 0);
 			if (i < sections)
 			{
 				ok &= vtCommands->position(TapButton0 + i, DeveloperTapLayer, layout.x[i], 0);
+				ok &= vtCommands->position(SectionsNumber0 + i, TapButton0 + i, taps.numberX, taps.numberY);
 			}
 		}
 	}
 	barSections = ok ? sections : 0xFF;
 	barBoomRows = sectionsBoomRows;
+	barDeveloper = developer;
 }
 
 void Application::update_vt_boom_rows(const BoomRowsLayout &layout, const std::vector<SectionView> &views)

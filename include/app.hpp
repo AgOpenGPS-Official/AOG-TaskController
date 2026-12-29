@@ -290,6 +290,7 @@ private:
 	bool sectionsBoomRows = false; ///< The Sections page shows one row per boom instead of the single bar
 	bool barBoomRows = false; ///< sectionsBoomRows when the bars were last laid out
 	std::uint8_t barSections = 0xFF; ///< The section count the bars are laid out for, 0xFF = not laid out
+	bool barDeveloper = false; ///< Whether the bars are laid out for developer mode
 	std::uint16_t barMask = 0; ///< The data mask whose bar was last brought up to date
 	std::uint32_t lastBarUpdateMs = 0;
 	bool alarmShown = false;
