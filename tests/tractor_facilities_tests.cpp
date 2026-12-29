@@ -7,6 +7,7 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <ctime>
 
 using Payload = std::array<std::uint8_t, 8>;
 
@@ -214,4 +215,60 @@ TEST(TractorFacilities, RearHitchInWorkIsNotSetByDefault)
 	f.wheelBasedSpeed = true;
 
 	EXPECT_EQ(0x00, encode_facilities(f)[1] & 0x40) << "byte 2 bit 7";
+}
+
+namespace
+{
+	std::tm make_tm(int year, int month, int day, int yday, int hour, int minute, int second)
+	{
+		std::tm t{};
+		t.tm_year = year - 1900;
+		t.tm_mon = month - 1;
+		t.tm_mday = day;
+		t.tm_yday = yday;
+		t.tm_hour = hour;
+		t.tm_min = minute;
+		t.tm_sec = second;
+		return t;
+	}
+} // namespace
+
+TEST(TimeDate, UtcOffset)
+{
+	const auto summerUtc = make_tm(2026, 7, 15, 195, 10, 20, 30);
+	EXPECT_EQ(120, utc_offset_minutes(summerUtc, make_tm(2026, 7, 15, 195, 12, 20, 30))) << "CEST (daylight saving)";
+	EXPECT_EQ(0, utc_offset_minutes(summerUtc, summerUtc)) << "UTC";
+
+	const auto lateUtc = make_tm(2026, 3, 10, 68, 23, 30, 0);
+	EXPECT_EQ(60, utc_offset_minutes(lateUtc, make_tm(2026, 3, 11, 69, 0, 30, 0))) << "local is already tomorrow";
+	const auto earlyUtc = make_tm(2026, 3, 11, 69, 1, 0, 0);
+	EXPECT_EQ(-240, utc_offset_minutes(earlyUtc, make_tm(2026, 3, 10, 68, 21, 0, 0))) << "local is still yesterday";
+
+	const auto newYearEveUtc = make_tm(2026, 12, 31, 364, 23, 30, 0);
+	EXPECT_EQ(60, utc_offset_minutes(newYearEveUtc, make_tm(2027, 1, 1, 0, 0, 30, 0))) << "local is already next year";
+	const auto newYearUtc = make_tm(2027, 1, 1, 0, 2, 0, 0);
+	EXPECT_EQ(-210, utc_offset_minutes(newYearUtc, make_tm(2026, 12, 31, 364, 22, 30, 0))) << "local is still last year, half-hour zone";
+}
+
+TEST(TimeDate, Payload)
+{
+	const auto utc = make_tm(2026, 7, 15, 195, 10, 20, 30);
+	const auto p = encode_time_date(utc, make_tm(2026, 7, 15, 195, 12, 20, 30), 750);
+	EXPECT_EQ((30 * 4) + 3, p[0]) << "seconds in 0.25 s steps";
+	EXPECT_EQ(20, p[1]) << "minutes";
+	EXPECT_EQ(10, p[2]) << "hours, UTC";
+	EXPECT_EQ(7, p[3]) << "month";
+	EXPECT_EQ((14 * 4) + 1 + 1, p[4]) << "day in quarter days, second quarter";
+	EXPECT_EQ(41, p[5]) << "years since 1985";
+	EXPECT_EQ(125, p[6]) << "local minute offset 0";
+	EXPECT_EQ(127, p[7]) << "local hour offset +2";
+
+	const auto newYearUtc = make_tm(2027, 1, 1, 0, 2, 0, 0);
+	const auto west = encode_time_date(newYearUtc, make_tm(2026, 12, 31, 364, 22, 30, 0), 0);
+	EXPECT_EQ(125 - 30, west[6]) << "local minute offset -30";
+	EXPECT_EQ(125 - 3, west[7]) << "local hour offset -3";
+	EXPECT_EQ(1, west[4]) << "first quarter of the first day";
+
+	const auto leap = encode_time_date(make_tm(2026, 6, 30, 180, 23, 59, 60), make_tm(2026, 6, 30, 180, 23, 59, 60), 999);
+	EXPECT_EQ((59 * 4) + 3, leap[0]) << "a leap second stays in range";
 }
