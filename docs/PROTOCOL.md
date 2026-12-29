@@ -501,6 +501,7 @@ Common NAME fields: Industry Group `2` (Agricultural), Device Class `0`, Manufac
 | Guidance track data (DDI 507-513, via `0xCB00` Process Data) | 250 ms, while AOG has a valid track | TC | Track number, adjacent tracks, reference line, swath width and line deviation from AOG's PGN `0xF4`/`0xF2`, sent to each client whose DDOP declares them as settable. See §5.4.1. |
 | Track control level and state (DDI 506, 515, via `0xCB00` Process Data) | Level whenever the implement's DDI 505 changes the answer; state together with DDI 160 | TC | The track control level the TC picked, then the on/off state — only to clients that completed the negotiation. See §5.4.2. |
 | Task totals (via `0xCB00` Process Data) | While a field is open: once a minute, at its start and after its end | TC | Requests each total with the Total trigger method, and on a resume sets the settable ones to their stored values. See `0xF3`. |
+| `0xEA00` (Request) | Up to twice per item, once per device and run | TC | Asks every other TC and Tractor ECU for its functionalities (`0xFC8E`), product (`0xFC8D`), software (`0xFEDA`) and ECU (`0xFDC5`) identification and compliance certification (`0xFD42`), a Tractor ECU also for its facilities (`0xFE09`). The answers, and whether another TC sends TC Status, only go to the log, tagged `[Bus ID]`. |
 
 The TC also receives all ISOBUS Process Data (PGN 0xCB00) and Section Control commands from connected implements.
 

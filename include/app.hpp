@@ -27,6 +27,7 @@
 #include "isobus/isobus/isobus_virtual_terminal_client.hpp"
 #include "isobus/isobus/nmea2000_message_interface.hpp"
 
+#include "bus_identity.hpp"
 #include "developer_mode.hpp"
 #include "distance_counter.hpp"
 #include "field_registry.hpp"
@@ -172,6 +173,7 @@ private:
 	std::unique_ptr<TractorFacilities> tractorFacilities;
 	std::unique_ptr<isobus::ControlFunctionFunctionalities> tecuFunctionalities;
 	std::unique_ptr<isobus::ControlFunctionFunctionalities> tcFunctionalities;
+	std::unique_ptr<BusIdentityLogger> busIdentityLogger;
 	std::shared_ptr<isobus::VirtualTerminalClient> vtClient;
 	std::unique_ptr<VtCommandCache> vtCommands;
 	std::vector<std::uint8_t> vtObjectPool;
