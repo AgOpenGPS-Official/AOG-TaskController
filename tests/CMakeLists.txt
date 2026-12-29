@@ -203,6 +203,16 @@ aog_tc_add_test(
   ${AOG_TC_ROOT}/vt/pool)
 
 aog_tc_add_test(
+  device_details_tests
+  SOURCES
+  device_details_tests.cpp
+  ${AOG_TC_ROOT}/vt/src/device_details.cpp
+  ${AOG_TC_ROOT}/vt/src/ui_status.cpp
+  INCLUDES
+  ${AOG_TC_ROOT}/vt/include
+  ${AOG_TC_ROOT}/vt/pool)
+
+aog_tc_add_test(
   rate_page_tests
   SOURCES
   rate_page_tests.cpp

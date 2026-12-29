@@ -254,3 +254,38 @@ TEST_F(BusIdentity, SaysWhetherATcSendsItsStatus)
 	}
 	EXPECT_EQ(1u, count("Task controller number 3 of manufacturer 94 sends TC Status")) << all_lines();
 }
+
+TEST_F(BusIdentity, OtherDevicesAreAskedOnlyWhenOpened)
+{
+	const auto device = claim(make_name(25, 0, 94, 11), 1, 150);
+	diagnostics = std::make_unique<isobus::DiagnosticProtocol>(device);
+	ASSERT_TRUE(diagnostics->initialize());
+	diagnostics->set_product_identification_brand("Test brand");
+	pump(5000);
+	EXPECT_EQ(0u, count("address 150")) << all_lines();
+
+	std::shared_ptr<isobus::ControlFunction> seen;
+	for (const auto &controlFunction : isobus::CANNetworkManager::CANNetwork.get_control_functions(false))
+	{
+		if (controlFunction && 150 == controlFunction->get_address() && isobus::ControlFunction::Type::Internal != controlFunction->get_type())
+		{
+			seen = controlFunction;
+		}
+	}
+	ASSERT_TRUE(seen);
+	const isobus::NAME name = seen->get_NAME();
+	ASSERT_EQ(5u, logger->answers(name).size()) << "tractor facilities are for Tractor ECUs only";
+	EXPECT_EQ("not asked", logger->answers(name)[1].text);
+
+	logger->ask(seen);
+	EXPECT_EQ("asking...", logger->answers(name)[1].text);
+	pump(15000);
+	EXPECT_EQ("Product", logger->answers(name)[1].label);
+	EXPECT_NE(std::string::npos, logger->answers(name)[1].text.find("Test brand")) << logger->answers(name)[1].text;
+	EXPECT_EQ(1u, count("Device at address 150 answered:")) << all_lines();
+	for (const auto &answer : logger->answers(name))
+	{
+		EXPECT_LE(answer.label.size(), 13u);
+		EXPECT_NE("asking...", answer.text);
+	}
+}

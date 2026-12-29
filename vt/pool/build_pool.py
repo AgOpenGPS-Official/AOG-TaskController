@@ -453,16 +453,17 @@ def build():
     DevName0 = out('DevName0', 348, 20, F_VALUE, n=DEV_ROWS)
     DevLineA0 = out('DevLineA0', 376, 14, F_LABEL, n=DEV_ROWS)
     DevLineB0 = out('DevLineB0', 376, 14, F_LABEL, n=DEV_ROWS)
+    DevButtonGroup0 = P.alloc('DevButtonGroup0', DEV_ROWS, fixed=10900)  # Fixed, so the IDs below do not move
     # One line per gap, so the app can hide the one under the last row of a page
     DevSeparator0 = P.alloc('DevSeparator0', DEV_ROWS - 1)
     for k in range(DEV_ROWS - 1): P.add(DevSeparator0 + k, hline(DevSeparator0 + k, 448, 1, LineSep))
     for k in range(DEV_ROWS):
         y = DEV_TOP + k * DEV_ROW_H
-        devices += [(DevPicture0 + k, 16, y + 4), (DevDot0 + k, 88, y), (DevName0 + k, 116, y + 1),
+        devices += [(DevButtonGroup0 + k, 16, y), (DevDot0 + k, 88, y), (DevName0 + k, 116, y + 1),
                     (DevLineA0 + k, 88, y + 24), (DevLineB0 + k, 88, y + 40)]
         if k < DEV_ROWS - 1:
             devices.append((DevSeparator0 + k, 16, y + DEV_ROW_H - 2))
-    devices.append((label(448, 40, F_HINT, 'Give these addresses and versions\nwhen you ask for help.', 1, True), 16, DEV_TOP + DEV_ROWS * DEV_ROW_H + 4))
+    devices.append((label(448, 40, F_HINT, 'Tap a picture for all data of that device.\nIt helps when you ask for help.', 1, True), 16, DEV_TOP + DEV_ROWS * DEV_ROW_H + 4))
 
     SetScOnConnect = new('SetScOnConnect', boolean, 40, F_VALUE, 0); SetScOnField = new('SetScOnField', boolean, 40, F_VALUE, 0)
     SetTecu = new('SetTecu', boolean, 40, F_VALUE, 0); SetNmea = new('SetNmea', boolean, 40, F_VALUE, 0)
@@ -593,6 +594,29 @@ def build():
     task += [(TaskImportStatus, 16, 402), (TaskImport, 168, 434)]
     P.objs[P.names['MaskTask']] = mask(P.names['MaskTask'], WHITE, 4000, task)
 
+    # The picture in a device row is a button; the container hides it on an empty row
+    P.nxt = 10900 + DEV_ROWS
+    DevButton0 = P.alloc('DevButton0', DEV_ROWS)
+    for k in range(DEV_ROWS):
+        P.add(DevButton0 + k, button(DevButton0 + k, 68, 60, WHITE, 42 + k, 0, [(DevPicture0 + k, 2, -2)]))
+        P.add(DevButtonGroup0 + k, container(DevButtonGroup0 + k, 68, 60, 1, [(DevButton0 + k, 0, 0)]))
+
+    # Everything known about one device, as lines of a label and a text
+    DETAIL_ROWS = 21
+    DetailsTitle = out('DetailsTitle', 320, 28, F_TITLE, initial='Device')
+    DetailLabel0 = out('DetailLabel0', 104, 14, F_GROUP, n=DETAIL_ROWS)
+    DetailValue0 = out('DetailValue0', 344, 14, F_LABEL, n=DETAIL_ROWS)
+    DetailsBack = new('DetailsBack', button, 104, 40, LIGHT, 48, 0, [(label(96, 20, F_VALUE, 'Back', 1), 0, 6)])
+    DetailsNext = new('DetailsNext', button, 104, 40, LIGHT, 49, 0, [(label(96, 20, F_VALUE, 'More', 1), 0, 6)])
+    DetailsNextGroup = new('DetailsNextGroup', container, 104, 40, 1, [(DetailsNext, 0, 0)])
+    DetailsPageText = out('DetailsPageText', 100, 20, F_VALUE, just=1)
+    details = [(HEADER_BAR, 0, 0), (DetailsTitle, 12, 10), (HeaderDot, 336, 14), (HeaderStatus, 358, 12)]
+    for k in range(DETAIL_ROWS):
+        details += [(DetailLabel0 + k, 16, 50 + 18*k), (DetailValue0 + k, 120, 50 + 18*k)]
+    details += [(DetailsBack, 16, 434), (DetailsPageText, 190, 444), (DetailsNextGroup, 360, 434)]
+    masks['MaskDeviceDetails'] = details
+    new('MaskDeviceDetails', mask, WHITE, 4000, details, fixed=1007)
+
     check(P, masks)
     return P
 
@@ -607,6 +631,7 @@ HomeSectionsCount HomeSpeed HomeWidth HomeHint HomeSlot0 SectionsTitle SectionsN
 SectionsBoomLine LineDark MountDiagram MountTractor MountBox MountHitch MountLine1 MountLine2 MountLine3 MountWheel MountText1 MountText2 MountText3
 BoomRows BoomLabel0 BoomGap0 BoomSep0 BoomCell0 SectionsHidden
 SectionsNumber0 DeveloperTapLayer TapButton0 HeaderBar FillDeveloper SetHint EventDot0 EventTime0 EventTitle0 EventDetail0 EventActive0
+MaskDeviceDetails DetailsTitle DetailLabel0 DetailValue0 DetailsBack DetailsNext DetailsNextGroup DetailsPageText DevButtonGroup0 DevButton0
 DevicesTitle DevDot0 DevPicture0 DevName0 DevLineA0 DevLineB0 DevSeparator0 PicTractor PicTaskController PicTerminal
 PicSeeder PicSprayer PicSpreader PicCultivator PicImplement
 SetTcNumber SetTcNumberDetail SetScOnConnect SetScOnField SetTecu SetTecuNumber SetTecuDetail SetNmea SetAbout1 SetAbout2 DeveloperGroup TestSpeed AlarmText
@@ -618,6 +643,7 @@ for _p in ('Home', 'Sections'):
     REQUIRED += [_p + 'GlyphShouldOnMark', _p + 'GlyphShouldOffMark']
 ARRAYS = {'BoomLabel0': 6, 'BoomGap0': 5, 'BoomSep0': 5, 'BoomCell0': 64, 'HomeSlot0': 64, 'SectionsSlot0': 64, 'SectionsNumber0': 64, 'TapButton0': 64,
           'EventDot0': 8, 'EventTime0': 8, 'EventTitle0': 8, 'EventDetail0': 8, 'EventActive0': 8,
+          'DevButtonGroup0': 6, 'DevButton0': 6, 'DetailLabel0': 21, 'DetailValue0': 21,
           'DevDot0': 6, 'DevPicture0': 6, 'DevName0': 6, 'DevLineA0': 6, 'DevLineB0': 6, 'DevSeparator0': 5,
           'RateElement0': 8, 'RateType0': 8, 'RateSource0': 8, 'RateNow0': 8, 'RateElementButton0': 8, 'RateSourceButton0': 8, 'RateRow0': 8,
           'TaskTotal0': 10, 'TaskValue0': 10, 'TaskTotalRow0': 10}

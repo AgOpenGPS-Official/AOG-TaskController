@@ -168,6 +168,8 @@ private:
 	void update_vt_task();
 	/// @param clients the snapshot update_vt_pages() took, which implement points into
 	void update_vt_devices(const UiStatus &status, std::map<std::shared_ptr<isobus::ControlFunction>, ClientState> &clients, const ClientState *implement);
+	void update_vt_device_details();
+	void open_device_details(std::size_t row);
 	void update_vt_settings();
 
 	void send_hardware_message(const std::string &text, std::uint8_t duration, std::uint8_t color);
@@ -331,6 +333,16 @@ private:
 	bool tecuClaimFailed = false; ///< Stays set for the VT until a later claim succeeds; tecuAddressClaimFailed is cleared once the banner went out
 	std::map<std::uint64_t, ImplementSnapshot> implementSnapshots;
 	std::uint16_t vtDataMask = 0; ///< The data mask to show when no alarm is up
+	struct ShownDevice
+	{
+		std::optional<std::uint8_t> address;
+		std::string name; ///< UTF-8
+		std::string info; ///< UTF-8
+	};
+	std::vector<ShownDevice> devicesShown; ///< The rows on the Devices page now
+	std::uint64_t detailsName = 0; ///< NAME of the device on the details page: its address can change
+	std::string detailsTitle, detailsInfo;
+	std::size_t detailsPage = 0; ///< Wraps around
 	std::size_t devicesPage = 0; ///< The Devices page shown, wraps around
 	std::uint64_t sectionsImplement = 0; ///< NAME of the implement the Sections page and Home show, 0 until one with sections connects
 	std::uint64_t pickedImplement = 0; ///< NAME of the implement to go back to when it was away: the one turned to, or the first that connected

@@ -24,17 +24,18 @@ namespace
 	{
 		std::uint32_t pgn;
 		const char *label;
+		const char *shortLabel; ///< For the VT, at most 13 characters
 		std::string (*describe)(const std::vector<std::uint8_t> &);
 		bool tractorEcuOnly;
 	};
 
 	const std::array<Item, 6> ITEMS = { {
-		{ static_cast<std::uint32_t>(PGN::ControlFunctionFunctionalities), "Functionalities", describe_functionalities, false },
-		{ static_cast<std::uint32_t>(PGN::ProductIdentification), "Product", describe_product_identification, false },
-		{ static_cast<std::uint32_t>(PGN::SoftwareIdentification), "Software", describe_software_identification, false },
-		{ static_cast<std::uint32_t>(PGN::ECUIdentificationInformation), "ECU", describe_ecu_identification, false },
-		{ static_cast<std::uint32_t>(PGN::ISOBUSComplianceCertification), "Certification", describe_compliance_certification, false },
-		{ TractorFacilities::PGN_TRACTOR_FACILITIES, "Tractor facilities", describe_tractor_facilities, true },
+		{ static_cast<std::uint32_t>(PGN::ControlFunctionFunctionalities), "Functionalities", "Supports", describe_functionalities, false },
+		{ static_cast<std::uint32_t>(PGN::ProductIdentification), "Product", "Product", describe_product_identification, false },
+		{ static_cast<std::uint32_t>(PGN::SoftwareIdentification), "Software", "Software", describe_software_identification, false },
+		{ static_cast<std::uint32_t>(PGN::ECUIdentificationInformation), "ECU", "ECU", describe_ecu_identification, false },
+		{ static_cast<std::uint32_t>(PGN::ISOBUSComplianceCertification), "Certification", "Certificate", describe_compliance_certification, false },
+		{ TractorFacilities::PGN_TRACTOR_FACILITIES, "Tractor facilities", "Provides", describe_tractor_facilities, true },
 	} };
 
 	constexpr std::uint32_t ACKNOWLEDGE_PGN = static_cast<std::uint32_t>(PGN::Acknowledge);
@@ -170,11 +171,6 @@ namespace
 	{
 		// Function codes above 127 mean something else in other industry groups and device classes
 		return (static_cast<std::uint8_t>(function) == name.get_function_code()) && (2 == name.get_industry_group()) && (0 == name.get_device_class());
-	}
-
-	std::string device_title(bool isTc, const isobus::ControlFunction &controlFunction)
-	{
-		return std::string(isTc ? "Task controller" : "Tractor ECU") + " at address " + std::to_string(controlFunction.get_address());
 	}
 
 	std::string describe_name(const isobus::NAME &name, bool isTc)
@@ -430,19 +426,22 @@ void BusIdentityLogger::find_devices()
 		{
 			continue;
 		}
-		const bool isTc = is_agricultural_function(name, isobus::NAME::Function::TaskController);
-		const bool isTecu = is_agricultural_function(name, isobus::NAME::Function::TractorECU);
-		if ((!isTc && !isTecu) || (std::find(knownDevices.begin(), knownDevices.end(), name.get_full_name()) != knownDevices.end()))
+		const Kind kind = kind_of(name);
+		if ((Kind::Other == kind) || (std::find(knownDevices.begin(), knownDevices.end(), name.get_full_name()) != knownDevices.end()))
 		{
 			continue;
 		}
 		knownDevices.push_back(name.get_full_name());
-		// Logged now, so that a short log has at least this
-		sink(device_title(isTc, *controlFunction) + ": " + describe_name(name, isTc));
+		const bool isTc = Kind::TaskController == kind;
 		Device device;
 		device.controlFunction = controlFunction;
-		device.isTc = isTc;
-		queue.push_back(std::move(device));
+		device.kind = kind;
+		// Logged now, so that a short log has at least this
+		sink(title(device) + ": " + describe_name(name, isTc));
+		if (!is_queued(name.get_full_name())) // The operator can have opened it already
+		{
+			queue.push_back(std::move(device));
+		}
 		if (isTc)
 		{
 			std::lock_guard<std::mutex> lock(mutex);
@@ -475,8 +474,108 @@ void BusIdentityLogger::report_tc_status()
 	}
 }
 
-void BusIdentityLogger::finish_item(Device &device, const std::string &text)
+BusIdentityLogger::Kind BusIdentityLogger::kind_of(const isobus::NAME &name)
 {
+	if (is_agricultural_function(name, isobus::NAME::Function::TaskController))
+	{
+		return Kind::TaskController;
+	}
+	return is_agricultural_function(name, isobus::NAME::Function::TractorECU) ? Kind::TractorEcu : Kind::Other;
+}
+
+std::string BusIdentityLogger::title(const Device &device)
+{
+	const char *kind = "Device";
+	if (Kind::Other != device.kind)
+	{
+		kind = Kind::TaskController == device.kind ? "Task controller" : "Tractor ECU";
+	}
+	return std::string(kind) + " at address " + std::to_string(device.controlFunction->get_address());
+}
+
+bool BusIdentityLogger::is_queued(std::uint64_t name) const
+{
+	return std::any_of(queue.begin(), queue.end(), [name](const Device &device) { return device.controlFunction->get_NAME().get_full_name() == name; });
+}
+
+void BusIdentityLogger::ask(const std::shared_ptr<isobus::ControlFunction> &controlFunction)
+{
+	if (!controlFunction || isobus::ControlFunction::Type::Internal == controlFunction->get_type())
+	{
+		return;
+	}
+	const std::uint64_t name = controlFunction->get_NAME().get_full_name();
+	if (!queue.empty() && queue.front().controlFunction->get_NAME().get_full_name() == name)
+	{
+		return;
+	}
+	const auto queued = std::find_if(queue.begin(), queue.end(), [name](const Device &device) { return device.controlFunction->get_NAME().get_full_name() == name; });
+	Device device;
+	if (queued != queue.end())
+	{
+		device = std::move(*queued);
+		queue.erase(queued);
+	}
+	else if (texts.count(name) > 0 && 0 == silent.count(name))
+	{
+		return; // It has answered everything
+	}
+	else
+	{
+		device.controlFunction = controlFunction;
+		device.kind = kind_of(controlFunction->get_NAME());
+	}
+	{
+		// The device being asked now sends its request again when it is its turn
+		std::lock_guard<std::mutex> lock(mutex);
+		if (pending)
+		{
+			pending.reset();
+			if (!queue.empty() && queue.front().attempts > 0)
+			{
+				queue.front().attempts--;
+			}
+		}
+	}
+	silent.erase(name);
+	queue.push_front(std::move(device));
+}
+
+std::vector<BusIdentityLogger::Answer> BusIdentityLogger::answers(const isobus::NAME &device) const
+{
+	const std::uint64_t name = device.get_full_name();
+	const auto known = texts.find(name);
+	const bool queued = is_queued(name);
+	std::vector<Answer> result;
+	for (std::size_t i = 0; i < ITEMS.size(); i++)
+	{
+		if (ITEMS[i].tractorEcuOnly && Kind::TractorEcu != kind_of(device))
+		{
+			continue;
+		}
+		std::string text = queued ? "asking..." : "not asked";
+		if (known != texts.end() && known->second.count(i) > 0)
+		{
+			text = known->second.at(i);
+		}
+		result.push_back({ ITEMS[i].shortLabel, text });
+	}
+	return result;
+}
+
+void BusIdentityLogger::finish_item(Device &device, const std::string &text, bool answered)
+{
+	const std::uint64_t name = device.controlFunction->get_NAME().get_full_name();
+	auto &known = texts[name];
+	if (!answered)
+	{
+		silent.insert(name);
+		known.emplace(device.item, text); // Keeps an earlier answer
+	}
+	else
+	{
+		known[device.item] = text;
+	}
 	device.lines.push_back(std::string("  ") + ITEMS[device.item].label + ": " + text);
 	device.item++;
 	device.attempts = 0;
@@ -498,19 +597,19 @@ void BusIdentityLogger::advance(Device &device)
 	{
 		if (request->answer)
 		{
-			finish_item(device, ITEMS[device.item].describe(*request->answer));
+			finish_item(device, ITEMS[device.item].describe(*request->answer), true);
 		}
 		else if (!request->refusal.empty())
 		{
-			finish_item(device, request->refusal);
+			finish_item(device, request->refusal, true);
 		}
 		else if (device.attempts >= MAX_ATTEMPTS)
 		{
-			finish_item(device, "no answer");
+			finish_item(device, "no answer", false);
 		}
 	}
 
-	while ((device.item < ITEMS.size()) && ITEMS[device.item].tractorEcuOnly && device.isTc)
+	while ((device.item < ITEMS.size()) && ITEMS[device.item].tractorEcuOnly && Kind::TractorEcu != device.kind)
 	{
 		device.item++;
 	}
@@ -554,7 +653,7 @@ void BusIdentityLogger::update()
 	advance(device);
 	if (device.item >= ITEMS.size())
 	{
-		sink(device_title(device.isTc, *device.controlFunction) + " answered:");
+		sink(title(device) + " answered:");
 		for (const std::string &line : device.lines)
 		{
 			sink(line);
