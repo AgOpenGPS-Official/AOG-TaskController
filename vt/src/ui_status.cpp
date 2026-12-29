@@ -716,7 +716,7 @@ std::vector<DeviceRow> device_rows(const DevicesInputs &in)
 			tecu.lineA = "This program: claiming an address";
 			break;
 		case OwnTecu::Secondary:
-			tecu.lineA = "This program · address " + std::to_string(in.tecuAddress) + " · fills the tractor's gaps";
+			tecu.lineA = "This program · address " + std::to_string(in.tecuAddress) + " · fills in gaps";
 			break;
 	}
 	if (OwnTecu::Running == in.tecu)
