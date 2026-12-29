@@ -506,7 +506,10 @@ void Application::setup_task_controller_server()
 	// any Language Command (AgIsoVirtualTerminal) switches to them. A request is still answered (update_vt_units).
 	languageInterface.set_send_on_address_claim(false);
 	tcServer->initialize();
-	tcServer->load_tasks(std::filesystem::path(Settings::get_filename_path("tasks.json")).parent_path());
+	const auto directory = std::filesystem::path(Settings::get_filename_path("tasks.json")).parent_path();
+	tcServer->load_tasks(directory);
+	officeImport.load(directory);
+	tcServer->set_office_folder(officeImport.get_current_folder());
 	tcServer->set_section_control_on_connect(settings->is_section_control_on_connect());
 	tcServer->start_stale_client_detection();
 	// An implement still connected to a previous run of the TC (a restart takes only a few seconds) would keep
@@ -1153,6 +1156,7 @@ bool Application::update()
 	{
 		check_section_demand();
 		check_interrupted_task();
+		check_office_import();
 		lastSectionDemandCheckMs = isobus::SystemTiming::get_timestamp_ms();
 	}
 
@@ -1185,7 +1189,10 @@ bool Application::update()
 		for (auto &client : tcServer->get_clients())
 		{
 			auto &state = client.second;
-			if (state.get_number_of_sections() > 0)
+			const bool announced = implementSnapshots.find(client.first->get_NAME().get_full_name()) != implementSnapshots.end();
+			// A new implement waits for its geometry answers, so its connect message can name its width. The requests
+			// are queued with the measurement commands; before that, nothing to wait for doesn't mean settled.
+			if (state.get_number_of_sections() > 0 && (announced || (state.are_measurement_commands_sent() && state.is_geometry_settled(isobus::SystemTiming::get_timestamp_ms()))))
 			{
 				const ImplementDetails details = derive_implement_details(state);
 				currentImplementSnapshots[client.first->get_NAME().get_full_name()] = { details, client.first->get_NAME().get_device_class(), client.first->get_address() };
@@ -1537,6 +1544,12 @@ bool Application::is_aog_connected() const
 	return (lastAogPacketMs != 0) && !isobus::SystemTiming::time_expired_ms(lastAogPacketMs, AOG_CONNECTION_TIMEOUT_MS);
 }
 
+bool Application::is_field_open() const
+{
+	// Older AgOpenGPS versions send no field name, only section demand while a field is open
+	return is_aog_connected() && (!openFieldName.empty() || sectionDemand.is_arriving());
+}
+
 void Application::send_rate_actuals()
 {
 	// PGN 0xF5 to RateController, per announced channel (elements 0 when none match) and once after it loses them:
@@ -1642,6 +1655,7 @@ Application::ImplementDetails Application::derive_implement_details(ClientState 
 	// Some implements leave the designators empty (the Kverneland E-COM sim does): fall back to the root
 	// element's designator, then to the device class from the NAME the implement put in its DDOP.
 	std::string name;
+	std::string software;
 	std::uint8_t deviceClass = 0;
 	for (std::uint16_t i = 0; i < pool.size(); i++)
 	{
@@ -1654,6 +1668,7 @@ Application::ImplementDetails Application::derive_implement_details(ClientState 
 		{
 			const auto device = std::static_pointer_cast<isobus::task_controller_object::DeviceObject>(object);
 			deviceClass = isobus::NAME(device->get_iso_name()).get_device_class();
+			software = device->get_software_version();
 			if (!device->get_designator().empty())
 			{
 				name = device->get_designator();
@@ -1669,7 +1684,8 @@ Application::ImplementDetails Application::derive_implement_details(ClientState 
 	}
 	if (name.empty() && pool.size() > 0)
 	{
-		name = device_class_name(deviceClass);
+		// The Kverneland demos name themselves only in the software version ("PWRW_II_ISO_SIM,1.03,2017-2-9")
+		name = implement_name_without_designator(software, deviceClass);
 	}
 	if (!name.empty())
 	{
@@ -1703,6 +1719,56 @@ Application::ImplementDetails Application::derive_implement_details(ClientState 
 			}
 		}
 		details.widthMm = std::max(details.widthMm, boomWidthMillimetres);
+	}
+
+	// Implements that keep their widths as process data (a reversible plough: its sections cover both turn
+	// sides) are only known by request: the device element's actual width (DDI 67) and default width (DDI 68)
+	for (std::uint16_t i = 0; i < pool.size(); i++)
+	{
+		const auto element = std::dynamic_pointer_cast<isobus::task_controller_object::DeviceElementObject>(pool.get_object_by_index(i));
+		if (!element || isobus::task_controller_object::DeviceElementObject::Type::Device != element->get_type())
+		{
+			continue;
+		}
+		const auto actual = state.get_geometry_value(static_cast<std::uint16_t>(isobus::DataDescriptionIndex::ActualWorkingWidth), element->get_element_number());
+		if (0 == details.widthMm && actual && *actual > 0)
+		{
+			details.widthMm = *actual;
+		}
+		const auto defaultWidth = state.get_geometry_value(static_cast<std::uint16_t>(isobus::DataDescriptionIndex::DefaultWorkingWidth), element->get_element_number());
+		if (defaultWidth && *defaultWidth > 0)
+		{
+			details.defaultWidthMm = *defaultWidth;
+		}
+		break;
+	}
+
+	// Others answer only for their sections (a sprayer's boom reports 0): add up the requested section widths
+	// per top-level boom, sub-booms included, like the DDOP widths above
+	if (0 == details.widthMm)
+	{
+		std::map<std::uint16_t, std::int32_t> boomWidths;
+		for (std::uint16_t i = 0; i < pool.size(); i++)
+		{
+			const auto section = std::dynamic_pointer_cast<isobus::task_controller_object::DeviceElementObject>(pool.get_object_by_index(i));
+			if (!section || isobus::task_controller_object::DeviceElementObject::Type::Section != section->get_type())
+			{
+				continue;
+			}
+			const auto width = state.get_geometry_value(static_cast<std::uint16_t>(isobus::DataDescriptionIndex::ActualWorkingWidth), section->get_element_number());
+			if (!width || *width <= 0)
+			{
+				continue;
+			}
+			if (const auto boom = boom_of_section(pool, section))
+			{
+				boomWidths[boom->get_object_id()] += *width;
+			}
+		}
+		for (const auto &boom : boomWidths)
+		{
+			details.widthMm = std::max(details.widthMm, boom.second);
+		}
 	}
 
 	return details;
@@ -1840,6 +1906,27 @@ void Application::check_interrupted_task()
 	}
 	log("Tasks") << "Task \"" << *field << "\" was running when the TC last stopped" << std::endl;
 	add_event({ "", "Task was interrupted", "Open to go on: " + *field, UiColour::Amber, "interrupted", true });
+}
+
+void Application::check_office_import()
+{
+	if (!is_field_open())
+	{
+		officeImport.retry();
+		tcServer->set_office_folder(officeImport.get_current_folder());
+	}
+	const bool ready = officeImport.look();
+	if (ready == officeFolderReady)
+	{
+		return;
+	}
+	officeFolderReady = ready;
+	officeImportResult.clear();
+	if (ready)
+	{
+		log("Tasks") << "Found a TASKDATA folder to import" << std::endl;
+		add_event({ "", "Office file ready", "Press Import on the Task page", UiColour::Grey });
+	}
 }
 
 void Application::send_task_controller_status_message()

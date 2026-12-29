@@ -160,7 +160,7 @@ TEST_F(TaskPageTest, FinishedWhileRunning)
 {
 	add_task("North 40", { "2026-12-17T08:10:00" }).finished = true;
 	const TaskPage result = page();
-	EXPECT_EQ(result.state, "RUNNING, finishes on close");
+	EXPECT_EQ(result.state, "FINISHES ON CLOSE");
 	EXPECT_EQ(result.finishButton, "Keep task open");
 }
 
@@ -364,4 +364,29 @@ TEST_F(TaskPageTest, LongElementNameIsShortened)
 	EXPECT_EQ(names[0], "Microgranulate tank..: area");
 	EXPECT_EQ(names[0].size(), TASK_TOTAL_NAME_LENGTH);
 	EXPECT_EQ(names[1], "Element 4: area");
+}
+
+TEST(ImportStatusTest, TellsWhetherImportCanBePressed)
+{
+	const ImportStatus noFolder = import_status(false, false, "");
+	EXPECT_EQ(noFolder.text, "No TASKDATA folder in office/import");
+	EXPECT_FALSE(noFolder.enabled);
+	const ImportStatus imported = import_status(false, true, "Imported: 4 tasks");
+	EXPECT_EQ(imported.text, "Imported: 4 tasks");
+	EXPECT_FALSE(imported.enabled);
+	const ImportStatus fieldOpen = import_status(true, true, "Imported: 4 tasks");
+	EXPECT_EQ(fieldOpen.text, "Close the field to import");
+	EXPECT_FALSE(fieldOpen.enabled);
+	const ImportStatus ready = import_status(true, false, "");
+	EXPECT_EQ(ready.text, "TASKDATA folder found, ready to import");
+	EXPECT_TRUE(ready.enabled);
+	const ImportStatus refused = import_status(true, false, "Not imported: No TASKDATA.XML in the folder");
+	EXPECT_EQ(refused.text, "Not imported: No TASKDATA.XML in the folder");
+	EXPECT_TRUE(refused.enabled);
+
+	// The pool's line holds 56 characters
+	for (const ImportStatus &status : { noFolder, fieldOpen, ready })
+	{
+		EXPECT_LE(status.text.size(), 56u) << status.text;
+	}
 }
