@@ -411,3 +411,5 @@ std::string bus_number_text(std::uint8_t setting, std::uint8_t settingAtStart, s
 /// @param changed Its number or checkbox was changed since the task controller started
 /// @param number The number our Tractor ECU has on the bus (1-32), nullopt when it has none
 std::string tecu_setting_text(bool changed, std::optional<std::uint8_t> number);
+/// @param automaticNext The number the automatic setting uses first at the next start
+std::string bus_number_text(std::uint8_t setting, std::uint8_t settingAtStart, std::uint8_t inUse, std::uint8_t automaticNext);

@@ -736,7 +736,7 @@ std::vector<DeviceRow> device_rows(const DevicesInputs &in)
 			tecu.lineA = "This program: claiming an address";
 			break;
 		case OwnTecu::Secondary:
-			tecu.lineA = "This program · address " + std::to_string(in.tecuAddress) + " · fills the tractor's gaps";
+			tecu.lineA = "This program · address " + std::to_string(in.tecuAddress) + " · fills in gaps";
 			tecu.address = in.tecuAddress;
 			break;
 	}
@@ -809,12 +809,16 @@ std::size_t device_page_count(std::size_t rows)
 	return std::max<std::size_t>(1, (rows + DEVICE_ROWS_PER_PAGE - 1) / DEVICE_ROWS_PER_PAGE);
 }
 
-std::string bus_number_text(std::uint8_t setting, std::uint8_t settingAtStart, std::uint8_t inUse)
+std::string bus_number_text(std::uint8_t setting, std::uint8_t settingAtStart, std::uint8_t inUse, std::uint8_t automaticNext)
 {
 	const std::string number = std::to_string(inUse);
 	if (setting != settingAtStart)
 	{
 		return "Number " + number + " is used until a restart";
+	}
+	if (0 == setting && automaticNext != inUse)
+	{
+		return "Number " + number + " is taken, restart for " + std::to_string(automaticNext);
 	}
 	return 0 == setting ? "Picked number " + number : "In use";
 }

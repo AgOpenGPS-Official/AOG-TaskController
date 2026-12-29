@@ -955,7 +955,8 @@ TEST(DeviceRows, OurTractorEcuAsSecondary)
 	in.others.push_back({ 240, 134, 0, 0, 33 });
 	const auto rows = device_rows(in);
 	EXPECT_EQ(UiColour::Green, rows[1].colour);
-	EXPECT_EQ("This program · address 128 · fills the tractor's gaps", rows[1].lineA);
+	EXPECT_EQ("This program · address 128 · fills in gaps", rows[1].lineA);
+	EXPECT_LE(to_latin1(rows[1].lineA).size(), static_cast<std::size_t>(DevLineA0_LEN));
 	EXPECT_EQ("Primary: maker 33 at address 240", rows[1].lineB);
 
 	in.tecu = OwnTecu::Claiming;
@@ -985,11 +986,14 @@ TEST(DeviceRows, OtherDevicesGoAfterOursAndTurnThePage)
 
 TEST(BusNumberText, SaysWhichNumberIsUsed)
 {
-	EXPECT_EQ("In use", bus_number_text(1, 1, 1));
-	EXPECT_EQ("Picked number 2", bus_number_text(0, 0, 2));
-	EXPECT_EQ("Number 1 is used until a restart", bus_number_text(2, 1, 1));
-	EXPECT_EQ("Number 32 is used until a restart", bus_number_text(1, 0, 32));
-	EXPECT_LE(bus_number_text(1, 0, 32).size(), static_cast<std::size_t>(SetTcNumberDetail_LEN));
+	EXPECT_EQ("In use", bus_number_text(1, 1, 1, 0));
+	EXPECT_EQ("Picked number 2", bus_number_text(0, 0, 2, 2));
+	EXPECT_EQ("Number 1 is used until a restart", bus_number_text(2, 1, 1, 0));
+	EXPECT_EQ("Number 32 is used until a restart", bus_number_text(1, 0, 32, 32));
+	EXPECT_EQ("Number 1 is taken, restart for 2", bus_number_text(0, 0, 1, 2));
+	EXPECT_EQ("In use", bus_number_text(1, 1, 1, 2)) << "a number picked by hand ignores the automatic one";
+	EXPECT_LE(bus_number_text(0, 0, 31, 32).size(), static_cast<std::size_t>(SetTcNumberDetail_LEN));
+	EXPECT_LE(bus_number_text(1, 0, 32, 32).size(), static_cast<std::size_t>(SetTcNumberDetail_LEN));
 }
 
 TEST(TecuSettingText, SaysTheNumberAndRole)
