@@ -917,6 +917,23 @@ TEST(DeviceRows, TractorEcuOfTheTractorIsPrimary)
 	EXPECT_EQ(UiColour::Red, device_rows(in)[1].colour);
 }
 
+TEST(DeviceRows, OurTractorEcuAsSecondary)
+{
+	DevicesInputs in = one_implement_bus();
+	in.tecu = OwnTecu::Secondary;
+	in.tecuAddress = 128;
+	in.others.push_back({ 240, 134, 0, 0, 33 });
+	const auto rows = device_rows(in);
+	EXPECT_EQ(UiColour::Green, rows[1].colour);
+	EXPECT_EQ("This program · address 128 · fills in gaps", rows[1].lineA);
+	EXPECT_LE(to_latin1(rows[1].lineA).size(), static_cast<std::size_t>(DevLineA0_LEN));
+	EXPECT_EQ("Primary: maker 33 at address 240", rows[1].lineB);
+
+	in.tecu = OwnTecu::Claiming;
+	EXPECT_EQ(UiColour::Grey, device_rows(in)[1].colour);
+	EXPECT_EQ("This program: claiming an address", device_rows(in)[1].lineA);
+}
+
 TEST(DeviceRows, OtherDevicesGoAfterOursAndTurnThePage)
 {
 	DevicesInputs in = one_implement_bus();
@@ -935,6 +952,27 @@ TEST(DeviceRows, OtherDevicesGoAfterOursAndTurnThePage)
 	EXPECT_EQ("Not connected to this task controller", rows[7].lineB);
 	EXPECT_EQ(2u, device_page_count(rows.size()));
 	EXPECT_EQ("Devices 2/2", devices_title(1, 2));
+}
+
+TEST(BusNumberText, SaysWhichNumberIsUsed)
+{
+	EXPECT_EQ("In use", bus_number_text(1, 1, 1, 0));
+	EXPECT_EQ("Picked number 2", bus_number_text(0, 0, 2, 2));
+	EXPECT_EQ("Number 1 is used until a restart", bus_number_text(2, 1, 1, 0));
+	EXPECT_EQ("Number 32 is used until a restart", bus_number_text(1, 0, 32, 32));
+	EXPECT_EQ("Number 1 is taken, restart for 2", bus_number_text(0, 0, 1, 2));
+	EXPECT_EQ("In use", bus_number_text(1, 1, 1, 2)) << "a number picked by hand ignores the automatic one";
+	EXPECT_LE(bus_number_text(0, 0, 31, 32).size(), static_cast<std::size_t>(SetTcNumberDetail_LEN));
+	EXPECT_LE(bus_number_text(1, 0, 32, 32).size(), static_cast<std::size_t>(SetTcNumberDetail_LEN));
+}
+
+TEST(TecuSettingText, SaysTheNumberAndRole)
+{
+	EXPECT_EQ("Applies after a restart", tecu_setting_text(true, 1));
+	EXPECT_EQ("Not running", tecu_setting_text(false, std::nullopt));
+	EXPECT_EQ("Number 1: the primary", tecu_setting_text(false, 1));
+	EXPECT_EQ("Number 32: adds what is missing", tecu_setting_text(false, 32));
+	EXPECT_LE(tecu_setting_text(false, 32).size(), static_cast<std::size_t>(SetTecuDetail_LEN));
 }
 
 TEST(DeviceRows, TextsFit)

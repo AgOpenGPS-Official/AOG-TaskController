@@ -329,7 +329,7 @@ void Application::setup_vt_client()
 		}
 	});
 	vtClient->get_vt_change_numeric_value_event_dispatcher().add_listener([this](const isobus::VirtualTerminalClient::VTChangeNumericValueEvent &event) {
-		if (SetNmea == event.objectID || SetTecu == event.objectID || SetScOnConnect == event.objectID || SetScOnField == event.objectID || TestSpeed == event.objectID)
+		if (SetNmea == event.objectID || SetTecu == event.objectID || SetScOnConnect == event.objectID || SetScOnField == event.objectID || SetTcNumber == event.objectID || SetTecuNumber == event.objectID || TestSpeed == event.objectID)
 		{
 			const std::lock_guard<std::mutex> lock(vtEventsMutex);
 			pendingVtValues[event.objectID] = event.value;
@@ -551,6 +551,20 @@ void Application::handle_vt_numeric_value(std::uint16_t objectID, std::uint32_t 
 		}
 		return;
 	}
+	if (SetTcNumber == objectID || SetTecuNumber == objectID)
+	{
+		// The list's item index is the setting: 0 is automatic. A VT reports 255 when no item is chosen.
+		const bool isTc = SetTcNumber == objectID;
+		if (value <= (isTc ? Settings::MAX_TC_NUMBER : Settings::MAX_TECU_NUMBER))
+		{
+			const auto number = static_cast<std::uint8_t>(value);
+			const bool saved = isTc ? settings->set_tc_number(number) : settings->set_tecu_number(number);
+			log("VT") << (saved ? "Saved " : "Failed to save ") << (isTc ? "TC" : "Tractor ECU") << " number " << value << (0 == value ? " (automatic)" : "") << ", used after a restart" << std::endl;
+		}
+		vtCommands->remember_number(objectID, value);
+		vtCommands->number(objectID, isTc ? settings->get_tc_number() : settings->get_tecu_number());
+		return;
+	}
 	const bool enabled = (value != 0);
 	bool handled = true;
 	bool saved = true;
@@ -563,7 +577,7 @@ void Application::handle_vt_numeric_value(std::uint16_t objectID, std::uint32_t 
 				saved = settings->set_nmea_send_enabled(enabled);
 				if (saved)
 				{
-					nmea2000MessageInterface->set_enable_sending_cog_sog_cyclically(enabled);
+					nmea2000MessageInterface->set_enable_sending_cog_sog_cyclically(enabled && tecuPlan.sends(TecuMessage::CogSogRapidUpdate));
 				}
 			}
 			else
@@ -1485,9 +1499,16 @@ void Application::update_vt_devices(const UiStatus &status, ClientMap &clients, 
 	{
 		in.tecu = OwnTecu::ClaimFailed;
 	}
-	else if (!speedMessagesInterface)
+	else if (!speedMessagesInterface || !tecuCF || !tecuCF->get_address_valid())
 	{
-		in.tecu = OwnTecu::TurnedOff;
+		// A claim is still running: at start-up, or after stepping down to a secondary
+		in.tecu = OwnTecu::Claiming;
+	}
+	else if (TecuRole::Secondary == tecuRole)
+	{
+		// The tractor's own Tractor ECU leads; ours only sends what it lacks (ISO 11783-9 4.4.2.1)
+		in.tecu = OwnTecu::Secondary;
+		in.tecuAddress = tecuCF->get_address();
 	}
 	else
 	{
@@ -1572,11 +1593,16 @@ void Application::update_vt_devices(const UiStatus &status, ClientMap &clients, 
 
 void Application::update_vt_settings()
 {
+	vtCommands->number(SetTcNumber, settings->get_tc_number());
+	vtCommands->string(SetTcNumberDetail, bus_number_text(settings->get_tc_number(), tcNumberAtStart, static_cast<std::uint8_t>(tcCF->get_NAME().get_function_instance() + 1), settings->get_last_automatic_tc_number()), SetTcNumberDetail_LEN);
 	vtCommands->number(SetScOnConnect, settings->is_section_control_on_connect());
 	vtCommands->number(SetScOnField, settings->is_section_control_on_field_open());
 	vtCommands->number(SetTecu, settings->is_tecu_enabled());
 	vtCommands->number(SetNmea, settings->is_nmea_send_enabled());
-	vtCommands->string(SetTecuDetail, speedMessagesInterface && !settings->is_tecu_enabled() ? "Stays on until the task controller restarts" : "Applies after a restart", SetTecuDetail_LEN);
+	const bool tecuChanged = settings->get_tecu_number() != tecuNumberAtStart || settings->is_tecu_enabled() != tecuEnabledAtStart;
+	const bool tecuRunning = tecuCF && tecuCF->get_address_valid();
+	vtCommands->number(SetTecuNumber, settings->get_tecu_number());
+	vtCommands->string(SetTecuDetail, tecu_setting_text(tecuChanged, tecuRunning ? std::optional<std::uint8_t>(tecuFunctionInstance + 1) : std::nullopt), SetTecuDetail_LEN);
 	std::string hint = "Changes are saved straight away.";
 	if (!developerRefusal.empty())
 	{

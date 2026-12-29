@@ -305,7 +305,7 @@ const char *device_class_name(std::uint8_t deviceClass);
 std::string implement_name_without_designator(const std::string &softwareVersion, std::uint8_t deviceClass);
 
 inline constexpr std::size_t DEVICE_ROWS_PER_PAGE = 6;
-inline constexpr std::uint8_t PRIMARY_TECU_ADDRESS = 240; ///< the only address a Tractor ECU can have
+inline constexpr std::uint8_t PRIMARY_TECU_ADDRESS = 240; ///< the primary Tractor ECU's address; a secondary claims another one
 
 enum class DevicePicture : std::uint8_t
 {
@@ -346,7 +346,9 @@ enum class OwnTecu : std::uint8_t
 	Running,
 	TurnedOff,
 	ClaimFailed,
-	LostAddress ///< it had address 240, then another Tractor ECU took it
+	LostAddress, ///< it had address 240, then another Tractor ECU took it
+	Claiming, ///< claiming an address, at start-up or after stepping down to a secondary
+	Secondary ///< the tractor has its own Tractor ECU; ours only sends what that one lacks (ISO 11783-9 4.4.2.1)
 };
 
 struct DevicesInputs
@@ -355,6 +357,7 @@ struct DevicesInputs
 	std::uint8_t tcFunctionInstance = 0; ///< ours; 0 is the primary task controller (ISO 11783-10)
 	std::uint8_t tcVersion = 4;
 	OwnTecu tecu = OwnTecu::Running;
+	std::uint8_t tecuAddress = PRIMARY_TECU_ADDRESS; ///< ours, used when it is a secondary
 	std::string speedText; ///< what our Tractor ECU sends
 	std::optional<std::uint8_t> vtAddress; ///< the VT we use
 	std::string vtVersion;
@@ -378,3 +381,16 @@ std::vector<DeviceRow> device_rows(const DevicesInputs &in);
 std::size_t device_page_count(std::size_t rows);
 /// @returns "Devices", or "Devices 1/2" when there is more than one page
 std::string devices_title(std::size_t page, std::size_t pages);
+
+/// @brief The line under the number list on the Settings page
+/// @param setting The number set now, 0 for automatic
+/// @param settingAtStart The number set when the task controller started
+/// @param inUse The number it has on the bus (1-32)
+std::string bus_number_text(std::uint8_t setting, std::uint8_t settingAtStart, std::uint8_t inUse);
+
+/// @brief The line under the Tractor ECU settings
+/// @param changed Its number or checkbox was changed since the task controller started
+/// @param number The number our Tractor ECU has on the bus (1-32), nullopt when it has none
+std::string tecu_setting_text(bool changed, std::optional<std::uint8_t> number);
+/// @param automaticNext The number the automatic setting uses first at the next start
+std::string bus_number_text(std::uint8_t setting, std::uint8_t settingAtStart, std::uint8_t inUse, std::uint8_t automaticNext);

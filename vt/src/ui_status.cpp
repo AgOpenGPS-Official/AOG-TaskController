@@ -705,11 +705,18 @@ std::vector<DeviceRow> device_rows(const DevicesInputs &in)
 			break;
 		case OwnTecu::ClaimFailed:
 			tecu.colour = UiColour::Red;
-			tecu.lineA = "This program: could not claim address " + std::to_string(PRIMARY_TECU_ADDRESS);
+			tecu.lineA = "This program: could not claim an address";
 			break;
 		case OwnTecu::LostAddress:
 			tecu.colour = UiColour::Red;
 			tecu.lineA = "This program: lost address " + std::to_string(PRIMARY_TECU_ADDRESS) + " to another ECU";
+			break;
+		case OwnTecu::Claiming:
+			tecu.colour = UiColour::Grey;
+			tecu.lineA = "This program: claiming an address";
+			break;
+		case OwnTecu::Secondary:
+			tecu.lineA = "This program · address " + std::to_string(in.tecuAddress) + " · fills in gaps";
 			break;
 	}
 	if (OwnTecu::Running == in.tecu)
@@ -779,6 +786,33 @@ std::vector<DeviceRow> device_rows(const DevicesInputs &in)
 std::size_t device_page_count(std::size_t rows)
 {
 	return std::max<std::size_t>(1, (rows + DEVICE_ROWS_PER_PAGE - 1) / DEVICE_ROWS_PER_PAGE);
+}
+
+std::string bus_number_text(std::uint8_t setting, std::uint8_t settingAtStart, std::uint8_t inUse, std::uint8_t automaticNext)
+{
+	const std::string number = std::to_string(inUse);
+	if (setting != settingAtStart)
+	{
+		return "Number " + number + " is used until a restart";
+	}
+	if (0 == setting && automaticNext != inUse)
+	{
+		return "Number " + number + " is taken, restart for " + std::to_string(automaticNext);
+	}
+	return 0 == setting ? "Picked number " + number : "In use";
+}
+
+std::string tecu_setting_text(bool changed, std::optional<std::uint8_t> number)
+{
+	if (changed)
+	{
+		return "Applies after a restart";
+	}
+	if (!number)
+	{
+		return "Not running";
+	}
+	return "Number " + std::to_string(*number) + (1 == *number ? ": the primary" : ": adds what is missing");
 }
 
 std::string devices_title(std::size_t page, std::size_t pages)
