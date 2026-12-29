@@ -425,6 +425,7 @@ bool Application::setup_control_functions()
 	// tecuEnabled on: AOG is the tractor's TECU (primary at 0xF0), stepping down if one turns up anyway.
 	// tecuEnabled off ("the tractor has its own TECU"): a secondary that fills the gaps, never at 0xF0;
 	// with no other Tractor ECU on the bus, every message is a gap.
+	// A set tecuNumber decides the role instead: 1 is the primary, anything higher a secondary.
 	if (tcCF)
 	{ // Only create TECU if TC was created
 		otherTecus.initialize();
@@ -439,19 +440,24 @@ bool Application::setup_control_functions()
 			log("Init") << "Tractor ECU already on the bus at " << format_hex_address(other.address) << " (function instance "
 			            << static_cast<int>(other.functionInstance) << ", manufacturer " << other.manufacturerCode << ")" << std::endl;
 		}
-		if (settings->is_tecu_enabled() && others.empty())
+		std::vector<std::uint8_t> otherInstances;
+		for (const auto &other : others)
 		{
-			start_tecu_claim(TecuRole::Primary, 0);
+			otherInstances.push_back(other.functionInstance);
 		}
-		else
+		tecuNumberAtStart = settings->get_tecu_number();
+		tecuEnabledAtStart = settings->is_tecu_enabled();
+		const TecuClaim claim = choose_tecu_claim(tecuNumberAtStart, tecuEnabledAtStart, otherInstances);
+		if (claim.numberTaken)
 		{
-			if (!settings->is_tecu_enabled())
-			{
-				log("Init") << "tecuEnabled is off: the TECU only fills in what the tractor's Tractor ECU does not provide" << std::endl;
-			}
-			const int instance = others.empty() ? 1 : std::min<int>(others.back().functionInstance + 1, ALL_FUNCTION_INSTANCES);
-			start_tecu_claim(TecuRole::Secondary, static_cast<std::uint8_t>(instance));
+			log("Warning") << "Another Tractor ECU has number " << static_cast<int>(tecuNumberAtStart) << " already: picked number "
+			               << static_cast<int>(claim.functionInstance + 1) << " instead" << std::endl;
 		}
+		if (!claim.primary)
+		{
+			log("Init") << "The TECU only fills in what the tractor's Tractor ECU does not provide" << std::endl;
+		}
+		start_tecu_claim(claim.primary ? TecuRole::Primary : TecuRole::Secondary, claim.functionInstance);
 
 		// Wait for the claim here at startup, as before, so the TECU interfaces exist once setup is done.
 		// At runtime update_tecu() finishes claims without blocking.

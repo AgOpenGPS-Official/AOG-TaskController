@@ -798,6 +798,19 @@ std::string bus_number_text(std::uint8_t setting, std::uint8_t settingAtStart, s
 	return 0 == setting ? "Picked number " + number : "In use";
 }
 
+std::string tecu_setting_text(bool changed, std::optional<std::uint8_t> number)
+{
+	if (changed)
+	{
+		return "Applies after a restart";
+	}
+	if (!number)
+	{
+		return "Not running";
+	}
+	return "Number " + std::to_string(*number) + (1 == *number ? ": the primary" : ": adds what is missing");
+}
+
 std::string devices_title(std::size_t page, std::size_t pages)
 {
 	return pages > 1 ? "Devices " + std::to_string(page + 1) + "/" + std::to_string(pages) : "Devices";

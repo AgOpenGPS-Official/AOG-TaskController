@@ -387,3 +387,8 @@ std::string devices_title(std::size_t page, std::size_t pages);
 /// @param settingAtStart The number set when the task controller started
 /// @param inUse The number it has on the bus (1-32)
 std::string bus_number_text(std::uint8_t setting, std::uint8_t settingAtStart, std::uint8_t inUse);
+
+/// @brief The line under the Tractor ECU settings
+/// @param changed Its number or checkbox was changed since the task controller started
+/// @param number The number our Tractor ECU has on the bus (1-32), nullopt when it has none
+std::string tecu_setting_text(bool changed, std::optional<std::uint8_t> number);

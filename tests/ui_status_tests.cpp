@@ -962,6 +962,15 @@ TEST(BusNumberText, SaysWhichNumberIsUsed)
 	EXPECT_LE(bus_number_text(1, 0, 32).size(), static_cast<std::size_t>(SetTcNumberDetail_LEN));
 }
 
+TEST(TecuSettingText, SaysTheNumberAndRole)
+{
+	EXPECT_EQ("Applies after a restart", tecu_setting_text(true, 1));
+	EXPECT_EQ("Not running", tecu_setting_text(false, std::nullopt));
+	EXPECT_EQ("Number 1: the primary", tecu_setting_text(false, 1));
+	EXPECT_EQ("Number 32: adds what is missing", tecu_setting_text(false, 32));
+	EXPECT_LE(tecu_setting_text(false, 32).size(), static_cast<std::size_t>(SetTecuDetail_LEN));
+}
+
 TEST(DeviceRows, TextsFit)
 {
 	DevicesInputs in = one_implement_bus();

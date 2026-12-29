@@ -329,7 +329,7 @@ void Application::setup_vt_client()
 		}
 	});
 	vtClient->get_vt_change_numeric_value_event_dispatcher().add_listener([this](const isobus::VirtualTerminalClient::VTChangeNumericValueEvent &event) {
-		if (SetNmea == event.objectID || SetTecu == event.objectID || SetScOnConnect == event.objectID || SetScOnField == event.objectID || SetTcNumber == event.objectID || TestSpeed == event.objectID)
+		if (SetNmea == event.objectID || SetTecu == event.objectID || SetScOnConnect == event.objectID || SetScOnField == event.objectID || SetTcNumber == event.objectID || SetTecuNumber == event.objectID || TestSpeed == event.objectID)
 		{
 			const std::lock_guard<std::mutex> lock(vtEventsMutex);
 			pendingVtValues[event.objectID] = event.value;
@@ -551,16 +551,18 @@ void Application::handle_vt_numeric_value(std::uint16_t objectID, std::uint32_t 
 		}
 		return;
 	}
-	if (SetTcNumber == objectID)
+	if (SetTcNumber == objectID || SetTecuNumber == objectID)
 	{
 		// The list's item index is the setting: 0 is automatic. A VT reports 255 when no item is chosen.
-		if (value <= Settings::MAX_TC_NUMBER)
+		const bool isTc = SetTcNumber == objectID;
+		if (value <= (isTc ? Settings::MAX_TC_NUMBER : Settings::MAX_TECU_NUMBER))
 		{
-			const bool saved = settings->set_tc_number(static_cast<std::uint8_t>(value));
-			log("VT") << (saved ? "Saved" : "Failed to save") << " TC number " << value << (0 == value ? " (automatic)" : "") << ", used after a restart" << std::endl;
+			const auto number = static_cast<std::uint8_t>(value);
+			const bool saved = isTc ? settings->set_tc_number(number) : settings->set_tecu_number(number);
+			log("VT") << (saved ? "Saved " : "Failed to save ") << (isTc ? "TC" : "Tractor ECU") << " number " << value << (0 == value ? " (automatic)" : "") << ", used after a restart" << std::endl;
 		}
-		vtCommands->remember_number(SetTcNumber, value);
-		vtCommands->number(SetTcNumber, settings->get_tc_number());
+		vtCommands->remember_number(objectID, value);
+		vtCommands->number(objectID, isTc ? settings->get_tc_number() : settings->get_tecu_number());
 		return;
 	}
 	const bool enabled = (value != 0);
@@ -1597,13 +1599,10 @@ void Application::update_vt_settings()
 	vtCommands->number(SetScOnField, settings->is_section_control_on_field_open());
 	vtCommands->number(SetTecu, settings->is_tecu_enabled());
 	vtCommands->number(SetNmea, settings->is_nmea_send_enabled());
-	const char *tecuDetail = "Applies after a restart";
-	if (!settings->is_tecu_enabled())
-	{
-		// Off: after a restart our TECU only fills the tractor's gaps, as a secondary
-		tecuDetail = (speedMessagesInterface && TecuRole::Primary == tecuRole) ? "Stays on until the task controller restarts" : "Off: fills the tractor's gaps, after a restart";
-	}
-	vtCommands->string(SetTecuDetail, tecuDetail, SetTecuDetail_LEN);
+	const bool tecuChanged = settings->get_tecu_number() != tecuNumberAtStart || settings->is_tecu_enabled() != tecuEnabledAtStart;
+	const bool tecuRunning = tecuCF && tecuCF->get_address_valid();
+	vtCommands->number(SetTecuNumber, settings->get_tecu_number());
+	vtCommands->string(SetTecuDetail, tecu_setting_text(tecuChanged, tecuRunning ? std::optional<std::uint8_t>(tecuFunctionInstance + 1) : std::nullopt), SetTecuDetail_LEN);
 	std::string hint = "Changes are saved straight away.";
 	if (!developerRefusal.empty())
 	{

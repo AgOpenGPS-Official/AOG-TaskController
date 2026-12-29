@@ -69,6 +69,32 @@ std::string tecu_message_name(TecuMessage message)
 	return name + " (PGN " + std::to_string(tecu_message_pgn(message)) + ")";
 }
 
+TecuClaim choose_tecu_claim(std::uint8_t number, bool tecuEnabled, const std::vector<std::uint8_t> &otherInstances)
+{
+	static constexpr int MAX_FUNCTION_INSTANCE = 31; // 5 bits in the NAME
+	TecuClaim claim;
+	if (0 != number)
+	{
+		const auto instance = static_cast<std::uint8_t>(number - 1);
+		if (std::find(otherInstances.begin(), otherInstances.end(), instance) == otherInstances.end())
+		{
+			claim.primary = (0 == instance);
+			claim.functionInstance = instance;
+			return claim;
+		}
+		claim.numberTaken = true;
+	}
+	if (otherInstances.empty())
+	{
+		claim.primary = tecuEnabled;
+		claim.functionInstance = tecuEnabled ? 0 : 1;
+		return claim;
+	}
+	const int highest = *std::max_element(otherInstances.begin(), otherInstances.end());
+	claim.functionInstance = static_cast<std::uint8_t>(std::min(highest + 1, MAX_FUNCTION_INSTANCE));
+	return claim;
+}
+
 TecuMessagePlan plan_tecu_messages(bool isPrimary,
                                    const Facilities &advertisedByOthers,
                                    const std::array<bool, TECU_MESSAGE_COUNT> &sentByOthers)

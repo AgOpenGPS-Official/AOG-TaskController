@@ -18,6 +18,7 @@
 class Settings
 {
 public:
+	constexpr static std::uint8_t MAX_TECU_NUMBER = 32; ///< Same limit as MAX_TC_NUMBER
 	constexpr static std::uint8_t MAX_TC_NUMBER = 32; ///< The NAME function instance has 5 bits (0-31)
 
 	/**
@@ -150,6 +151,17 @@ public:
 	 */
 	bool set_tc_number(std::uint8_t number, bool save = true);
 
+	/// @brief The Tractor ECU number (function instance + 1): 1 is the primary, 0 picks it automatically (default)
+	std::uint8_t get_tecu_number() const;
+
+	/**
+	 * @brief Set the Tractor ECU number. Takes effect after a restart, since it is part of the TECU's NAME.
+	 * @param number The number (1-32), or 0 for automatic
+	 * @param save Whether or not to save the settings to file
+	 * @return True if the setting was set; false if it is out of range or saving failed, which keeps the old number
+	 */
+	bool set_tecu_number(std::uint8_t number, bool save = true);
+
 	/**
 	 * @brief Get the configured language code
 	 * @return The language code (default "en")
@@ -217,6 +229,7 @@ private:
 	bool announceTcGeo = DEFAULT_ANNOUNCE_TC_GEO;
 	std::uint8_t tcVersion = DEFAULT_TC_VERSION;
 	std::uint8_t tcNumber = DEFAULT_TC_NUMBER;
+	std::uint8_t tecuNumber = 0; ///< 0 = automatic
 	std::string languageCode = DEFAULT_LANGUAGE_CODE;
 	std::string countryCode = DEFAULT_COUNTRY_CODE;
 };

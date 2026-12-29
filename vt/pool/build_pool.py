@@ -463,18 +463,19 @@ def build():
 
     SetScOnConnect = new('SetScOnConnect', boolean, 40, F_VALUE, 0); SetScOnField = new('SetScOnField', boolean, 40, F_VALUE, 0)
     SetTecu = new('SetTecu', boolean, 40, F_VALUE, 0); SetNmea = new('SetNmea', boolean, 40, F_VALUE, 0)
-    SetTecuDetail = out('SetTecuDetail', 392, 14, F_LABEL)
+    SetTecuDetail = out('SetTecuDetail', 296, 14, F_LABEL)
     SetAbout1 = out('SetAbout1', 448, 20, F_VALUE); SetAbout2 = out('SetAbout2', 448, 14, F_LABEL)
     # Item 0 is automatic and item n is number n, so the list's value is the setting itself
     number_items = [label(92, 20, F_VALUE, 'Auto' if n == 0 else str(n), 1) for n in range(33)]
+    SetTecuNumber = new('SetTecuNumber', ilist, 92, 20, number_items)
     SetTcNumber = new('SetTcNumber', ilist, 92, 20, number_items); SetTcNumberDetail = out('SetTcNumberDetail', 296, 14, F_LABEL)
     settings = hdr('Settings'); y = 52
     def group(title):
         nonlocal y
         settings.append((label(448, 14, F_GROUP, title), 16, y)); y += 18
-    def setting(title, box, detail=None):
+    def setting(title, box, detail=None, w=392):
         nonlocal y
-        settings.extend([(label(392, 20, F_VALUE, title), 16, y + 5), (box, 424, y + 2)])
+        settings.extend([(label(w, 20, F_VALUE, title), 16, y + 5), (box, 424, y + 2)])
         if detail: settings.append((detail, 16, y + 27))
         y += 46; settings.append((SEP, 16, y - 1))
     def number_list(box):  # An Input List has no frame of its own
@@ -486,7 +487,8 @@ def build():
     setting('Section control on connect', SetScOnConnect, label(392, 14, F_LABEL, 'When an implement connects'))
     setting('Section control on field', SetScOnField, label(392, 14, F_LABEL, 'When AgOpenGPS opens a field'))
     y += 8; group('Send to the implement')
-    setting('Speed (Tractor ECU)', SetTecu, SetTecuDetail)
+    number_list(SetTecuNumber)
+    setting('Speed (Tractor ECU)', SetTecu, SetTecuDetail, 296)
     setting('GPS course and speed (NMEA 2000)', SetNmea, label(392, 14, F_LABEL, 'Needs the Tractor ECU'))
     y += 8; group('About')
     settings += [(SetAbout1, 16, y + 2), (SetAbout2, 16, y + 24),
@@ -604,7 +606,7 @@ BoomRows BoomLabel0 BoomGap0 BoomSep0 BoomCell0 SectionsHidden
 SectionsNumber0 DeveloperTapLayer TapButton0 HeaderBar FillDeveloper SetHint EventDot0 EventTime0 EventTitle0 EventDetail0 EventActive0
 DevicesTitle DevDot0 DevPicture0 DevName0 DevLineA0 DevLineB0 DevSeparator0 PicTractor PicTaskController PicTerminal
 PicSeeder PicSprayer PicSpreader PicCultivator PicImplement
-SetTcNumber SetTcNumberDetail SetScOnConnect SetScOnField SetTecu SetTecuDetail SetNmea SetAbout1 SetAbout2 DeveloperGroup TestSpeed AlarmText
+SetTcNumber SetTcNumberDetail SetScOnConnect SetScOnField SetTecu SetTecuNumber SetTecuDetail SetNmea SetAbout1 SetAbout2 DeveloperGroup TestSpeed AlarmText
 MaskRate SoftKeyMaskRate RateElement0 RateType0 RateSource0 RateNow0 RateElementButton0 RateSourceButton0 RateRow0 RatePrev RateNext RatePageText RatePaging RateAskAgain RateAskAgainGroup RateWarning
 MaskTask KeyTask TaskTitle TaskField TaskState TaskStarted TaskImplement TaskTotal0 TaskValue0 TaskTotalRow0 TaskFinish TaskFinishText TaskFinishGroup
 TaskImport TaskImportText TaskImportStatus FontButtonOff FontButtonOn'''.split()
