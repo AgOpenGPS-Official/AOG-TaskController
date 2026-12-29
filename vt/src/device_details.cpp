@@ -9,15 +9,25 @@ std::vector<DetailLine> name_details(const DeviceName &name)
 {
 	char hex[17];
 	std::snprintf(hex, sizeof(hex), "%016llX", static_cast<unsigned long long>(name.fullName));
+	const std::string maker = manufacturer_name(name.manufacturer);
 	return {
 		{ "Address", std::to_string(name.address) + (name.canChangeAddress ? ", can change" : ", fixed") },
-		{ "Maker", "number " + std::to_string(name.manufacturer) },
+		{ "Maker", maker.empty() ? "number " + std::to_string(name.manufacturer) : maker + " (" + std::to_string(name.manufacturer) + ")" },
 		{ "Function", std::to_string(name.functionCode) + ", instance " + std::to_string(name.functionInstance) },
 		{ "Class", std::string(device_class_name(name.deviceClass)) + " (" + std::to_string(name.deviceClass) + "), instance " + std::to_string(name.deviceClassInstance) },
 		{ "Group", std::to_string(name.industryGroup) + (2 == name.industryGroup ? ", agriculture" : "") },
 		{ "Identity", std::to_string(name.identity) + ", ECU instance " + std::to_string(name.ecuInstance) },
 		{ "NAME", hex },
 	};
+}
+
+std::string details_title(const std::string &name)
+{
+	if ("Other task controller" == name)
+	{
+		return "Other TC";
+	}
+	return "Other virtual terminal" == name ? "Other VT" : name;
 }
 
 std::string track_level_text(int supported, std::optional<std::int32_t> written, bool confirmed)
