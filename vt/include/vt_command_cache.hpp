@@ -40,10 +40,13 @@ public:
 	bool string(std::uint16_t id, const std::string &latin1, std::size_t capacity);
 	bool number(std::uint16_t id, std::uint32_t value);
 	bool attribute(std::uint16_t id, std::uint8_t aid, std::uint32_t value);
+	/// Working Set objects take only Change Background Colour, not Change Attribute
+	bool background(std::uint16_t id, std::uint8_t colour);
 	bool position(std::uint16_t id, std::uint16_t parent, std::int16_t x, std::int16_t y);
 	bool size(std::uint16_t id, std::uint16_t w, std::uint16_t h);
 	bool shown(std::uint16_t id, bool visible);
 	bool active_mask(std::uint16_t mask);
+	bool soft_key_mask(std::uint16_t dataMask, std::uint16_t softKeyMask);
 
 	/// Records a value the VT already shows without sending it
 	void remember_number(std::uint16_t id, std::uint32_t value);
@@ -57,8 +60,10 @@ private:
 	std::map<std::uint16_t, std::string> strings;
 	std::map<std::uint16_t, std::uint32_t> numbers;
 	std::map<std::uint32_t, std::uint32_t> attributes; ///< Key: id << 8 | attribute id
+	std::map<std::uint16_t, std::uint8_t> backgrounds;
 	std::map<std::uint32_t, std::uint32_t> positions; ///< Key: id << 16 | parent, value: x << 16 | y
 	std::map<std::uint16_t, std::uint32_t> sizes; ///< Value: width << 16 | height
 	std::map<std::uint16_t, bool> visibility;
+	std::map<std::uint16_t, std::uint16_t> softKeyMasks; ///< Key: data mask
 	std::uint16_t activeMask = 0; ///< 0 = not sent yet
 };

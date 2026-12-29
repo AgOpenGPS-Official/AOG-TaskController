@@ -37,4 +37,4 @@ jobs:
         run: cmake --build build --config Release --target aog_tc_tests
 
       - name: Validate object pool and run tests
-        run: ctest --test-dir build --output-on-failure
+        run: ctest --test-dir build --output-on-failure -j 4

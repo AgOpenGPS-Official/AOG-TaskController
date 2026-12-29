@@ -90,6 +90,22 @@ Facilities merge_facilities(const Facilities &a, const Facilities &b);
 /// @brief The J1939 PGN of a 29-bit CAN identifier (PDU1 destination address removed)
 std::uint32_t pgn_from_can_identifier(std::uint32_t identifier);
 
+/// The role and NAME function instance our TECU claims
+struct TecuClaim
+{
+	bool primary = false; ///< Function instance 0 at address 240
+	std::uint8_t functionInstance = 0;
+	bool numberTaken = false; ///< The set number belongs to another Tractor ECU, so it was picked automatically
+};
+
+/// @brief Decide what our TECU claims at startup.
+/// @param number The tecuNumber setting: function instance + 1, or 0 for automatic
+/// @param tecuEnabled Only counts for automatic: whether AOG may be the primary
+/// @param otherInstances Function instances of the other Tractor ECUs on the bus
+/// @returns Automatic: the primary when enabled and alone, else a secondary above every other instance.
+/// A set number is used as it is, unless another Tractor ECU has it.
+TecuClaim choose_tecu_claim(std::uint8_t number, bool tecuEnabled, const std::vector<std::uint8_t> &otherInstances);
+
 /// Another Tractor ECU on the bus
 struct OtherTecu
 {

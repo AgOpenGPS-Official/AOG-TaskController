@@ -7,6 +7,7 @@
  * @copyright 2025 Daan Steenbergen
  */
 #include "settings.hpp"
+#include "config_file.hpp"
 #include "logging_utils.hpp"
 
 #include <cstdlib>
@@ -72,6 +73,7 @@ bool Settings::load()
 	vtEnabled = loadBoolean("vtEnabled", DEFAULT_VT_ENABLED);
 	sectionControlOnConnect = loadBoolean("sectionControlOnConnect", DEFAULT_SECTION_CONTROL_ON_CONNECT);
 	sectionControlOnFieldOpen = loadBoolean("sectionControlOnFieldOpen", DEFAULT_SECTION_CONTROL_ON_FIELD_OPEN);
+	announceTcGeo = loadBoolean("announceTcGeo", DEFAULT_ANNOUNCE_TC_GEO);
 
 	if (data.contains("tcVersion"))
 	{
@@ -97,6 +99,42 @@ bool Settings::load()
 	else
 	{
 		tcVersion = DEFAULT_TC_VERSION; // Key not found, use default
+	}
+
+	tecuNumber = 0;
+	if (data.contains("tecuNumber"))
+	{
+		const auto &value = data["tecuNumber"];
+		const int number = value.is_number_integer() ? value.get<int>() : -1;
+		if (number >= 0 && number <= MAX_TECU_NUMBER)
+		{
+			tecuNumber = static_cast<std::uint8_t>(number);
+		}
+		else
+		{
+			std::cout << "[" << get_timestamp() << "] Invalid tecuNumber " << value.dump() << " (1-" << static_cast<int>(MAX_TECU_NUMBER) << ", or 0 for automatic), using automatic" << std::endl;
+		}
+	}
+
+	tcNumber = DEFAULT_TC_NUMBER;
+	if (data.contains("tcNumber"))
+	{
+		try
+		{
+			int number = data["tcNumber"].get<int>();
+			if (number >= TC_NUMBER_AUTOMATIC && number <= MAX_TC_NUMBER)
+			{
+				tcNumber = static_cast<std::uint8_t>(number);
+			}
+			else
+			{
+				std::cout << "[" << get_timestamp() << "] Invalid tcNumber " << number << " (1-" << static_cast<int>(MAX_TC_NUMBER) << ", or 0 for automatic), using default " << static_cast<int>(DEFAULT_TC_NUMBER) << std::endl;
+			}
+		}
+		catch (const nlohmann::json::exception &e)
+		{
+			std::cout << "[" << get_timestamp() << "] Error parsing 'tcNumber': " << e.what() << std::endl;
+		}
 	}
 
 	if (data.contains("languageCode"))
@@ -147,53 +185,14 @@ bool Settings::save() const
 	data["vtEnabled"] = vtEnabled;
 	data["sectionControlOnConnect"] = sectionControlOnConnect;
 	data["sectionControlOnFieldOpen"] = sectionControlOnFieldOpen;
+	data["announceTcGeo"] = announceTcGeo;
 	data["tcVersion"] = tcVersion;
+	data["tcNumber"] = tcNumber;
+	data["tecuNumber"] = tecuNumber;
 	data["languageCode"] = languageCode;
 	data["countryCode"] = countryCode;
 
-	const std::filesystem::path settingsPath(get_filename_path("settings.json"));
-	std::filesystem::path temporaryPath = settingsPath;
-	temporaryPath += ".tmp";
-
-	std::ofstream file(temporaryPath, std::ios::out | std::ios::trunc);
-	if (!file.is_open())
-	{
-		return false;
-	}
-
-	file << data.dump(4); // Pretty print
-	file.flush();
-	const bool writeSucceeded = file.good();
-	file.close();
-	if (!writeSucceeded || file.fail())
-	{
-		std::error_code cleanupError;
-		std::filesystem::remove(temporaryPath, cleanupError);
-		return false;
-	}
-
-#if defined(_WIN32)
-	if (!MoveFileExW(
-	      temporaryPath.c_str(),
-	      settingsPath.c_str(),
-	      MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
-	{
-		std::error_code cleanupError;
-		std::filesystem::remove(temporaryPath, cleanupError);
-		return false;
-	}
-#else
-	std::error_code renameError;
-	std::filesystem::rename(temporaryPath, settingsPath, renameError);
-	if (renameError)
-	{
-		std::error_code cleanupError;
-		std::filesystem::remove(temporaryPath, cleanupError);
-		return false;
-	}
-#endif
-
-	return true;
+	return config_file::write(get_filename_path("settings.json"), data.dump(4));
 }
 
 std::array<std::uint8_t, 3> Settings::get_subnet() const
@@ -276,6 +275,17 @@ bool Settings::set_section_control_on_connect(bool enabled, bool save)
 	return set_boolean(sectionControlOnConnect, enabled, save);
 }
 
+bool Settings::is_announce_tc_geo() const
+{
+	std::scoped_lock lock(settingsMutex);
+	return announceTcGeo;
+}
+
+bool Settings::set_announce_tc_geo(bool enabled, bool save)
+{
+	return set_boolean(announceTcGeo, enabled, save);
+}
+
 bool Settings::is_section_control_on_field_open() const
 {
 	std::scoped_lock lock(settingsMutex);
@@ -323,6 +333,61 @@ bool Settings::set_tc_version(std::uint8_t version, bool save)
 	return true;
 }
 
+std::uint8_t Settings::get_tc_number() const
+{
+	std::scoped_lock lock(settingsMutex);
+	return tcNumber;
+}
+
+bool Settings::is_tc_number_automatic() const
+{
+	return TC_NUMBER_AUTOMATIC == get_tc_number();
+}
+
+bool Settings::set_tc_number(std::uint8_t number, bool save)
+{
+	std::scoped_lock lock(settingsMutex);
+	const std::uint8_t previousNumber = tcNumber;
+	if (number > MAX_TC_NUMBER)
+	{
+		std::cout << "[" << get_timestamp() << "] Invalid TC number " << static_cast<int>(number) << " (1-" << static_cast<int>(MAX_TC_NUMBER) << ", or 0 for automatic), using default " << static_cast<int>(DEFAULT_TC_NUMBER) << std::endl;
+		tcNumber = DEFAULT_TC_NUMBER;
+	}
+	else
+	{
+		tcNumber = number;
+	}
+	if (!save || this->save())
+	{
+		return true;
+	}
+	tcNumber = previousNumber;
+	return false;
+}
+
+std::uint8_t Settings::get_tecu_number() const
+{
+	std::scoped_lock lock(settingsMutex);
+	return tecuNumber;
+}
+
+bool Settings::set_tecu_number(std::uint8_t number, bool save)
+{
+	std::scoped_lock lock(settingsMutex);
+	if (number > MAX_TECU_NUMBER)
+	{
+		return false;
+	}
+	const std::uint8_t previousNumber = tecuNumber;
+	tecuNumber = number;
+	if (!save || this->save())
+	{
+		return true;
+	}
+	tecuNumber = previousNumber;
+	return false;
+}
+
 std::string Settings::get_language_code() const
 {
 	std::scoped_lock lock(settingsMutex);
@@ -362,6 +427,19 @@ namespace
 	std::filesystem::path get_base_config_dir()
 	{
 #if defined(_WIN32)
+		// XDG_CONFIG_HOME, when set, wins here too, so the tests get a folder of
+		// their own instead of the developer's (Windows itself never sets it).
+		char *xdg = nullptr;
+		std::size_t xdgLength = 0;
+		if ((_dupenv_s(&xdg, &xdgLength, "XDG_CONFIG_HOME") == 0) && (xdg != nullptr))
+		{
+			const std::filesystem::path xdgPath(xdg);
+			free(xdg);
+			if (!xdgPath.empty())
+			{
+				return xdgPath / PROJECT_NAME;
+			}
+		}
 		// Use the same call the original Windows build linked against, so we
 		// don't take a new ole32 dependency. CSIDL_APPDATA == FOLDERID_RoamingAppData.
 		char path[MAX_PATH] = { 0 };

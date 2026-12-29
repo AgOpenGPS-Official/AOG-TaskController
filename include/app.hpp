@@ -9,6 +9,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <boost/asio.hpp>
 #include <cstdint>
 #include <map>
@@ -16,6 +17,7 @@
 #include <mutex>
 #include <optional>
 #include <set>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -26,8 +28,12 @@
 #include "isobus/isobus/isobus_virtual_terminal_client.hpp"
 #include "isobus/isobus/nmea2000_message_interface.hpp"
 
+#include "developer_mode.hpp"
 #include "distance_counter.hpp"
+#include "field_registry.hpp"
+#include "guidance_track_context.hpp"
 #include "logging_utils.hpp"
+#include "office_import.hpp"
 #include "section_demand.hpp"
 #include "settings.hpp"
 #include "task_controller.hpp"
@@ -46,7 +52,7 @@ static constexpr std::uint8_t PREFERRED_TC_ADDRESS = isobus::preferred_addresses
 class Application
 {
 public:
-	Application(std::shared_ptr<isobus::CANHardwarePlugin> canDriver, bool simulate);
+	explicit Application(std::shared_ptr<isobus::CANHardwarePlugin> canDriver);
 
 	bool initialize();
 	bool update();
@@ -58,6 +64,7 @@ private:
 		std::string displayName = "No implement";
 		std::uint8_t sections = 0;
 		std::int32_t widthMm = 0;
+		std::int32_t defaultWidthMm = 0; ///< DDI 68 of the device element, 0 = not known
 	};
 
 	struct ImplementSnapshot : ImplementDetails
@@ -78,6 +85,10 @@ private:
 	void log_section_demand();
 	/// @brief Warns about implements working while AOG asks for none of their sections. Call every second.
 	void check_section_demand();
+	/// @brief Lists the interrupted task as an active event while there is one. Call every second.
+	void check_interrupted_task();
+	/// @brief Looks for a folder to import and adds an event when one appears. Call every second.
+	void check_office_import();
 
 	bool setup_can_hardware();
 	bool setup_control_functions();
@@ -103,12 +114,25 @@ private:
 	void create_speed_messages_interface(const TecuMessagePlan &plan);
 	void setup_udp_connections();
 	void set_tecu_speed(std::int32_t value);
+	void enter_developer_mode();
+	void leave_developer_mode(const std::string &reason);
+	/// @brief Gives the TC the developer mode demand, so it counts as current
+	void feed_developer_demand();
+	void update_developer_mode();
 
 	void setup_vt_client();
+	void queue_vt_soft_key(const isobus::VirtualTerminalClient::VTKeyEvent &event);
 	void update_vt_client();
 	void process_vt_events();
 	void handle_vt_soft_key(std::uint16_t objectID);
 	void handle_vt_numeric_value(std::uint16_t objectID, std::uint32_t value);
+	/// @brief Moves the source of a rate page row to the next choice of the cycle
+	/// @param row the row as the operator saw it, 0 to RATE_ROWS_PER_PAGE - 1
+	void change_rate_source(std::size_t row);
+	/// @brief Finishes the task the page last showed, or keeps it open when it already was finished; logs it and adds an event
+	void toggle_shown_task_finished();
+	/// @brief Takes in the office file from the import folder, unless a field is open; logs how it went and adds an event
+	void import_office_file();
 	void try_start_vt_client();
 	void handle_vt_disconnected();
 	void log_vt_capabilities();
@@ -119,7 +143,8 @@ private:
 	/// @brief Collects what compute_ui_status() needs, and feeds the section mismatch timers
 	/// @param implement the shown implement, nullptr when none
 	/// @param implementName its NAME
-	UiInputs gather_ui_inputs(ClientState *implement, std::uint64_t implementName);
+	/// @param otherSectionsOn the sections that report on at the other implements, those with section control on
+	UiInputs gather_ui_inputs(ClientState *implement, std::uint64_t implementName, std::uint32_t otherSectionsOn);
 	/// @brief Brings every VT page up to date, then makes sure the right mask is showing
 	/// @param full true on the first run after the VT connects
 	void update_vt_pages(bool full);
@@ -133,8 +158,15 @@ private:
 	/// @brief Positions and sizes the bars for the given section count
 	/// @param sections the number of sections to lay out, at most 64
 	void layout_vt_bars(std::uint8_t sections);
+	/// @brief Draws one row per boom on the Sections page when sectionsBoomRows
+	void update_vt_boom_rows(const BoomRowsLayout &layout, const std::vector<SectionView> &views);
 	void update_vt_events();
-	void update_vt_devices(ClientState *implement, const std::shared_ptr<isobus::ControlFunction> &implementCF);
+	/// @brief Sends the rows, warning and paging of the rate page, and remembers the rows sent
+	void update_vt_rate();
+	/// @brief Sends the texts of the task page, and remembers the task they show
+	void update_vt_task();
+	/// @param clients the snapshot update_vt_pages() took, which implement points into
+	void update_vt_devices(const UiStatus &status, std::map<std::shared_ptr<isobus::ControlFunction>, ClientState> &clients, const ClientState *implement);
 	void update_vt_settings();
 
 	void send_hardware_message(const std::string &text, std::uint8_t duration, std::uint8_t color);
@@ -142,6 +174,10 @@ private:
 
 	static constexpr std::uint8_t HW_MSG_ALERT = 0;
 	static constexpr std::uint8_t HW_MSG_INFO = 1;
+
+	bool is_aog_connected() const;
+	/// @returns false also when AOG has gone silent, as it may have crashed with the field open
+	bool is_field_open() const;
 
 	std::shared_ptr<Settings> settings = std::make_shared<Settings>();
 	boost::asio::io_context ioContext = boost::asio::io_context();
@@ -151,6 +187,9 @@ private:
 	std::shared_ptr<MyTCServer> tcServer;
 	std::shared_ptr<isobus::InternalControlFunction> tcCF = nullptr;
 	std::shared_ptr<isobus::InternalControlFunction> tecuCF = nullptr;
+	std::uint8_t tecuNumberAtStart = 0; ///< The tecuNumber and tecuEnabled settings this run started with
+	bool tecuEnabledAtStart = false;
+	std::uint8_t tcNumberAtStart = 0; ///< The tcNumber setting this run started with; a later change needs a restart
 	std::unique_ptr<isobus::SpeedMessagesInterface> speedMessagesInterface;
 	std::unique_ptr<isobus::NMEA2000MessageInterface> nmea2000MessageInterface;
 	std::unique_ptr<TractorFacilities> tractorFacilities;
@@ -168,6 +207,12 @@ private:
 	/// Only the latest value of each config object is kept, so a burst of events can't push out a config edit.
 	std::mutex vtEventsMutex;
 	std::vector<std::uint16_t> pendingVtKeys; ///< Every press is kept, so a navigation key can't push out an All off
+	struct SettingsKeyEvent
+	{
+		DeveloperMode::KeyActivation activation;
+		std::uint32_t ms;
+	};
+	std::vector<SettingsKeyEvent> pendingSettingsKey; ///< Timestamped in the listener, so a late main loop can't stretch a hold
 	std::map<std::uint16_t, std::uint32_t> pendingVtValues; ///< Latest value per config object
 	std::uint8_t nmea2000SequenceIdentifier = 0;
 	std::uint32_t lastJ1939SpeedTransmit = 0;
@@ -176,13 +221,72 @@ private:
 	TcQuietPeriod tcQuiet;
 	std::int32_t lastSpeedValue = 0;
 	std::optional<std::int32_t> lastXteValue; ///< nullopt until AOG sent one
-	std::int32_t testSpeedMmPerS = 0; ///< Shown instead of AOG's speed while above 0
-	bool simulate; ///< Shows the test speed and section taps on the VT; set before the VT client starts and never changes
+	DeveloperMode developerMode;
+	std::int32_t aogSpeedMmPerS = 0; ///< AOG's last speed, also while developer mode ignores it
+	bool aogSectionControlOn = false; ///< What AOG last asked for, restored when developer mode ends
+	bool interruptedListed = false; ///< The interrupted task is an active event
+	OfficeImport officeImport;
+	bool officeFolderReady = false; ///< There is a folder to import
+	std::string officeImportResult; ///< How the last import went, until a folder comes or goes
+	std::string developerRefusal; ///< Shown as the Settings hint, empty: none
+	std::uint32_t lastDeveloperFeedMs = 0;
 	std::uint8_t gnssFixQuality = 0; ///< AOG fix quality (NMEA 2000 GNSS Method): 0=invalid, 1=GPS, 2=DGPS, 3=PPS, 4=RTK Fix, 5=Float, 6=Estimated, 7=Manual, 8=Simulated
 	std::uint32_t lastGnssQualityMs = 0; ///< Timestamp of last PGN 0xD6 fix-quality update (0 = never received)
 	static constexpr std::uint32_t GNSS_QUALITY_TIMEOUT_MS = 2000; ///< No PGN 0xD6 for this long = fix quality unknown
+	static constexpr std::uint32_t AOG_CONNECTION_TIMEOUT_MS = 3000; ///< No AOG packet for this long = disconnected
+
+	// Guidance track context — real data from AOG PGN 0xF4, as AOG reported it: the reference line ID is
+	// AOG's own, scoped to the open field only when it is sent (see scoped_track_context()).
+	GuidanceTrackProvider trackProvider;
+	GuidanceTrackContext currentTrackContext;
+	bool aogWasConnectedForTrack = false; ///< Edge-detection for AOG connect/disconnect transitions
+	/// @brief currentTrackContext with the open field's index folded into the upper 16 bits of DDI 508,
+	/// invalid while no field is open
+	GuidanceTrackContext scoped_track_context() const;
+	/// AOG's last line deviation in mm (DDI 513 via PGN 0xF2), unset when AOG has no distance to the line.
+	/// AOG sends it only on change, so the last value stays current while AOG is connected.
+	std::optional<std::int32_t> lineDeviationMm;
+
+	// Field identity — from AOG PGN 0xF3. Folded into the upper 16 bits of DDI 508
+	// (see the PGN 0xF4 handling in setup_udp_connections()) so a track's guidance reference
+	// line ID is unique across fields, not just within whichever field AOG currently has open.
+	FieldRegistry fieldRegistry;
+	std::string openFieldName; ///< Last field name AOG reported, empty while no field is open
+	std::uint16_t currentFieldIndex = 0;
+
 	DistanceCounter distanceCounter;
 	std::uint32_t lastAogPacketMs = 0;
+	static constexpr std::uint8_t RATE_CONTROLLER_SOURCE = 0x70; ///< AgIO-framing source of RateController's 0xF2 / 0xF4 (AOG's own 0xF4 comes from 0x7F)
+	std::optional<udp::endpoint> rateControllerEndpoint; ///< Where RateController's channel info (PGN 0xF4) came from: actuals (0xF5) go back there
+	std::uint32_t lastRateActualsMs = 0; ///< When PGN 0xF5 was last sent
+	/// The VT's Language Command byte 4 (mass bits 0-1, volume 2-3, area 4-5, distance 6-7), 0xFF = none yet;
+	/// set on the CAN thread, sent to RateController in 0xF5 byte 28 so its units follow the VT
+	std::atomic<std::uint8_t> vtUnits{ 0xFF };
+	std::uint8_t vtUnitsLogged = 0xFF;
+	std::uint32_t lastVtUnitsRequestMs = 0;
+	std::uint8_t vtUnitsRequests = 0; ///< Requests sent while the VT's units aren't known, counted to 10
+	static void on_language_command(const isobus::CANMessage &message, void *parent);
+	static void on_tractor_speed(const isobus::CANMessage &message, void *parent);
+	void update_vt_units();
+	std::uint32_t lastRateControllerMs = 0; ///< When RateController's channel info (PGN 0xF4) last came
+	static constexpr std::uint32_t RATE_CONTROLLER_TIMEOUT_MS = 5000; ///< No 0xF4 for this long (RC sends it every 2 s): RC closed, no more 0xF5
+
+	/// @brief Sends each rate channel's actual rate and total to RateController (PGN 0xF5), once a second
+	void send_rate_actuals();
+
+	/// @brief Sends the implement list to RateController (PGN 0xF6, one message per rate element): at once when it
+	/// changed, else every IMPLEMENT_LIST_RESEND_MS
+	void send_implement_list();
+	/// @brief RateController's rate source choice for an element (PGN 0xF7)
+	void on_rate_assignment(std::span<const std::uint8_t> data);
+	std::vector<std::vector<std::uint8_t>> implementRows; ///< The list last sent, each row from byte 4 on
+	std::uint16_t implementListGeneration = 0; ///< Changes whenever a row's content changes
+	std::uint32_t lastImplementListSentMs = 0;
+	std::uint32_t lastImplementListCheckMs = 0; ///< 0 = check at the next update (set after a 0xF7)
+	bool implementListSent = false; ///< The current list has gone to this RC at least once
+	static constexpr std::uint32_t IMPLEMENT_LIST_CHECK_MS = 250;
+	static constexpr std::uint32_t IMPLEMENT_LIST_RESEND_MS = 2000;
+	static constexpr std::size_t IMPLEMENT_TEXT_MAX = 32; ///< Designator and implement name, bytes
 
 	bool tractorFacilitiesSentOnPowerUp = false;
 
@@ -216,7 +320,6 @@ private:
 	/// Set once AOG sent a field name (PGN 0xF3). From then on only a new field name counts as a field opening:
 	/// a gap in PGN 229 (AOG stalling, lost UDP packets) must not override the operator switching section control off.
 	bool aogSendsFieldName = false;
-	std::string openFieldName; ///< Last field name AOG reported, empty while no field is open
 
 	SectionDemand sectionDemand;
 	std::uint32_t vtDisconnectedSinceMs = 0;
@@ -226,11 +329,26 @@ private:
 	bool tecuClaimFailed = false; ///< Stays set for the VT until a later claim succeeds; tecuAddressClaimFailed is cleared once the banner went out
 	std::map<std::uint64_t, ImplementSnapshot> implementSnapshots;
 	std::uint16_t vtDataMask = 0; ///< The data mask to show when no alarm is up
+	std::size_t devicesPage = 0; ///< The Devices page shown, wraps around
+	std::uint64_t sectionsImplement = 0; ///< NAME of the implement the Sections page and Home show, 0 until one with sections connects
+	std::uint64_t pickedImplement = 0; ///< NAME of the implement to go back to when it was away: the one turned to, or the first that connected
+	std::vector<std::uint64_t> sectionsPages; ///< NAMEs of the implements with sections, in page order, as last shown
+	bool sectionsBoomRows = false; ///< The Sections page shows one row per boom instead of the single bar
+	bool barBoomRows = false; ///< sectionsBoomRows when the bars were last laid out
 	std::uint8_t barSections = 0xFF; ///< The section count the bars are laid out for, 0xFF = not laid out
 	std::uint16_t barMask = 0; ///< The data mask whose bar was last brought up to date
 	std::uint32_t lastBarUpdateMs = 0;
 	bool alarmShown = false;
 	bool alarmRaisedThisLoss = false;
+	std::size_t ratePage = 0;
+	std::vector<RateAssignmentRow> rateShown; ///< The rows as last sent, so a press acts on the row the operator saw
+	RateAssignmentRow ratePressed; ///< The row whose hint the operator asked for, ddi 0 when none
+	std::string rateRefusal; ///< Why the last source change was refused, empty when it wasn't
+	std::uint32_t rateRefusedMs = 0;
+	std::size_t taskPage = 0; ///< The Task page shown, wraps around
+	std::optional<ShownTask> taskShown; ///< As last sent, so the button acts on the task the operator saw
+	bool taskShownFinished = false;
+	std::string taskShownField; ///< UTF-8
 	SectionMismatchTracker mismatchTracker;
 	EventList events;
 	bool aogSeen = false;
