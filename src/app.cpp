@@ -25,11 +25,14 @@
 #include "logging_utils.hpp"
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cstring>
 #include <filesystem>
 #include <iomanip>
 #include <iostream>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <span>
 #include <sstream>
@@ -221,6 +224,50 @@ static bool check_tc_address_conflict(const std::shared_ptr<isobus::InternalCont
 	return conflictActive;
 }
 
+// TC function instances claimed on the bus during discovery, one per TC number. Static because the
+// stack can still run a frame listener once after it has been removed.
+static std::array<std::atomic_bool, 32> tcInstancesSeen{};
+
+// Reads the claims straight from the frames. The stack's table isn't enough: its roll-call after our
+// request can mark a CF offline that has just answered, depending on thread timing.
+static void record_tc_claim(const isobus::CANMessageFrame &frame)
+{
+	if ((8 != frame.dataLength) || (static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::AddressClaim) != isobus::CANIdentifier(frame.identifier).get_parameter_group_number()))
+	{
+		return;
+	}
+
+	std::uint64_t rawName = 0;
+	for (std::size_t i = 0; i < 8; i++)
+	{
+		rawName |= static_cast<std::uint64_t>(frame.data[i]) << (8 * i);
+	}
+
+	const isobus::NAME name(rawName);
+	if ((static_cast<std::uint8_t>(isobus::NAME::Function::TaskController) == name.get_function_code()) && (name.get_function_instance() < tcInstancesSeen.size()))
+	{
+		tcInstancesSeen[name.get_function_instance()] = true;
+	}
+}
+
+// Lowest function instance not claimed by a TC during discovery, if there is one.
+static std::optional<std::uint8_t> find_free_tc_function_instance()
+{
+	std::optional<std::uint8_t> freeInstance;
+	for (std::uint8_t instance = 0; instance < tcInstancesSeen.size(); instance++)
+	{
+		if (tcInstancesSeen[instance])
+		{
+			log("TC Discovery") << "Existing Task Controller with function instance " << static_cast<int>(instance) << std::endl;
+		}
+		else if (!freeInstance)
+		{
+			freeInstance = instance;
+		}
+	}
+	return freeInstance;
+}
+
 Application::Application(std::shared_ptr<isobus::CANHardwarePlugin> canDriver) :
   canDriver(canDriver)
 {
@@ -273,9 +320,27 @@ bool Application::setup_can_hardware()
 
 	isobus::CANNetworkManager::CANNetwork.get_configuration().set_number_of_packets_per_cts_message(255);
 
+	// A TC that claimed its address before we started says nothing about its NAME unless asked
+	const bool discoverTcNumbers = settings->is_tc_number_automatic();
+	isobus::EventCallbackHandle tcClaimListener = 0;
+	if (discoverTcNumbers)
+	{
+		tcClaimListener = isobus::CANHardwareInterface::get_can_frame_received_event_dispatcher().add_listener(record_tc_claim);
+	}
+	if (discoverTcNumbers && !isobus::CANNetworkManager::CANNetwork.send_request_for_address_claim(0))
+	{
+		log("TC Discovery") << "Could not request address claims, TCs already on the bus may be missed" << std::endl;
+	}
+
 	// start() runs CANNetwork.update() on the stack's own thread; calling it from here as well would run it on two
-	// threads at once. Waiting is enough for that thread to see the control functions already on the bus.
-	std::this_thread::sleep_for(std::chrono::milliseconds(100));
+	// threads at once. Waiting is enough for that thread to see the control functions already on the bus, and,
+	// with automatic TC numbers, the address claims answering the request above.
+	std::this_thread::sleep_for(std::chrono::milliseconds(discoverTcNumbers ? 1500 : 100));
+
+	if (discoverTcNumbers)
+	{
+		isobus::CANHardwareInterface::get_can_frame_received_event_dispatcher().remove_listener(tcClaimListener);
+	}
 
 	return true;
 }
@@ -291,18 +356,33 @@ bool Application::setup_control_functions()
 	ourNAME.set_device_class(0);
 	ourNAME.set_identity_number(20);
 	ourNAME.set_ecu_instance(0);
-	ourNAME.set_function_instance(0); // TC #1. If you want to change the TC number, change this.
+	ourNAME.set_function_instance(0);
 	ourNAME.set_device_class_instance(0);
 	ourNAME.set_manufacturer_code(1407);
 
 	isobus::NAME tcNAME = ourNAME;
 	tcNAME.set_function_code(static_cast<std::uint8_t>(isobus::NAME::Function::TaskController));
+	// ISO 11783-10: the TC number is the TC's NAME function instance + 1 (TC #1 = instance 0)
+	std::uint8_t tcNumber = settings->get_tc_number();
+	tcNumberAtStart = tcNumber;
+	if (settings->is_tc_number_automatic())
+	{
+		const auto freeInstance = find_free_tc_function_instance();
+		if (!freeInstance)
+		{
+			log("TC Config") << "No free TC number available" << std::endl;
+			return false;
+		}
+		tcNumber = static_cast<std::uint8_t>(*freeInstance + 1);
+		log("TC Config") << "Automatically selected TC number " << static_cast<int>(tcNumber) << std::endl;
+	}
+	tcNAME.set_function_instance(static_cast<std::uint8_t>(tcNumber - 1));
 
 	tecuNameTemplate = ourNAME;
 	tecuNameTemplate.set_function_code(static_cast<std::uint8_t>(isobus::NAME::Function::TractorECU));
 	tecuNameTemplate.set_ecu_instance(0);
 
-	log("Init") << "Creating Task Controller control function..." << std::endl;
+	log("Init") << "Creating Task Controller control function (TC number " << static_cast<int>(tcNumber) << ")..." << std::endl;
 	tcCF = isobus::CANNetworkManager::CANNetwork.create_internal_control_function(tcNAME, 0, isobus::preferred_addresses::IndustryGroup2::TaskController_MappingComputer); // The preferred address for a TC is defined in ISO 11783
 
 	// Wait for TC address claim with bounded wait loop (no async to avoid blocking on destruction)
@@ -444,7 +524,10 @@ void Application::setup_task_controller_server()
 	// any Language Command (AgIsoVirtualTerminal) switches to them. A request is still answered (update_vt_units).
 	languageInterface.set_send_on_address_claim(false);
 	tcServer->initialize();
-	tcServer->load_tasks(std::filesystem::path(Settings::get_filename_path("tasks.json")).parent_path());
+	const auto directory = std::filesystem::path(Settings::get_filename_path("tasks.json")).parent_path();
+	tcServer->load_tasks(directory);
+	officeImport.load(directory);
+	tcServer->set_office_folder(officeImport.get_current_folder());
 	tcServer->set_section_control_on_connect(settings->is_section_control_on_connect());
 	tcServer->start_stale_client_detection();
 	// An implement still connected to a previous run of the TC (a restart takes only a few seconds) would keep
@@ -1345,6 +1428,7 @@ bool Application::update()
 	{
 		check_section_demand();
 		check_interrupted_task();
+		check_office_import();
 		lastSectionDemandCheckMs = isobus::SystemTiming::get_timestamp_ms();
 	}
 
@@ -1377,7 +1461,10 @@ bool Application::update()
 		for (auto &client : tcServer->get_clients())
 		{
 			auto &state = client.second;
-			if (state.get_number_of_sections() > 0)
+			const bool announced = implementSnapshots.find(client.first->get_NAME().get_full_name()) != implementSnapshots.end();
+			// A new implement waits for its geometry answers, so its connect message can name its width. The requests
+			// are queued with the measurement commands; before that, nothing to wait for doesn't mean settled.
+			if (state.get_number_of_sections() > 0 && (announced || (state.are_measurement_commands_sent() && state.is_geometry_settled(isobus::SystemTiming::get_timestamp_ms()))))
 			{
 				const ImplementDetails details = derive_implement_details(state);
 				currentImplementSnapshots[client.first->get_NAME().get_full_name()] = { details, client.first->get_NAME().get_device_class(), client.first->get_address() };
@@ -1731,6 +1818,12 @@ bool Application::is_aog_connected() const
 	return (lastAogPacketMs != 0) && !isobus::SystemTiming::time_expired_ms(lastAogPacketMs, AOG_CONNECTION_TIMEOUT_MS);
 }
 
+bool Application::is_field_open() const
+{
+	// Older AgOpenGPS versions send no field name, only section demand while a field is open
+	return is_aog_connected() && (!openFieldName.empty() || sectionDemand.is_arriving());
+}
+
 void Application::send_rate_actuals()
 {
 	// PGN 0xF5 to RateController, per announced channel (elements 0 when none match) and once after it loses them:
@@ -1836,6 +1929,7 @@ Application::ImplementDetails Application::derive_implement_details(ClientState 
 	// Some implements leave the designators empty (the Kverneland E-COM sim does): fall back to the root
 	// element's designator, then to the device class from the NAME the implement put in its DDOP.
 	std::string name;
+	std::string software;
 	std::uint8_t deviceClass = 0;
 	for (std::uint16_t i = 0; i < pool.size(); i++)
 	{
@@ -1848,6 +1942,7 @@ Application::ImplementDetails Application::derive_implement_details(ClientState 
 		{
 			const auto device = std::static_pointer_cast<isobus::task_controller_object::DeviceObject>(object);
 			deviceClass = isobus::NAME(device->get_iso_name()).get_device_class();
+			software = device->get_software_version();
 			if (!device->get_designator().empty())
 			{
 				name = device->get_designator();
@@ -1863,7 +1958,8 @@ Application::ImplementDetails Application::derive_implement_details(ClientState 
 	}
 	if (name.empty() && pool.size() > 0)
 	{
-		name = device_class_name(deviceClass);
+		// The Kverneland demos name themselves only in the software version ("PWRW_II_ISO_SIM,1.03,2017-2-9")
+		name = implement_name_without_designator(software, deviceClass);
 	}
 	if (!name.empty())
 	{
@@ -1897,6 +1993,56 @@ Application::ImplementDetails Application::derive_implement_details(ClientState 
 			}
 		}
 		details.widthMm = std::max(details.widthMm, boomWidthMillimetres);
+	}
+
+	// Implements that keep their widths as process data (a reversible plough: its sections cover both turn
+	// sides) are only known by request: the device element's actual width (DDI 67) and default width (DDI 68)
+	for (std::uint16_t i = 0; i < pool.size(); i++)
+	{
+		const auto element = std::dynamic_pointer_cast<isobus::task_controller_object::DeviceElementObject>(pool.get_object_by_index(i));
+		if (!element || isobus::task_controller_object::DeviceElementObject::Type::Device != element->get_type())
+		{
+			continue;
+		}
+		const auto actual = state.get_geometry_value(static_cast<std::uint16_t>(isobus::DataDescriptionIndex::ActualWorkingWidth), element->get_element_number());
+		if (0 == details.widthMm && actual && *actual > 0)
+		{
+			details.widthMm = *actual;
+		}
+		const auto defaultWidth = state.get_geometry_value(static_cast<std::uint16_t>(isobus::DataDescriptionIndex::DefaultWorkingWidth), element->get_element_number());
+		if (defaultWidth && *defaultWidth > 0)
+		{
+			details.defaultWidthMm = *defaultWidth;
+		}
+		break;
+	}
+
+	// Others answer only for their sections (a sprayer's boom reports 0): add up the requested section widths
+	// per top-level boom, sub-booms included, like the DDOP widths above
+	if (0 == details.widthMm)
+	{
+		std::map<std::uint16_t, std::int32_t> boomWidths;
+		for (std::uint16_t i = 0; i < pool.size(); i++)
+		{
+			const auto section = std::dynamic_pointer_cast<isobus::task_controller_object::DeviceElementObject>(pool.get_object_by_index(i));
+			if (!section || isobus::task_controller_object::DeviceElementObject::Type::Section != section->get_type())
+			{
+				continue;
+			}
+			const auto width = state.get_geometry_value(static_cast<std::uint16_t>(isobus::DataDescriptionIndex::ActualWorkingWidth), section->get_element_number());
+			if (!width || *width <= 0)
+			{
+				continue;
+			}
+			if (const auto boom = boom_of_section(pool, section))
+			{
+				boomWidths[boom->get_object_id()] += *width;
+			}
+		}
+		for (const auto &boom : boomWidths)
+		{
+			details.widthMm = std::max(details.widthMm, boom.second);
+		}
 	}
 
 	return details;
@@ -2034,6 +2180,27 @@ void Application::check_interrupted_task()
 	}
 	log("Tasks") << "Task \"" << *field << "\" was running when the TC last stopped" << std::endl;
 	add_event({ "", "Task was interrupted", "Open to go on: " + *field, UiColour::Amber, "interrupted", true });
+}
+
+void Application::check_office_import()
+{
+	if (!is_field_open())
+	{
+		officeImport.retry();
+		tcServer->set_office_folder(officeImport.get_current_folder());
+	}
+	const bool ready = officeImport.look();
+	if (ready == officeFolderReady)
+	{
+		return;
+	}
+	officeFolderReady = ready;
+	officeImportResult.clear();
+	if (ready)
+	{
+		log("Tasks") << "Found a TASKDATA folder to import" << std::endl;
+		add_event({ "", "Office file ready", "Press Import on the Task page", UiColour::Grey });
+	}
 }
 
 void Application::send_task_controller_status_message()

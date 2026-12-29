@@ -98,6 +98,41 @@ aog_tc_add_test(
   ${AOG_TC_ROOT}/tasks/include)
 
 aog_tc_add_test(
+  office_file_tests
+  SOURCES
+  office_file_tests.cpp
+  ${AOG_TC_ROOT}/tasks/src/office_file.cpp
+  LIBRARIES
+  Boost::property_tree
+  INCLUDES
+  ${AOG_TC_ROOT}/tasks/include)
+
+aog_tc_add_test(
+  office_import_tests
+  SOURCES
+  office_import_tests.cpp
+  ${AOG_TC_ROOT}/tasks/src/office_import.cpp
+  ${AOG_TC_ROOT}/tasks/src/office_file.cpp
+  ${AOG_TC_ROOT}/src/async_log.cpp
+  LIBRARIES
+  Boost::property_tree
+  Threads::Threads
+  INCLUDES
+  ${AOG_TC_ROOT}/tasks/include)
+
+aog_tc_add_test(
+  office_tasks_tests
+  SOURCES
+  office_tasks_tests.cpp
+  ${AOG_TC_ROOT}/tasks/src/office_tasks.cpp
+  ${AOG_TC_ROOT}/tasks/src/office_file.cpp
+  LIBRARIES
+  ${STACK_LIBS}
+  Boost::property_tree
+  INCLUDES
+  ${AOG_TC_ROOT}/tasks/include)
+
+aog_tc_add_test(
   task_totals_tests
   SOURCES
   task_totals_tests.cpp
@@ -108,6 +143,7 @@ aog_tc_add_test(
   ${AOG_TC_ROOT}/src/async_log.cpp
   LIBRARIES
   ${STACK_LIBS}
+  Boost::property_tree
   Threads::Threads
   nlohmann_json::nlohmann_json
   INCLUDES
@@ -212,6 +248,7 @@ aog_tc_add_test(
   ${AOG_TC_ROOT}/src/async_log.cpp
   LIBRARIES
   ${STACK_LIBS}
+  Boost::property_tree
   isobus::HardwareIntegration
   Threads::Threads
   nlohmann_json::nlohmann_json
@@ -248,6 +285,7 @@ aog_tc_add_test(
   ${AOG_TC_ROOT}/tasks/src/isoxml_export.cpp
   LIBRARIES
   ${STACK_LIBS}
+  Boost::property_tree
   INCLUDES
   ${AOG_TC_ROOT}/tasks/include
   DEFINITIONS

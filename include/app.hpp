@@ -33,6 +33,7 @@
 #include "field_registry.hpp"
 #include "guidance_track_context.hpp"
 #include "logging_utils.hpp"
+#include "office_import.hpp"
 #include "section_demand.hpp"
 #include "settings.hpp"
 #include "task_controller.hpp"
@@ -63,6 +64,7 @@ private:
 		std::string displayName = "No implement";
 		std::uint8_t sections = 0;
 		std::int32_t widthMm = 0;
+		std::int32_t defaultWidthMm = 0; ///< DDI 68 of the device element, 0 = not known
 	};
 
 	struct ImplementSnapshot : ImplementDetails
@@ -85,6 +87,8 @@ private:
 	void check_section_demand();
 	/// @brief Lists the interrupted task as an active event while there is one. Call every second.
 	void check_interrupted_task();
+	/// @brief Looks for a folder to import and adds an event when one appears. Call every second.
+	void check_office_import();
 
 	bool setup_can_hardware();
 	bool setup_control_functions();
@@ -127,6 +131,8 @@ private:
 	void change_rate_source(std::size_t row);
 	/// @brief Finishes the task the page last showed, or keeps it open when it already was finished; logs it and adds an event
 	void toggle_shown_task_finished();
+	/// @brief Takes in the office file from the import folder, unless a field is open; logs how it went and adds an event
+	void import_office_file();
 	void try_start_vt_client();
 	void handle_vt_disconnected();
 	void log_vt_capabilities();
@@ -137,7 +143,8 @@ private:
 	/// @brief Collects what compute_ui_status() needs, and feeds the section mismatch timers
 	/// @param implement the shown implement, nullptr when none
 	/// @param implementName its NAME
-	UiInputs gather_ui_inputs(ClientState *implement, std::uint64_t implementName);
+	/// @param otherSectionsOn the sections that report on at the other implements, those with section control on
+	UiInputs gather_ui_inputs(ClientState *implement, std::uint64_t implementName, std::uint32_t otherSectionsOn);
 	/// @brief Brings every VT page up to date, then makes sure the right mask is showing
 	/// @param full true on the first run after the VT connects
 	void update_vt_pages(bool full);
@@ -151,6 +158,8 @@ private:
 	/// @brief Positions and sizes the bars for the given section count
 	/// @param sections the number of sections to lay out, at most 64
 	void layout_vt_bars(std::uint8_t sections);
+	/// @brief Draws one row per boom on the Sections page when sectionsBoomRows
+	void update_vt_boom_rows(const BoomRowsLayout &layout, const std::vector<SectionView> &views);
 	void update_vt_events();
 	/// @brief Sends the rows, warning and paging of the rate page, and remembers the rows sent
 	void update_vt_rate();
@@ -167,6 +176,8 @@ private:
 	static constexpr std::uint8_t HW_MSG_INFO = 1;
 
 	bool is_aog_connected() const;
+	/// @returns false also when AOG has gone silent, as it may have crashed with the field open
+	bool is_field_open() const;
 
 	std::shared_ptr<Settings> settings = std::make_shared<Settings>();
 	boost::asio::io_context ioContext = boost::asio::io_context();
@@ -176,6 +187,7 @@ private:
 	std::shared_ptr<MyTCServer> tcServer;
 	std::shared_ptr<isobus::InternalControlFunction> tcCF = nullptr;
 	std::shared_ptr<isobus::InternalControlFunction> tecuCF = nullptr;
+	std::uint8_t tcNumberAtStart = 0; ///< The tcNumber setting this run started with; a later change needs a restart
 	std::unique_ptr<isobus::SpeedMessagesInterface> speedMessagesInterface;
 	std::unique_ptr<isobus::NMEA2000MessageInterface> nmea2000MessageInterface;
 	std::unique_ptr<TractorFacilities> tractorFacilities;
@@ -211,6 +223,9 @@ private:
 	std::int32_t aogSpeedMmPerS = 0; ///< AOG's last speed, also while developer mode ignores it
 	bool aogSectionControlOn = false; ///< What AOG last asked for, restored when developer mode ends
 	bool interruptedListed = false; ///< The interrupted task is an active event
+	OfficeImport officeImport;
+	bool officeFolderReady = false; ///< There is a folder to import
+	std::string officeImportResult; ///< How the last import went, until a folder comes or goes
 	std::string developerRefusal; ///< Shown as the Settings hint, empty: none
 	std::uint32_t lastDeveloperFeedMs = 0;
 	std::uint8_t gnssFixQuality = 0; ///< AOG fix quality (NMEA 2000 GNSS Method): 0=invalid, 1=GPS, 2=DGPS, 3=PPS, 4=RTK Fix, 5=Float, 6=Estimated, 7=Manual, 8=Simulated
@@ -313,6 +328,11 @@ private:
 	std::map<std::uint64_t, ImplementSnapshot> implementSnapshots;
 	std::uint16_t vtDataMask = 0; ///< The data mask to show when no alarm is up
 	std::size_t devicesPage = 0; ///< The Devices page shown, wraps around
+	std::uint64_t sectionsImplement = 0; ///< NAME of the implement the Sections page and Home show, 0 until one with sections connects
+	std::uint64_t pickedImplement = 0; ///< NAME of the implement to go back to when it was away: the one turned to, or the first that connected
+	std::vector<std::uint64_t> sectionsPages; ///< NAMEs of the implements with sections, in page order, as last shown
+	bool sectionsBoomRows = false; ///< The Sections page shows one row per boom instead of the single bar
+	bool barBoomRows = false; ///< sectionsBoomRows when the bars were last laid out
 	std::uint8_t barSections = 0xFF; ///< The section count the bars are laid out for, 0xFF = not laid out
 	std::uint16_t barMask = 0; ///< The data mask whose bar was last brought up to date
 	std::uint32_t lastBarUpdateMs = 0;
