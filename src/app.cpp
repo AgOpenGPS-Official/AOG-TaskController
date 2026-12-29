@@ -364,6 +364,7 @@ bool Application::setup_control_functions()
 	tcNAME.set_function_code(static_cast<std::uint8_t>(isobus::NAME::Function::TaskController));
 	// ISO 11783-10: the TC number is the TC's NAME function instance + 1 (TC #1 = instance 0)
 	std::uint8_t tcNumber = settings->get_tc_number();
+	tcNumberAtStart = tcNumber;
 	if (settings->is_tc_number_automatic())
 	{
 		const auto freeInstance = find_free_tc_function_instance();

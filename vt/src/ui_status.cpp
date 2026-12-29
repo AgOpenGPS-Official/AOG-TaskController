@@ -781,6 +781,16 @@ std::size_t device_page_count(std::size_t rows)
 	return std::max<std::size_t>(1, (rows + DEVICE_ROWS_PER_PAGE - 1) / DEVICE_ROWS_PER_PAGE);
 }
 
+std::string bus_number_text(std::uint8_t setting, std::uint8_t settingAtStart, std::uint8_t inUse)
+{
+	const std::string number = std::to_string(inUse);
+	if (setting != settingAtStart)
+	{
+		return "Number " + number + " is used until a restart";
+	}
+	return 0 == setting ? "Picked number " + number : "In use";
+}
+
 std::string devices_title(std::size_t page, std::size_t pages)
 {
 	return pages > 1 ? "Devices " + std::to_string(page + 1) + "/" + std::to_string(pages) : "Devices";

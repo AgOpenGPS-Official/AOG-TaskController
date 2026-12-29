@@ -329,7 +329,7 @@ void Application::setup_vt_client()
 		}
 	});
 	vtClient->get_vt_change_numeric_value_event_dispatcher().add_listener([this](const isobus::VirtualTerminalClient::VTChangeNumericValueEvent &event) {
-		if (SetNmea == event.objectID || SetTecu == event.objectID || SetScOnConnect == event.objectID || SetScOnField == event.objectID || TestSpeed == event.objectID)
+		if (SetNmea == event.objectID || SetTecu == event.objectID || SetScOnConnect == event.objectID || SetScOnField == event.objectID || SetTcNumber == event.objectID || TestSpeed == event.objectID)
 		{
 			const std::lock_guard<std::mutex> lock(vtEventsMutex);
 			pendingVtValues[event.objectID] = event.value;
@@ -549,6 +549,18 @@ void Application::handle_vt_numeric_value(std::uint16_t objectID, std::uint32_t 
 			log("VT") << "Developer mode: test speed " << speedMmPerS << " mm/s" << std::endl;
 			vtCommands->remember_number(TestSpeed, value);
 		}
+		return;
+	}
+	if (SetTcNumber == objectID)
+	{
+		// The list's item index is the setting: 0 is automatic. A VT reports 255 when no item is chosen.
+		if (value <= Settings::MAX_TC_NUMBER)
+		{
+			const bool saved = settings->set_tc_number(static_cast<std::uint8_t>(value));
+			log("VT") << (saved ? "Saved" : "Failed to save") << " TC number " << value << (0 == value ? " (automatic)" : "") << ", used after a restart" << std::endl;
+		}
+		vtCommands->remember_number(SetTcNumber, value);
+		vtCommands->number(SetTcNumber, settings->get_tc_number());
 		return;
 	}
 	const bool enabled = (value != 0);
@@ -1572,6 +1584,8 @@ void Application::update_vt_devices(const UiStatus &status, ClientMap &clients, 
 
 void Application::update_vt_settings()
 {
+	vtCommands->number(SetTcNumber, settings->get_tc_number());
+	vtCommands->string(SetTcNumberDetail, bus_number_text(settings->get_tc_number(), tcNumberAtStart, static_cast<std::uint8_t>(tcCF->get_NAME().get_function_instance() + 1)), SetTcNumberDetail_LEN);
 	vtCommands->number(SetScOnConnect, settings->is_section_control_on_connect());
 	vtCommands->number(SetScOnField, settings->is_section_control_on_field_open());
 	vtCommands->number(SetTecu, settings->is_tecu_enabled());

@@ -331,6 +331,7 @@ bool Settings::is_tc_number_automatic() const
 bool Settings::set_tc_number(std::uint8_t number, bool save)
 {
 	std::scoped_lock lock(settingsMutex);
+	const std::uint8_t previousNumber = tcNumber;
 	if (number > MAX_TC_NUMBER)
 	{
 		std::cout << "[" << get_timestamp() << "] Invalid TC number " << static_cast<int>(number) << " (1-" << static_cast<int>(MAX_TC_NUMBER) << ", or 0 for automatic), using default " << static_cast<int>(DEFAULT_TC_NUMBER) << std::endl;
@@ -340,11 +341,12 @@ bool Settings::set_tc_number(std::uint8_t number, bool save)
 	{
 		tcNumber = number;
 	}
-	if (save)
+	if (!save || this->save())
 	{
-		return this->save();
+		return true;
 	}
-	return true;
+	tcNumber = previousNumber;
+	return false;
 }
 
 std::string Settings::get_language_code() const
