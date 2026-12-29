@@ -705,11 +705,18 @@ std::vector<DeviceRow> device_rows(const DevicesInputs &in)
 			break;
 		case OwnTecu::ClaimFailed:
 			tecu.colour = UiColour::Red;
-			tecu.lineA = "This program: could not claim address " + std::to_string(PRIMARY_TECU_ADDRESS);
+			tecu.lineA = "This program: could not claim an address";
 			break;
 		case OwnTecu::LostAddress:
 			tecu.colour = UiColour::Red;
 			tecu.lineA = "This program: lost address " + std::to_string(PRIMARY_TECU_ADDRESS) + " to another ECU";
+			break;
+		case OwnTecu::Claiming:
+			tecu.colour = UiColour::Grey;
+			tecu.lineA = "This program: claiming an address";
+			break;
+		case OwnTecu::Secondary:
+			tecu.lineA = "This program · address " + std::to_string(in.tecuAddress) + " · fills the tractor's gaps";
 			break;
 	}
 	if (OwnTecu::Running == in.tecu)

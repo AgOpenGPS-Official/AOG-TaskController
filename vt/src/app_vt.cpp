@@ -563,7 +563,7 @@ void Application::handle_vt_numeric_value(std::uint16_t objectID, std::uint32_t 
 				saved = settings->set_nmea_send_enabled(enabled);
 				if (saved)
 				{
-					nmea2000MessageInterface->set_enable_sending_cog_sog_cyclically(enabled);
+					nmea2000MessageInterface->set_enable_sending_cog_sog_cyclically(enabled && tecuPlan.sends(TecuMessage::CogSogRapidUpdate));
 				}
 			}
 			else
@@ -1485,9 +1485,16 @@ void Application::update_vt_devices(const UiStatus &status, ClientMap &clients, 
 	{
 		in.tecu = OwnTecu::ClaimFailed;
 	}
-	else if (!speedMessagesInterface)
+	else if (!speedMessagesInterface || !tecuCF || !tecuCF->get_address_valid())
 	{
-		in.tecu = OwnTecu::TurnedOff;
+		// A claim is still running: at start-up, or after stepping down to a secondary
+		in.tecu = OwnTecu::Claiming;
+	}
+	else if (TecuRole::Secondary == tecuRole)
+	{
+		// The tractor's own Tractor ECU leads; ours only sends what it lacks (ISO 11783-9 4.4.2.1)
+		in.tecu = OwnTecu::Secondary;
+		in.tecuAddress = tecuCF->get_address();
 	}
 	else
 	{
@@ -1576,7 +1583,13 @@ void Application::update_vt_settings()
 	vtCommands->number(SetScOnField, settings->is_section_control_on_field_open());
 	vtCommands->number(SetTecu, settings->is_tecu_enabled());
 	vtCommands->number(SetNmea, settings->is_nmea_send_enabled());
-	vtCommands->string(SetTecuDetail, speedMessagesInterface && !settings->is_tecu_enabled() ? "Stays on until the task controller restarts" : "Applies after a restart", SetTecuDetail_LEN);
+	const char *tecuDetail = "Applies after a restart";
+	if (!settings->is_tecu_enabled())
+	{
+		// Off: after a restart our TECU only fills the tractor's gaps, as a secondary
+		tecuDetail = (speedMessagesInterface && TecuRole::Primary == tecuRole) ? "Stays on until the task controller restarts" : "Off: fills the tractor's gaps, after a restart";
+	}
+	vtCommands->string(SetTecuDetail, tecuDetail, SetTecuDetail_LEN);
 	std::string hint = "Changes are saved straight away.";
 	if (!developerRefusal.empty())
 	{

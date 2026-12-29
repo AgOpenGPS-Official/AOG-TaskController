@@ -305,7 +305,7 @@ const char *device_class_name(std::uint8_t deviceClass);
 std::string implement_name_without_designator(const std::string &softwareVersion, std::uint8_t deviceClass);
 
 inline constexpr std::size_t DEVICE_ROWS_PER_PAGE = 6;
-inline constexpr std::uint8_t PRIMARY_TECU_ADDRESS = 240; ///< the only address a Tractor ECU can have
+inline constexpr std::uint8_t PRIMARY_TECU_ADDRESS = 240; ///< the primary Tractor ECU's address; a secondary claims another one
 
 enum class DevicePicture : std::uint8_t
 {
@@ -346,7 +346,9 @@ enum class OwnTecu : std::uint8_t
 	Running,
 	TurnedOff,
 	ClaimFailed,
-	LostAddress ///< it had address 240, then another Tractor ECU took it
+	LostAddress, ///< it had address 240, then another Tractor ECU took it
+	Claiming, ///< claiming an address, at start-up or after stepping down to a secondary
+	Secondary ///< the tractor has its own Tractor ECU; ours only sends what that one lacks (ISO 11783-9 4.4.2.1)
 };
 
 struct DevicesInputs
@@ -355,6 +357,7 @@ struct DevicesInputs
 	std::uint8_t tcFunctionInstance = 0; ///< ours; 0 is the primary task controller (ISO 11783-10)
 	std::uint8_t tcVersion = 4;
 	OwnTecu tecu = OwnTecu::Running;
+	std::uint8_t tecuAddress = PRIMARY_TECU_ADDRESS; ///< ours, used when it is a secondary
 	std::string speedText; ///< what our Tractor ECU sends
 	std::optional<std::uint8_t> vtAddress; ///< the VT we use
 	std::string vtVersion;
