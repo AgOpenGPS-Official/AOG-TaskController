@@ -1,6 +1,6 @@
 /**
  * @brief Asks every other Task Controller and Tractor ECU on the bus, once per run, who it is and what it supports,
- *        and writes the answers to the log.
+ *        and writes the answers to the log. Any other device is asked when the operator opens its details on the VT.
  *
  * A tractor's own TC or TECU changes how implements behave with ours, and a log is often all we get to see of a machine.
  */
@@ -18,6 +18,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -51,14 +52,34 @@ public:
 	BusIdentityLogger(const BusIdentityLogger &) = delete;
 	BusIdentityLogger &operator=(const BusIdentityLogger &) = delete;
 
+	/// @brief What a device said about itself
+	struct Answer
+	{
+		std::string label; ///< At most 13 characters
+		std::string text; ///< Also says when the device refused or did not answer, or is still being asked
+	};
+
+	/// @brief Asks this device before the others, unless it is being asked or has answered everything already
+	void ask(const std::shared_ptr<isobus::ControlFunction> &device);
+
+	/// @brief The answers so far. Call from the same thread as update().
+	std::vector<Answer> answers(const isobus::NAME &device) const;
+
 	/// @brief Looks for new devices, sends the next request and logs what has come in. Call from the main loop.
 	void update();
 
 private:
+	enum class Kind : std::uint8_t
+	{
+		TaskController,
+		TractorEcu,
+		Other
+	};
+
 	struct Device
 	{
 		std::shared_ptr<isobus::ControlFunction> controlFunction;
-		bool isTc = false;
+		Kind kind = Kind::Other;
 		std::size_t item = 0; ///< The request it is at
 		std::uint8_t attempts = 0; ///< Sent for this item
 		std::vector<std::string> lines;
@@ -85,13 +106,18 @@ private:
 	void find_devices();
 	void report_tc_status();
 	void advance(Device &device);
-	void finish_item(Device &device, const std::string &text);
+	void finish_item(Device &device, const std::string &text, bool answered);
+	static Kind kind_of(const isobus::NAME &name);
+	static std::string title(const Device &device);
+	bool is_queued(std::uint64_t name) const;
 
 	std::shared_ptr<isobus::InternalControlFunction> requester;
 	LineSink sink;
 	std::deque<Device> queue; ///< The first one is being asked
 	std::map<std::uint64_t, TcStatusWatch> watchedTcs; ///< By NAME, guarded by mutex
 	std::vector<std::uint64_t> knownDevices; ///< NAMEs asked in this run, or waiting in the queue
+	std::map<std::uint64_t, std::map<std::size_t, std::string>> texts; ///< By NAME and request
+	std::set<std::uint64_t> silent; ///< NAMEs that left a request unanswered
 	std::optional<PendingRequest> pending; ///< Guarded by mutex
 	std::optional<std::uint32_t> lastScanMs;
 	std::mutex mutex;

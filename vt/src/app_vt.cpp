@@ -2,6 +2,7 @@
  * @brief The Virtual Terminal side of the main application class
  */
 #include "app.hpp"
+#include "device_details.hpp"
 
 #include "AOG_TC_iop_data.hpp"
 #include "isobus/isobus/can_network_manager.hpp"
@@ -459,8 +460,17 @@ void Application::handle_vt_soft_key(std::uint16_t objectID)
 			break;
 		case KeyDevices:
 			// Pressed again on the Devices page, it turns to the next page
-			devicesPage = (MaskDevices == vtDataMask) ? devicesPage + 1 : 0;
+			if (MaskDeviceDetails != vtDataMask) // From the details it goes back to the page they were opened from
+			{
+				devicesPage = (MaskDevices == vtDataMask) ? devicesPage + 1 : 0;
+			}
 			vtDataMask = MaskDevices;
+			break;
+		case DetailsBack:
+			vtDataMask = MaskDevices;
+			break;
+		case DetailsNext:
+			++detailsPage;
 			break;
 		case KeyEvents:
 			vtDataMask = MaskEvents;
@@ -520,6 +530,10 @@ void Application::handle_vt_soft_key(std::uint16_t objectID)
 					feed_developer_demand();
 					log("VT") << "Developer mode: section " << section + 1 << (developerMode.demand()[section] ? " on" : " off") << std::endl;
 				}
+			}
+			else if (objectID >= DevButton0 && objectID < DevButton0 + DEVICE_ROWS_PER_PAGE)
+			{
+				open_device_details(objectID - DevButton0);
 			}
 			else if (objectID >= RateElementButton0 && objectID < RateElementButton0 + RATE_ROWS_PER_PAGE)
 			{
@@ -960,7 +974,7 @@ void Application::update_vt_pages(bool full)
 	vtCommands->active_mask(alarmShown ? MaskAlarm : vtDataMask);
 	if (0 != lastRateControllerMs)
 	{
-		for (const std::uint16_t dataMask : { MaskHome, MaskSections, MaskDevices, MaskEvents, MaskSettings, MaskRate, MaskTask })
+		for (const std::uint16_t dataMask : { MaskHome, MaskSections, MaskDevices, MaskDeviceDetails, MaskEvents, MaskSettings, MaskRate, MaskTask })
 		{
 			vtCommands->soft_key_mask(dataMask, SoftKeyMaskRate);
 		}
@@ -981,6 +995,7 @@ void Application::update_vt_pages(bool full)
 	update_vt_rate();
 	update_vt_task();
 	update_vt_devices(status, clients, implement);
+	update_vt_device_details();
 	update_vt_settings();
 	const bool developer = developerMode.is_on();
 	vtCommands->shown(DeveloperGroup, developer);
@@ -1541,12 +1556,14 @@ void Application::update_vt_devices(const UiStatus &status, ClientMap &clients, 
 	const std::size_t pages = device_page_count(rows.size());
 	devicesPage %= pages;
 	vtCommands->string(DevicesTitle, devices_title(devicesPage, pages), DevicesTitle_LEN);
+	devicesShown.clear();
 	for (std::size_t slot = 0; slot < DEVICE_ROWS_PER_PAGE; slot++)
 	{
 		const std::size_t index = devicesPage * DEVICE_ROWS_PER_PAGE + slot;
 		const auto id = static_cast<std::uint16_t>(slot);
 		if (index >= rows.size())
 		{
+			vtCommands->shown(DevButtonGroup0 + id, false);
 			vtCommands->size(DevDot0 + id, 0, 0);
 			vtCommands->number(DevPicture0 + id, 0xFFFF);
 			vtCommands->string(DevName0 + id, "", DevName0_LEN);
@@ -1555,6 +1572,8 @@ void Application::update_vt_devices(const UiStatus &status, ClientMap &clients, 
 			continue;
 		}
 		const DeviceRow &row = rows[index];
+		devicesShown.push_back({ row.address, row.name, row.lineB });
+		vtCommands->shown(DevButtonGroup0 + id, true);
 		vtCommands->size(DevDot0 + id, 20, 20);
 		vtCommands->attribute(DevDot0 + id, FILL_ATTRIBUTE, fill_for(row.colour));
 		vtCommands->number(DevPicture0 + id, device_picture(row.picture));
@@ -1567,6 +1586,87 @@ void Application::update_vt_devices(const UiStatus &status, ClientMap &clients, 
 	{
 		const bool next = devicesPage * DEVICE_ROWS_PER_PAGE + slot + 1 < rows.size();
 		vtCommands->size(DevSeparator0 + static_cast<std::uint16_t>(slot), next ? DEVICE_SEPARATOR_WIDTH : 0, 1);
+	}
+}
+
+void Application::open_device_details(std::size_t row)
+{
+	if (row >= devicesShown.size() || !devicesShown[row].address)
+	{
+		return; // Our own Tractor ECU when it is off
+	}
+	for (const auto &cf : isobus::CANNetworkManager::CANNetwork.get_control_functions(false))
+	{
+		if (cf && cf->get_address_valid() && cf->get_address() == *devicesShown[row].address)
+		{
+			detailsName = cf->get_NAME().get_full_name();
+			detailsTitle = devicesShown[row].name;
+			detailsInfo = devicesShown[row].info;
+			detailsPage = 0;
+			vtDataMask = MaskDeviceDetails;
+			busIdentityLogger->ask(cf);
+			return;
+		}
+	}
+}
+
+void Application::update_vt_device_details()
+{
+	if (MaskDeviceDetails != vtDataMask)
+	{
+		return;
+	}
+	std::vector<DetailLine> details;
+	const isobus::NAME name(detailsName);
+	std::shared_ptr<isobus::ControlFunction> device;
+	for (const auto &cf : isobus::CANNetworkManager::CANNetwork.get_control_functions(false))
+	{
+		if (cf && cf->get_address_valid() && cf->get_NAME().get_full_name() == detailsName)
+		{
+			device = cf;
+		}
+	}
+	details.push_back({ "Status", device ? to_latin1(detailsInfo) : "Not on the bus any more" });
+	if (device)
+	{
+		DeviceName decoded;
+		decoded.address = device->get_address();
+		decoded.fullName = detailsName;
+		decoded.manufacturer = name.get_manufacturer_code();
+		decoded.identity = name.get_identity_number();
+		decoded.functionCode = name.get_function_code();
+		decoded.functionInstance = name.get_function_instance();
+		decoded.ecuInstance = name.get_ecu_instance();
+		decoded.deviceClass = name.get_device_class();
+		decoded.deviceClassInstance = name.get_device_class_instance();
+		decoded.industryGroup = name.get_industry_group();
+		decoded.canChangeAddress = name.get_arbitrary_address_capable();
+		const std::vector<DetailLine> nameLines = name_details(decoded);
+		details.insert(details.end(), nameLines.begin(), nameLines.end());
+	}
+	if (device && isobus::ControlFunction::Type::Internal == device->get_type())
+	{
+		details.push_back({ "Software", to_latin1("AOG Task Controller " + std::string(git_Describe())) });
+	}
+	else
+	{
+		for (const auto &answer : busIdentityLogger->answers(name))
+		{
+			details.push_back({ answer.label, answer.text });
+		}
+	}
+	const std::vector<DetailLine> lines = wrap_details(details, DetailValue0_LEN);
+	const std::size_t pages = detail_page_count(lines.size());
+	detailsPage %= pages;
+	vtCommands->string(DetailsTitle, shorten(to_latin1(detailsTitle), DetailsTitle_LEN), DetailsTitle_LEN);
+	vtCommands->string(DetailsPageText, pages > 1 ? std::to_string(detailsPage + 1) + "/" + std::to_string(pages) : "", DetailsPageText_LEN);
+	vtCommands->shown(DetailsNextGroup, pages > 1);
+	for (std::size_t slot = 0; slot < DETAIL_LINES_PER_PAGE; slot++)
+	{
+		const std::size_t index = detailsPage * DETAIL_LINES_PER_PAGE + slot;
+		const DetailLine line = index < lines.size() ? lines[index] : DetailLine{};
+		vtCommands->string(static_cast<std::uint16_t>(DetailLabel0 + slot), line.label, DetailLabel0_LEN);
+		vtCommands->string(static_cast<std::uint16_t>(DetailValue0 + slot), line.text, DetailValue0_LEN);
 	}
 }
 

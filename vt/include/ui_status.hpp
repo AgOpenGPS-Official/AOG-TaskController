@@ -368,6 +368,7 @@ struct DeviceRow
 	DevicePicture picture = DevicePicture::Implement;
 	UiColour colour = UiColour::Grey;
 	std::string name, lineA, lineB; ///< UTF-8
+	std::optional<std::uint8_t> address = std::nullopt; ///< nullopt: not on the bus
 };
 
 /// @brief One row per device: this task controller, its Tractor ECU, the implements and the VT first, then the
