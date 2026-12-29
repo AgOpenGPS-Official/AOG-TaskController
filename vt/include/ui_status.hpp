@@ -392,6 +392,9 @@ struct DeviceRow
 	std::optional<std::uint8_t> address = std::nullopt; ///< nullopt: not on the bus
 };
 
+/// @returns the maker with this ISOBUS manufacturer code, empty when we have not seen one of its devices
+std::string manufacturer_name(std::uint16_t manufacturer);
+
 /// @brief One row per device: this task controller, its Tractor ECU, the implements and the VT first, then the
 /// other task controllers, Tractor ECUs, VTs and ECUs on the bus. The primary task controller and Tractor ECU
 /// are the ones with function instance 0. When another task controller is number 1 as well, our row is red.

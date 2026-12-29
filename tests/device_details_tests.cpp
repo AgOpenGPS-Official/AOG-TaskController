@@ -36,6 +36,25 @@ TEST(NameDetails, FitOnTheirLines)
 	}
 }
 
+TEST(NameDetails, NamesTheMaker)
+{
+	DeviceName name;
+	name.manufacturer = 104;
+	EXPECT_EQ("Claas (104)", name_details(name)[1].text);
+	name.manufacturer = 2047;
+	EXPECT_EQ("number 2047", name_details(name)[1].text);
+}
+
+TEST(ShortDetailsTitle, RowNamesFit)
+{
+	for (const std::string name : { "Other task controller", "Other virtual terminal", "Other Tractor ECU", "Task controller" })
+	{
+		EXPECT_LE(details_title(name).size(), static_cast<std::size_t>(DetailsTitle_LEN)) << name;
+	}
+	EXPECT_EQ("Other TC", details_title("Other task controller"));
+	EXPECT_EQ("AMAZONE UX", details_title("AMAZONE UX"));
+}
+
 TEST(TrackLevelText, NamesTheLevelsAndTheAgreedOne)
 {
 	EXPECT_EQ("", track_level_text(0, std::nullopt, false));

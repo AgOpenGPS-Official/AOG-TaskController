@@ -1560,6 +1560,8 @@ void Application::update_vt_devices(const UiStatus &status, ClientMap &clients, 
 		if (device && isobus::task_controller_object::ObjectTypes::Device == device->get_object_type())
 		{
 			entry.software = std::static_pointer_cast<isobus::task_controller_object::DeviceObject>(device)->get_software_version();
+			// Fixed-width texts come padded, with spaces or zero bytes
+			entry.software.erase(entry.software.find_last_not_of(std::string(" \0", 2)) + 1);
 		}
 		// The section control status is worked out for the implement the other pages show
 		if (implement == &state && UiColour::Red == status.sectionControl.colour)
@@ -1695,7 +1697,7 @@ void Application::update_vt_device_details(const ClientMap &clients)
 	const std::vector<DetailLine> lines = wrap_details(details, DetailValue0_LEN);
 	const std::size_t pages = detail_page_count(lines.size());
 	detailsPage %= pages;
-	vtCommands->string(DetailsTitle, shorten(to_latin1(detailsTitle), DetailsTitle_LEN), DetailsTitle_LEN);
+	vtCommands->string(DetailsTitle, shorten(details_title(to_latin1(detailsTitle)), DetailsTitle_LEN), DetailsTitle_LEN);
 	vtCommands->string(DetailsPageText, pages > 1 ? std::to_string(detailsPage + 1) + "/" + std::to_string(pages) : "", DetailsPageText_LEN);
 	vtCommands->shown(DetailsNextGroup, pages > 1);
 	for (std::size_t slot = 0; slot < DETAIL_LINES_PER_PAGE; slot++)

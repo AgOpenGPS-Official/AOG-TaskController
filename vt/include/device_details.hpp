@@ -36,6 +36,9 @@ struct DeviceName
 /// @brief What the address claim says, one line per part
 std::vector<DetailLine> name_details(const DeviceName &name);
 
+/// @brief Shortens the row names of the Devices page that are too long for the title
+std::string details_title(const std::string &name);
+
 /// @brief The track control levels of an implement
 /// @param supported Bitmask from DDI 505: bit 0 is level 1
 /// @param written The level we wrote to DDI 506, 0: no common level, nullopt: not written
