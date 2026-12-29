@@ -101,6 +101,21 @@ bool Settings::load()
 		tcVersion = DEFAULT_TC_VERSION; // Key not found, use default
 	}
 
+	tecuNumber = 0;
+	if (data.contains("tecuNumber"))
+	{
+		const auto &value = data["tecuNumber"];
+		const int number = value.is_number_integer() ? value.get<int>() : -1;
+		if (number >= 0 && number <= MAX_TECU_NUMBER)
+		{
+			tecuNumber = static_cast<std::uint8_t>(number);
+		}
+		else
+		{
+			std::cout << "[" << get_timestamp() << "] Invalid tecuNumber " << value.dump() << " (1-" << static_cast<int>(MAX_TECU_NUMBER) << ", or 0 for automatic), using automatic" << std::endl;
+		}
+	}
+
 	tcNumber = DEFAULT_TC_NUMBER;
 	if (data.contains("tcNumber"))
 	{
@@ -173,6 +188,7 @@ bool Settings::save() const
 	data["announceTcGeo"] = announceTcGeo;
 	data["tcVersion"] = tcVersion;
 	data["tcNumber"] = tcNumber;
+	data["tecuNumber"] = tecuNumber;
 	data["languageCode"] = languageCode;
 	data["countryCode"] = countryCode;
 
@@ -331,6 +347,7 @@ bool Settings::is_tc_number_automatic() const
 bool Settings::set_tc_number(std::uint8_t number, bool save)
 {
 	std::scoped_lock lock(settingsMutex);
+	const std::uint8_t previousNumber = tcNumber;
 	if (number > MAX_TC_NUMBER)
 	{
 		std::cout << "[" << get_timestamp() << "] Invalid TC number " << static_cast<int>(number) << " (1-" << static_cast<int>(MAX_TC_NUMBER) << ", or 0 for automatic), using default " << static_cast<int>(DEFAULT_TC_NUMBER) << std::endl;
@@ -340,11 +357,35 @@ bool Settings::set_tc_number(std::uint8_t number, bool save)
 	{
 		tcNumber = number;
 	}
-	if (save)
+	if (!save || this->save())
 	{
-		return this->save();
+		return true;
 	}
-	return true;
+	tcNumber = previousNumber;
+	return false;
+}
+
+std::uint8_t Settings::get_tecu_number() const
+{
+	std::scoped_lock lock(settingsMutex);
+	return tecuNumber;
+}
+
+bool Settings::set_tecu_number(std::uint8_t number, bool save)
+{
+	std::scoped_lock lock(settingsMutex);
+	if (number > MAX_TECU_NUMBER)
+	{
+		return false;
+	}
+	const std::uint8_t previousNumber = tecuNumber;
+	tecuNumber = number;
+	if (!save || this->save())
+	{
+		return true;
+	}
+	tecuNumber = previousNumber;
+	return false;
 }
 
 std::string Settings::get_language_code() const

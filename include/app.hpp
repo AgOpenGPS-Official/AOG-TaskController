@@ -188,6 +188,9 @@ private:
 	std::shared_ptr<MyTCServer> tcServer;
 	std::shared_ptr<isobus::InternalControlFunction> tcCF = nullptr;
 	std::shared_ptr<isobus::InternalControlFunction> tecuCF = nullptr;
+	std::uint8_t tecuNumberAtStart = 0; ///< The tecuNumber and tecuEnabled settings this run started with
+	bool tecuEnabledAtStart = false;
+	std::uint8_t tcNumberAtStart = 0; ///< The tcNumber setting this run started with; a later change needs a restart
 	std::unique_ptr<isobus::SpeedMessagesInterface> speedMessagesInterface;
 	std::unique_ptr<isobus::NMEA2000MessageInterface> nmea2000MessageInterface;
 	std::unique_ptr<TractorFacilities> tractorFacilities;

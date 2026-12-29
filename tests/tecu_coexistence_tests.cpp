@@ -120,3 +120,41 @@ TEST(TecuCoexistence, PgnFromCanIdentifier)
 	EXPECT_EQ(0xEA00u, pgn_from_can_identifier(0x18EA80F0)) << "PDU1 request: the destination address is not part of the PGN";
 	EXPECT_EQ(129026u, tecu_message_pgn(TecuMessage::CogSogRapidUpdate));
 }
+
+TEST(TecuClaim, AutomaticIsPrimaryOnlyWhenEnabledAndAlone)
+{
+	const TecuClaim alone = choose_tecu_claim(0, true, {});
+	EXPECT_TRUE(alone.primary);
+	EXPECT_EQ(0, alone.functionInstance);
+
+	const TecuClaim disabled = choose_tecu_claim(0, false, {});
+	EXPECT_FALSE(disabled.primary);
+	EXPECT_EQ(1, disabled.functionInstance);
+
+	const TecuClaim withTractor = choose_tecu_claim(0, true, { 3, 0 });
+	EXPECT_FALSE(withTractor.primary);
+	EXPECT_EQ(4, withTractor.functionInstance);
+	EXPECT_EQ(31, choose_tecu_claim(0, true, { 31 }).functionInstance);
+}
+
+TEST(TecuClaim, ASetNumberIsUsedAsItIs)
+{
+	const TecuClaim primary = choose_tecu_claim(1, false, { 2 });
+	EXPECT_TRUE(primary.primary);
+	EXPECT_EQ(0, primary.functionInstance);
+
+	const TecuClaim fifth = choose_tecu_claim(5, true, {});
+	EXPECT_FALSE(fifth.primary);
+	EXPECT_EQ(4, fifth.functionInstance);
+	EXPECT_FALSE(fifth.numberTaken);
+	EXPECT_EQ(31, choose_tecu_claim(32, true, { 0 }).functionInstance);
+}
+
+TEST(TecuClaim, ATakenNumberFallsBackToAutomatic)
+{
+	const TecuClaim first = choose_tecu_claim(1, true, { 0 });
+	EXPECT_TRUE(first.numberTaken);
+	EXPECT_FALSE(first.primary);
+	EXPECT_EQ(1, first.functionInstance);
+	EXPECT_EQ(3, choose_tecu_claim(3, true, { 0, 2 }).functionInstance);
+}
