@@ -51,6 +51,9 @@ aog_tc_add_test(aog_packet_parser_tests SOURCES aog_packet_parser_tests.cpp)
 
 aog_tc_add_test(distance_counter_tests SOURCES distance_counter_tests.cpp)
 
+aog_tc_add_test(tc_number_choice_tests SOURCES tc_number_choice_tests.cpp
+                LIBRARIES ${STACK_LIBS})
+
 aog_tc_add_test(
   guidance_track_tests
   SOURCES

@@ -18,6 +18,7 @@
 class Settings
 {
 public:
+	constexpr static std::uint8_t TC_NUMBER_AUTOMATIC = 0; ///< Use the number of the last start, or the first one no other TC on the bus has
 	constexpr static std::uint8_t MAX_TC_NUMBER = 32; ///< The NAME function instance has 5 bits (0-31)
 
 	/**
@@ -150,6 +151,12 @@ public:
 	 */
 	bool set_tc_number(std::uint8_t number, bool save = true);
 
+	/// @returns the number the automatic setting uses first at the next start, 0: none yet
+	std::uint8_t get_last_automatic_tc_number() const;
+
+	/// @returns false if saving failed; the number then holds until the program stops
+	bool set_last_automatic_tc_number(std::uint8_t number);
+
 	/**
 	 * @brief Get the configured language code
 	 * @return The language code (default "en")
@@ -204,7 +211,6 @@ private:
 	constexpr static bool DEFAULT_ANNOUNCE_TC_GEO = false;
 	constexpr static std::uint8_t DEFAULT_TC_VERSION = 3; ///< SecondEditionDraft (V3 default for maximum implement compatibility)
 	constexpr static std::uint8_t DEFAULT_TC_NUMBER = 1; ///< TC #1 = function instance 0
-	constexpr static std::uint8_t TC_NUMBER_AUTOMATIC = 0; ///< Use the first number no other TC on the bus has
 	static const std::string DEFAULT_LANGUAGE_CODE;
 	static const std::string DEFAULT_COUNTRY_CODE;
 	std::array<std::uint8_t, 3> configuredSubnet = DEFAULT_SUBNET;
@@ -217,6 +223,7 @@ private:
 	bool announceTcGeo = DEFAULT_ANNOUNCE_TC_GEO;
 	std::uint8_t tcVersion = DEFAULT_TC_VERSION;
 	std::uint8_t tcNumber = DEFAULT_TC_NUMBER;
+	std::uint8_t lastAutomaticTcNumber = 0; ///< 0: none yet
 	std::string languageCode = DEFAULT_LANGUAGE_CODE;
 	std::string countryCode = DEFAULT_COUNTRY_CODE;
 };

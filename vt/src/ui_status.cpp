@@ -781,12 +781,16 @@ std::size_t device_page_count(std::size_t rows)
 	return std::max<std::size_t>(1, (rows + DEVICE_ROWS_PER_PAGE - 1) / DEVICE_ROWS_PER_PAGE);
 }
 
-std::string bus_number_text(std::uint8_t setting, std::uint8_t settingAtStart, std::uint8_t inUse)
+std::string bus_number_text(std::uint8_t setting, std::uint8_t settingAtStart, std::uint8_t inUse, std::uint8_t automaticNext)
 {
 	const std::string number = std::to_string(inUse);
 	if (setting != settingAtStart)
 	{
 		return "Number " + number + " is used until a restart";
+	}
+	if (0 == setting && automaticNext != inUse)
+	{
+		return "Number " + number + " is taken, restart for " + std::to_string(automaticNext);
 	}
 	return 0 == setting ? "Picked number " + number : "In use";
 }

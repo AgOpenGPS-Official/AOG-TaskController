@@ -383,4 +383,5 @@ std::string devices_title(std::size_t page, std::size_t pages);
 /// @param setting The number set now, 0 for automatic
 /// @param settingAtStart The number set when the task controller started
 /// @param inUse The number it has on the bus (1-32)
-std::string bus_number_text(std::uint8_t setting, std::uint8_t settingAtStart, std::uint8_t inUse);
+/// @param automaticNext The number the automatic setting uses first at the next start
+std::string bus_number_text(std::uint8_t setting, std::uint8_t settingAtStart, std::uint8_t inUse, std::uint8_t automaticNext);

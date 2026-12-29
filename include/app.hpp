@@ -168,6 +168,7 @@ private:
 	std::shared_ptr<isobus::InternalControlFunction> tcCF = nullptr;
 	std::shared_ptr<isobus::InternalControlFunction> tecuCF = nullptr;
 	std::uint8_t tcNumberAtStart = 0; ///< The tcNumber setting this run started with; a later change needs a restart
+	std::uint32_t lastTcNumberCheckMs = 0;
 	std::unique_ptr<isobus::SpeedMessagesInterface> speedMessagesInterface;
 	std::unique_ptr<isobus::NMEA2000MessageInterface> nmea2000MessageInterface;
 	std::unique_ptr<TractorFacilities> tractorFacilities;
@@ -253,6 +254,9 @@ private:
 	/// @brief Sends the implement list to RateController (PGN 0xF6, one message per rate element): at once when it
 	/// changed, else every IMPLEMENT_LIST_RESEND_MS
 	void send_implement_list();
+	/// @brief With the automatic TC number, picks another one for the next start when a TC with ours comes on the bus
+	void check_automatic_tc_number();
+	void remember_automatic_tc_number(std::uint8_t number);
 	/// @brief RateController's rate source choice for an element (PGN 0xF7)
 	void on_rate_assignment(std::span<const std::uint8_t> data);
 	std::vector<std::vector<std::uint8_t>> implementRows; ///< The list last sent, each row from byte 4 on
