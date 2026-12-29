@@ -168,7 +168,7 @@ private:
 	void update_vt_task();
 	/// @param clients the snapshot update_vt_pages() took, which implement points into
 	void update_vt_devices(const UiStatus &status, std::map<std::shared_ptr<isobus::ControlFunction>, ClientState> &clients, const ClientState *implement);
-	void update_vt_device_details();
+	void update_vt_device_details(const std::map<std::shared_ptr<isobus::ControlFunction>, ClientState> &clients);
 	void open_device_details(std::size_t row);
 	void update_vt_settings();
 

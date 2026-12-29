@@ -1009,7 +1009,7 @@ void Application::update_vt_pages(bool full)
 	update_vt_rate();
 	update_vt_task();
 	update_vt_devices(status, clients, implement);
-	update_vt_device_details();
+	update_vt_device_details(clients);
 	update_vt_settings();
 	const bool developer = developerMode.is_on();
 	vtCommands->shown(DeveloperGroup, developer);
@@ -1636,7 +1636,7 @@ void Application::open_device_details(std::size_t row)
 	}
 }
 
-void Application::update_vt_device_details()
+void Application::update_vt_device_details(const ClientMap &clients)
 {
 	if (MaskDeviceDetails != vtDataMask)
 	{
@@ -1679,6 +1679,17 @@ void Application::update_vt_device_details()
 		for (const auto &answer : busIdentityLogger->answers(name))
 		{
 			details.push_back({ answer.label, answer.text });
+		}
+	}
+	for (const auto &[client, state] : clients)
+	{
+		if (client && client->get_NAME().get_full_name() == detailsName)
+		{
+			const std::string track = track_level_text(state.get_supported_track_control_levels(), state.get_written_track_control_level(), state.is_track_negotiation_complete());
+			if (!track.empty())
+			{
+				details.push_back({ "Track", track });
+			}
 		}
 	}
 	const std::vector<DetailLine> lines = wrap_details(details, DetailValue0_LEN);

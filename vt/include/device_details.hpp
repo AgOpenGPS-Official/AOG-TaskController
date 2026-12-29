@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -34,6 +35,13 @@ struct DeviceName
 
 /// @brief What the address claim says, one line per part
 std::vector<DetailLine> name_details(const DeviceName &name);
+
+/// @brief The track control levels of an implement
+/// @param supported Bitmask from DDI 505: bit 0 is level 1
+/// @param written The level we wrote to DDI 506, 0: no common level, nullopt: not written
+/// @param confirmed Whether the implement confirmed that level
+/// @returns Empty when the implement reports no levels
+std::string track_level_text(int supported, std::optional<std::int32_t> written, bool confirmed);
 
 /// @brief Splits texts that are wider than a line, at a space where there is one
 /// @param width The most characters on a line, at least 1
