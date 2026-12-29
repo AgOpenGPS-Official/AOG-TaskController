@@ -36,6 +36,16 @@ TEST(NameDetails, FitOnTheirLines)
 	}
 }
 
+TEST(TrackLevelText, NamesTheLevelsAndTheAgreedOne)
+{
+	EXPECT_EQ("", track_level_text(0, std::nullopt, false));
+	EXPECT_EQ("supports level 1; uses level 1", track_level_text(1, 1, true));
+	EXPECT_EQ("supports levels 1, 2, 3; uses level 1", track_level_text(7, 1, true));
+	EXPECT_EQ("supports level 2; no common level", track_level_text(2, 0, false));
+	EXPECT_EQ("supports levels 1, 3", track_level_text(5, std::nullopt, false));
+	EXPECT_EQ("supports level 1; asked for level 1", track_level_text(1, 1, false));
+}
+
 TEST(WrapDetails, BreaksAtSpacesAndKeepsTheLabelOnTheFirstLine)
 {
 	const auto lines = wrap_details({ { "A", "one two three" }, { "B", "" }, { "C", "0123456789ab" }, { "D", "exactly8" } }, 8);

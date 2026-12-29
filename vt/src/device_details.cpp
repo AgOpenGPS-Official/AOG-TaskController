@@ -20,6 +20,31 @@ std::vector<DetailLine> name_details(const DeviceName &name)
 	};
 }
 
+std::string track_level_text(int supported, std::optional<std::int32_t> written, bool confirmed)
+{
+	std::string levels;
+	int count = 0;
+	for (int level = 1; level <= 3; level++)
+	{
+		if (0 != (supported & (1 << (level - 1))))
+		{
+			levels += (levels.empty() ? "" : ", ") + std::to_string(level);
+			count++;
+		}
+	}
+	if (0 == count)
+	{
+		return "";
+	}
+	std::string text = (count > 1 ? "supports levels " : "supports level ") + levels;
+	if (written)
+	{
+		const std::string use = confirmed ? "; uses level " : "; asked for level ";
+		text += *written > 0 ? use + std::to_string(*written) : "; no common level";
+	}
+	return text;
+}
+
 std::vector<DetailLine> wrap_details(const std::vector<DetailLine> &details, std::size_t width)
 {
 	std::vector<DetailLine> lines;
