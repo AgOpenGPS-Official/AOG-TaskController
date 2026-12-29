@@ -20,16 +20,20 @@
 #include "isobus/utility/system_timing.hpp"
 
 #include "task_controller.hpp"
+#include "tc_number_choice.hpp"
 #include "tractor_facilities.hpp"
 
 #include "logging_utils.hpp"
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cstring>
 #include <filesystem>
 #include <iomanip>
 #include <iostream>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <span>
 #include <sstream>
@@ -221,6 +225,28 @@ static bool check_tc_address_conflict(const std::shared_ptr<isobus::InternalCont
 	return conflictActive;
 }
 
+// TC numbers claimed on the bus during discovery. Static because the stack can still run a frame listener once
+// after it has been removed.
+static std::atomic<TcNumbersTaken> tcNumbersSeen{ 0 };
+
+// Reads the claims straight from the frames. The stack's table isn't enough: its roll-call after our
+// request can mark a CF offline that has just answered, depending on thread timing.
+static void record_tc_claim(const isobus::CANMessageFrame &frame)
+{
+	if ((8 != frame.dataLength) || (static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::AddressClaim) != isobus::CANIdentifier(frame.identifier).get_parameter_group_number()))
+	{
+		return;
+	}
+
+	std::uint64_t rawName = 0;
+	for (std::size_t i = 0; i < 8; i++)
+	{
+		rawName |= static_cast<std::uint64_t>(frame.data[i]) << (8 * i);
+	}
+
+	tcNumbersSeen |= taken_tc_number(isobus::NAME(rawName));
+}
+
 Application::Application(std::shared_ptr<isobus::CANHardwarePlugin> canDriver) :
   canDriver(canDriver)
 {
@@ -273,9 +299,27 @@ bool Application::setup_can_hardware()
 
 	isobus::CANNetworkManager::CANNetwork.get_configuration().set_number_of_packets_per_cts_message(255);
 
+	// A TC that claimed its address before we started says nothing about its NAME unless asked
+	const bool discoverTcNumbers = settings->is_tc_number_automatic();
+	isobus::EventCallbackHandle tcClaimListener = 0;
+	if (discoverTcNumbers)
+	{
+		tcClaimListener = isobus::CANHardwareInterface::get_can_frame_received_event_dispatcher().add_listener(record_tc_claim);
+	}
+	if (discoverTcNumbers && !isobus::CANNetworkManager::CANNetwork.send_request_for_address_claim(0))
+	{
+		log("TC Discovery") << "Could not request address claims, TCs already on the bus may be missed" << std::endl;
+	}
+
 	// start() runs CANNetwork.update() on the stack's own thread; calling it from here as well would run it on two
-	// threads at once. Waiting is enough for that thread to see the control functions already on the bus.
-	std::this_thread::sleep_for(std::chrono::milliseconds(100));
+	// threads at once. Waiting is enough for that thread to see the control functions already on the bus, and,
+	// with automatic TC numbers, the address claims answering the request above.
+	std::this_thread::sleep_for(std::chrono::milliseconds(discoverTcNumbers ? 1500 : 100));
+
+	if (discoverTcNumbers)
+	{
+		isobus::CANHardwareInterface::get_can_frame_received_event_dispatcher().remove_listener(tcClaimListener);
+	}
 
 	return true;
 }
@@ -291,19 +335,46 @@ bool Application::setup_control_functions()
 	ourNAME.set_device_class(0);
 	ourNAME.set_identity_number(20);
 	ourNAME.set_ecu_instance(0);
-	ourNAME.set_function_instance(0); // TC #1. If you want to change the TC number, change this.
+	ourNAME.set_function_instance(0);
 	ourNAME.set_device_class_instance(0);
 	ourNAME.set_manufacturer_code(1407);
 
 	isobus::NAME tcNAME = ourNAME;
 	tcNAME.set_function_code(static_cast<std::uint8_t>(isobus::NAME::Function::TaskController));
+	// ISO 11783-10: the TC number is the TC's NAME function instance + 1 (TC #1 = instance 0)
+	std::uint8_t tcNumber = settings->get_tc_number();
+	tcNumberAtStart = tcNumber;
+	if (settings->is_tc_number_automatic())
+	{
+		const TcNumbersTaken taken = tcNumbersSeen;
+		for (std::uint8_t number = 1; number <= Settings::MAX_TC_NUMBER; number++)
+		{
+			if (0 != (taken & (TcNumbersTaken{ 1 } << (number - 1))))
+			{
+				log("TC Discovery") << "Another task controller has TC number " << static_cast<int>(number) << std::endl;
+			}
+		}
+		const auto chosen = choose_tc_number(taken, settings->get_last_automatic_tc_number());
+		if (!chosen)
+		{
+			log("TC Config") << "No free TC number available" << std::endl;
+			return false;
+		}
+		tcNumber = *chosen;
+		if (tcNumber != settings->get_last_automatic_tc_number())
+		{
+			remember_automatic_tc_number(tcNumber);
+		}
+		log("TC Config") << "Automatically selected TC number " << static_cast<int>(tcNumber) << std::endl;
+	}
+	tcNAME.set_function_instance(static_cast<std::uint8_t>(tcNumber - 1));
 
 	isobus::NAME tecuNAME = ourNAME;
 	tecuNAME.set_function_code(static_cast<std::uint8_t>(isobus::NAME::Function::TractorECU));
 	tecuNAME.set_arbitrary_address_capable(false); // TECU address is fixed
 	tecuNAME.set_ecu_instance(0);
 
-	log("Init") << "Creating Task Controller control function..." << std::endl;
+	log("Init") << "Creating Task Controller control function (TC number " << static_cast<int>(tcNumber) << ")..." << std::endl;
 	tcCF = isobus::CANNetworkManager::CANNetwork.create_internal_control_function(tcNAME, 0, isobus::preferred_addresses::IndustryGroup2::TaskController_MappingComputer); // The preferred address for a TC is defined in ISO 11783
 
 	// Wait for TC address claim with bounded wait loop (no async to avoid blocking on destruction)
@@ -1065,6 +1136,8 @@ bool Application::update()
 		tractorFacilitiesSentOnPowerUp = tractorFacilities->send_facilities_response();
 	}
 
+	check_automatic_tc_number();
+
 	if (vtClient)
 	{
 		update_events();
@@ -1756,6 +1829,43 @@ void Application::log_section_demand()
 		numberOfSections = std::max(numberOfSections, client.second.get_number_of_sections());
 	}
 	sectionDemand.write_log(numberOfSections, nowMs);
+}
+
+void Application::remember_automatic_tc_number(std::uint8_t number)
+{
+	if (!settings->set_last_automatic_tc_number(number))
+	{
+		log("TC Config") << "Failed to save TC number " << static_cast<int>(number) << " for the next start" << std::endl;
+	}
+}
+
+void Application::check_automatic_tc_number()
+{
+	if (Settings::TC_NUMBER_AUTOMATIC != tcNumberAtStart || !settings->is_tc_number_automatic() ||
+	    !isobus::SystemTiming::time_expired_ms(lastTcNumberCheckMs, 1000))
+	{
+		return;
+	}
+	lastTcNumberCheckMs = isobus::SystemTiming::get_timestamp_ms();
+
+	TcNumbersTaken taken = 0;
+	for (const auto &cf : isobus::CANNetworkManager::CANNetwork.get_control_functions(false))
+	{
+		if (cf && cf->get_address_valid() && isobus::ControlFunction::Type::Internal != cf->get_type())
+		{
+			taken |= taken_tc_number(cf->get_NAME());
+		}
+	}
+	const std::uint8_t last = settings->get_last_automatic_tc_number();
+	const auto next = choose_tc_number(taken, last);
+	if (!next || *next == last)
+	{
+		return;
+	}
+	// The number is part of our NAME: changing it now would drop every implement during work
+	log("TC Config") << "Another task controller has TC number " << static_cast<int>(last) << ". We use number " << static_cast<int>(*next) << " from the next start." << std::endl;
+	send_hardware_message("TC number " + std::to_string(last) + " is taken. Restart AOG-TaskController to use number " + std::to_string(*next), 20, HW_MSG_ALERT);
+	remember_automatic_tc_number(*next);
 }
 
 void Application::check_section_demand()

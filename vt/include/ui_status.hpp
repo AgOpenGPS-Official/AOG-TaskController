@@ -378,3 +378,10 @@ std::vector<DeviceRow> device_rows(const DevicesInputs &in);
 std::size_t device_page_count(std::size_t rows);
 /// @returns "Devices", or "Devices 1/2" when there is more than one page
 std::string devices_title(std::size_t page, std::size_t pages);
+
+/// @brief The line under the number list on the Settings page
+/// @param setting The number set now, 0 for automatic
+/// @param settingAtStart The number set when the task controller started
+/// @param inUse The number it has on the bus (1-32)
+/// @param automaticNext The number the automatic setting uses first at the next start
+std::string bus_number_text(std::uint8_t setting, std::uint8_t settingAtStart, std::uint8_t inUse, std::uint8_t automaticNext);

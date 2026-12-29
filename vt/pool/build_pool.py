@@ -75,6 +75,8 @@ def boolean(i, w, font, value):
     ref(font); return h(i,7) + struct.pack('<BHHHBBB', LIGHT, w, font, NULL, value, 1, 0)
 def inum(i, w, ht, font, value, mx, scale, decimals):
     ref(font); return h(i,9) + struct.pack('<HHBHBHIIIifBBBBB', w, ht, LIGHT, font, 0, NULL, value, 0, mx, 0, scale, decimals, 0, 2, 1, 0)
+def ilist(i, w, ht, items):
+    ref(*items); return h(i,10) + struct.pack('<HHHBBBB', w, ht, NULL, 0, len(items), 1, 0) + b''.join(struct.pack('<H', k) for k in items)
 def text(i, w, ht, font, s, just, opts):
     ref(font); v = s.encode('latin-1')
     return h(i,11) + struct.pack('<HHBHBHBH', w, ht, WHITE, font, opts, NULL, just, len(v)) + v + b'\x00'
@@ -463,6 +465,9 @@ def build():
     SetTecu = new('SetTecu', boolean, 40, F_VALUE, 0); SetNmea = new('SetNmea', boolean, 40, F_VALUE, 0)
     SetTecuDetail = out('SetTecuDetail', 392, 14, F_LABEL)
     SetAbout1 = out('SetAbout1', 448, 20, F_VALUE); SetAbout2 = out('SetAbout2', 448, 14, F_LABEL)
+    # Item 0 is automatic and item n is number n, so the list's value is the setting itself
+    number_items = [label(92, 20, F_VALUE, 'Auto' if n == 0 else str(n), 1) for n in range(33)]
+    SetTcNumber = new('SetTcNumber', ilist, 92, 20, number_items); SetTcNumberDetail = out('SetTcNumberDetail', 296, 14, F_LABEL)
     settings = hdr('Settings'); y = 52
     def group(title):
         nonlocal y
@@ -472,21 +477,26 @@ def build():
         settings.extend([(label(392, 20, F_VALUE, title), 16, y + 5), (box, 424, y + 2)])
         if detail: settings.append((detail, 16, y + 27))
         y += 46; settings.append((SEP, 16, y - 1))
-    group('Section control')
-    setting('On when an implement connects', SetScOnConnect)
-    setting('On when AgOpenGPS opens a field', SetScOnField)
+    def number_list(box):  # An Input List has no frame of its own
+        settings.extend([(new(None, rect, 100, 32, FillWhite, LineGrey2, 0), 316, y + 6), (box, 320, y + 12)])
+    group('Task controller')
+    number_list(SetTcNumber)
+    settings.extend([(label(296, 20, F_VALUE, 'Number on the bus'), 16, y + 5), (SetTcNumberDetail, 16, y + 27)])
+    y += 46; settings.append((SEP, 16, y - 1))
+    setting('Section control on connect', SetScOnConnect, label(392, 14, F_LABEL, 'When an implement connects'))
+    setting('Section control on field', SetScOnField, label(392, 14, F_LABEL, 'When AgOpenGPS opens a field'))
     y += 8; group('Send to the implement')
     setting('Speed (Tractor ECU)', SetTecu, SetTecuDetail)
     setting('GPS course and speed (NMEA 2000)', SetNmea, label(392, 14, F_LABEL, 'Needs the Tractor ECU'))
     y += 8; group('About')
     settings += [(SetAbout1, 16, y + 2), (SetAbout2, 16, y + 24),
-                 (out('SetHint', 448, 14, F_HINT, just=1), 16, y + 50)]
+                 (out('SetHint', 448, 14, F_HINT, just=1), 16, y + 46)]
     TestSpeed = new('TestSpeed', inum, 80, 22, F_VALUE, 0, 300, 0.1, 1)
     DeveloperGroup = new('DeveloperGroup', container, 448, 62, 1, [
         (label(448, 14, F_GROUP, 'Developer mode'), 0, 0), (label(280, 20, F_VALUE, 'Test speed'), 0, 23), (TestSpeed, 300, 20),
         (label(48, 20, F_VALUE, 'km/h'), 388, 23),
         (label(448, 14, F_LABEL, 'Hold Settings 5 s to leave.'), 0, 45)])
-    settings.append((DeveloperGroup, 16, 384))
+    settings.append((DeveloperGroup, 16, 416))
 
     AlarmText = out('AlarmText', 448, 120, F_VALUE, just=1, multi=True)
     alarm_ch = [(new(None, rect, 480, 44, FillRed, LineSep), 0, 0), (label(400, 28, F_TITLE, 'Alarm'), 12, 9),
@@ -594,7 +604,7 @@ BoomRows BoomLabel0 BoomGap0 BoomSep0 BoomCell0 SectionsHidden
 SectionsNumber0 DeveloperTapLayer TapButton0 HeaderBar FillDeveloper SetHint EventDot0 EventTime0 EventTitle0 EventDetail0 EventActive0
 DevicesTitle DevDot0 DevPicture0 DevName0 DevLineA0 DevLineB0 DevSeparator0 PicTractor PicTaskController PicTerminal
 PicSeeder PicSprayer PicSpreader PicCultivator PicImplement
-SetScOnConnect SetScOnField SetTecu SetTecuDetail SetNmea SetAbout1 SetAbout2 DeveloperGroup TestSpeed AlarmText
+SetTcNumber SetTcNumberDetail SetScOnConnect SetScOnField SetTecu SetTecuDetail SetNmea SetAbout1 SetAbout2 DeveloperGroup TestSpeed AlarmText
 MaskRate SoftKeyMaskRate RateElement0 RateType0 RateSource0 RateNow0 RateElementButton0 RateSourceButton0 RateRow0 RatePrev RateNext RatePageText RatePaging RateAskAgain RateAskAgainGroup RateWarning
 MaskTask KeyTask TaskTitle TaskField TaskState TaskStarted TaskImplement TaskTotal0 TaskValue0 TaskTotalRow0 TaskFinish TaskFinishText TaskFinishGroup
 TaskImport TaskImportText TaskImportStatus FontButtonOff FontButtonOn'''.split()
