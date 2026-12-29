@@ -1594,7 +1594,7 @@ void Application::update_vt_devices(const UiStatus &status, ClientMap &clients, 
 void Application::update_vt_settings()
 {
 	vtCommands->number(SetTcNumber, settings->get_tc_number());
-	vtCommands->string(SetTcNumberDetail, bus_number_text(settings->get_tc_number(), tcNumberAtStart, static_cast<std::uint8_t>(tcCF->get_NAME().get_function_instance() + 1)), SetTcNumberDetail_LEN);
+	vtCommands->string(SetTcNumberDetail, bus_number_text(settings->get_tc_number(), tcNumberAtStart, static_cast<std::uint8_t>(tcCF->get_NAME().get_function_instance() + 1), settings->get_last_automatic_tc_number()), SetTcNumberDetail_LEN);
 	vtCommands->number(SetScOnConnect, settings->is_section_control_on_connect());
 	vtCommands->number(SetScOnField, settings->is_section_control_on_field_open());
 	vtCommands->number(SetTecu, settings->is_tecu_enabled());

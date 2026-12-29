@@ -137,6 +137,20 @@ bool Settings::load()
 		}
 	}
 
+	lastAutomaticTcNumber = 0;
+	if (data.contains("lastAutomaticTcNumber"))
+	{
+		try
+		{
+			const int number = data["lastAutomaticTcNumber"].get<int>();
+			lastAutomaticTcNumber = (number >= 1 && number <= MAX_TC_NUMBER) ? static_cast<std::uint8_t>(number) : 0;
+		}
+		catch (const nlohmann::json::exception &e)
+		{
+			std::cout << "[" << get_timestamp() << "] Error parsing 'lastAutomaticTcNumber': " << e.what() << std::endl;
+		}
+	}
+
 	if (data.contains("languageCode"))
 	{
 		try
@@ -189,6 +203,7 @@ bool Settings::save() const
 	data["tcVersion"] = tcVersion;
 	data["tcNumber"] = tcNumber;
 	data["tecuNumber"] = tecuNumber;
+	data["lastAutomaticTcNumber"] = lastAutomaticTcNumber;
 	data["languageCode"] = languageCode;
 	data["countryCode"] = countryCode;
 
@@ -386,6 +401,19 @@ bool Settings::set_tecu_number(std::uint8_t number, bool save)
 	}
 	tecuNumber = previousNumber;
 	return false;
+}
+
+std::uint8_t Settings::get_last_automatic_tc_number() const
+{
+	std::scoped_lock lock(settingsMutex);
+	return lastAutomaticTcNumber;
+}
+
+bool Settings::set_last_automatic_tc_number(std::uint8_t number)
+{
+	std::scoped_lock lock(settingsMutex);
+	lastAutomaticTcNumber = number;
+	return save();
 }
 
 std::string Settings::get_language_code() const
