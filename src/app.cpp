@@ -221,23 +221,20 @@ static bool check_tc_address_conflict(const std::shared_ptr<isobus::InternalCont
 	return conflictActive;
 }
 
-namespace
+static std::unique_ptr<isobus::DiagnosticProtocol> make_diagnostic_protocol(const std::shared_ptr<isobus::InternalControlFunction> &controlFunction, const std::string &model)
 {
-	std::unique_ptr<isobus::DiagnosticProtocol> make_diagnostic_protocol(const std::shared_ptr<isobus::InternalControlFunction> &controlFunction, const std::string &model)
-	{
-		using Field = isobus::DiagnosticProtocol::ECUIdentificationFields;
-		auto diagnostics = std::make_unique<isobus::DiagnosticProtocol>(controlFunction);
-		diagnostics->set_ecu_id_field(Field::PartNumber, "AOG-TC");
-		diagnostics->set_ecu_id_field(Field::ManufacturerName, "AgOpenGPS");
-		diagnostics->set_ecu_id_field(Field::Type, model);
-		diagnostics->set_product_identification_code("AOG-TC");
-		diagnostics->set_product_identification_brand("AgOpenGPS");
-		diagnostics->set_product_identification_model(model);
-		diagnostics->set_software_id_field(0, "AOG-TC " PROJECT_VERSION " (" + std::string(git_Describe()) + ")");
-		diagnostics->initialize();
-		return diagnostics;
-	}
-} // namespace
+	using Field = isobus::DiagnosticProtocol::ECUIdentificationFields;
+	auto diagnostics = std::make_unique<isobus::DiagnosticProtocol>(controlFunction);
+	diagnostics->set_ecu_id_field(Field::PartNumber, "AOG-TC");
+	diagnostics->set_ecu_id_field(Field::ManufacturerName, "AgOpenGPS");
+	diagnostics->set_ecu_id_field(Field::Type, model);
+	diagnostics->set_product_identification_code("AOG-TC");
+	diagnostics->set_product_identification_brand("AgOpenGPS");
+	diagnostics->set_product_identification_model(model);
+	diagnostics->set_software_id_field(0, "AOG-TC " PROJECT_VERSION " (" + std::string(git_Describe()) + ")");
+	diagnostics->initialize();
+	return diagnostics;
+}
 
 Application::Application(std::shared_ptr<isobus::CANHardwarePlugin> canDriver) :
   canDriver(canDriver)
