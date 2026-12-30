@@ -185,6 +185,8 @@ While the field is open the TC requests every total with the Total trigger metho
 
 A task goes on each time its field opens again, until the operator finishes it on the VT's Task page. Finishing doesn't stop a task whose field is open: it stops when the field closes, and the next time that field opens a new task starts. "Keep task open" takes the finish back.
 
+The operator can move the visit that runs, or the last one, to a task from farm management software and back (see "Task files" in §3). The bit doesn't change for that. An implement that has counted nothing in this visit is set to that task's totals at once: the TC requests its totals first and sets nothing if one has moved. An implement that has counted gets nothing: it counts on from the value it had, and the TC corrects what it reports until the field closes. The next time the field opens, the task of the last visit to that field goes on. When that one is finished, or from an older office file, the field's last task without an office task goes on, or a new one starts.
+
 If the TC stops while a task runs (a power cut, or the PC shut down with the field open), the period ends at the last save. After the next start, once AgOpenGPS reports no open field, the VT asks the operator to open that field again or to finish the task. When AgOpenGPS still has the field open, the task just goes on.
 
 #### `0xF4` — Guidance track context
@@ -421,14 +423,14 @@ The totals the TC collects per field (see `0xF3`) are kept next to `settings.jso
 
 | File | Contents |
 |---|---|
-| `tasks.json` | One task per field, with a period for each time the field was open: start, stop, when each implement was connected, and the totals. Read at start-up. |
+| `tasks.json` | One task per field, or more once one is finished or an office task is picked, with a period for each time the field was open: start, stop, when each implement was connected, and the totals. A task the operator picked from an office file also has an `office` object: the folder, the task's ID and name, and the totals the office sent. Read at start-up. |
 | `TASKDATA/TASKDATA.XML` | The same tasks, implements and totals as ISOXML (ISO 11783-10, version 3.3), with a device allocation (`DAN`) for each time an implement was connected, for farm management software. The TC only writes it. |
 
 Both are saved when a field opens, once a minute while it is open, and when it closes. A `tasks.json` that can't be read is renamed to `tasks.json.<Unix time>.bad` and the TC starts with an empty one.
 
 To take the export to farm management software, close the field, wait until the VT's Task page shows PAUSED or FINISHED (the final totals take up to 15 s), then copy the whole `TASKDATA` folder to the root of a USB stick.
 
-The TC can also take in the `TASKDATA` folder your farm management software made. It checks it and keeps it. Its tasks can't be picked on the VT yet.
+The TC can also take in the `TASKDATA` folder your farm management software made. It checks it and keeps it, and the operator can pick its tasks on the VT.
 
 ```
 office/
@@ -449,6 +451,12 @@ The TC takes nothing in by itself. Once the copy has finished, press Import on t
 | Office file not imported | The event says why. The folder stays in `office/import/` and the one before stays in use: put it right and press Import again. |
 
 If another program has the current file open when the TC starts, the TC tries it again every second while no field is open, and uses no older one until then.
+
+When a field opens that has tasks in the current office file, the VT's events and the Home page say so. The operator picks one under Task, Task list. The names match when they are the same, in any mix of capitals, or when AgOpenGPS's name goes on after a space, as in "North 2026-12-22". The list has the tasks for this field first and all others below, so a field with another name can be picked for too. Tasks with the same name and field show their ID behind the name. Completed tasks aren't listed.
+
+Picking moves this visit and what was counted in it, not the older ones. It works while the field is open and after it closed, until another field opens, and also after a restart. "No office task" moves it back. When the task has totals from the office for the same implement (NAME, structure label, element and DDI), the TC counts on from them. An average, a maximum or a minimum can't be split, so it stays as the implement reports it. If the implement counted nothing in this visit, the task keeps its own.
+
+The picked work is still in `TASKDATA/TASKDATA.XML` like all other work. The TC doesn't write a file back to the office yet.
 
 The TC never deletes a file in `office/`. The XML files must be UTF-8 without a DOCTYPE, at most 10 MB together and 32 levels deep.
 
