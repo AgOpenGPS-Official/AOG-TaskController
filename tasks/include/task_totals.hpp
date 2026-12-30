@@ -177,9 +177,9 @@ private:
 	/// @returns the field's last plain record if it is unfinished, also when its visits moved away
 	std::optional<std::size_t> plain_record(const std::string &field) const;
 	/// @returns the totals a visit starts with in this record: those of the visit before it, and the office's own
-	std::vector<TotalValue> values_before(const Task &record, std::size_t period) const;
-	/// @brief Adds the office's totals of the implements we know, unless the values have them already
-	void add_office_totals(const Task &record, std::vector<TotalValue> &values) const;
+	std::vector<TotalValue> values_before(const Task &record, std::size_t period, const std::vector<DeviceAllocation> &allocations) const;
+	/// @brief Adds the office's totals of the implements we know, unless the values have them already. Each goes to one device: the first that took part, or the only one that matches
+	void add_office_totals(const Task &record, const std::vector<DeviceAllocation> &allocations, std::vector<TotalValue> &values) const;
 	/// @brief After a visit moved: notes the implements that counted nothing in it, so they get the record's totals
 	void mark_picked(const std::vector<TotalValue> &before, const std::vector<TotalValue> &carried);
 	std::int64_t shift(std::size_t device, std::uint16_t element, std::uint16_t ddi) const;
