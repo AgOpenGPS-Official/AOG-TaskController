@@ -12,6 +12,7 @@
 #include <atomic>
 #include <boost/asio.hpp>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -53,7 +54,8 @@ class Application
 public:
 	explicit Application(std::shared_ptr<isobus::CANHardwarePlugin> canDriver);
 
-	bool initialize();
+	/// @param waitWhileRunning waits that many ms, returns false when the app has to stop
+	bool initialize(const std::function<bool(std::uint32_t)> &waitWhileRunning);
 	bool update();
 	void stop();
 
@@ -93,7 +95,7 @@ private:
 	/// @brief Looks for a folder to import and adds an event when one appears. Call every second.
 	void check_office_import();
 
-	bool setup_can_hardware();
+	bool setup_can_hardware(const std::function<bool(std::uint32_t)> &waitWhileRunning);
 	bool setup_control_functions();
 	void setup_task_controller_server();
 	void setup_tecu_interfaces();

@@ -226,12 +226,12 @@ Application::Application(std::shared_ptr<isobus::CANHardwarePlugin> canDriver) :
 {
 }
 
-bool Application::initialize()
+bool Application::initialize(const std::function<bool(std::uint32_t)> &waitWhileRunning)
 {
 	bool initialized = false;
 	settings->load();
 
-	if (setup_can_hardware() && setup_control_functions())
+	if (setup_can_hardware(waitWhileRunning) && setup_control_functions())
 	{
 		setup_task_controller_server();
 		setup_tecu_interfaces();
@@ -254,7 +254,7 @@ bool Application::initialize()
 	return initialized;
 }
 
-bool Application::setup_can_hardware()
+bool Application::setup_can_hardware([[maybe_unused]] const std::function<bool(std::uint32_t)> &waitWhileRunning)
 {
 	if (nullptr == canDriver)
 	{
@@ -264,7 +264,24 @@ bool Application::setup_can_hardware()
 	isobus::CANHardwareInterface::set_number_of_can_channels(1);
 	isobus::CANHardwareInterface::assign_can_channel_frame_handler(0, canDriver);
 
-	if ((!isobus::CANHardwareInterface::start()) || (!canDriver->get_is_valid()))
+	bool started = isobus::CANHardwareInterface::start();
+#if defined(ISOBUS_PROEMIONCANLINK_AVAILABLE)
+	// The driver only reconnects by itself after a first connection, and a CANlink can still be starting when we do
+	static constexpr std::uint32_t CANLINK_START_WAIT_MS = 60000;
+	const auto startWaitBegin = isobus::SystemTiming::get_timestamp_ms();
+	while ((!started) && (nullptr != std::dynamic_pointer_cast<isobus::ProemionCANLinkInterface>(canDriver)) &&
+	       (isobus::SystemTiming::get_time_elapsed_ms(startWaitBegin) < CANLINK_START_WAIT_MS))
+	{
+		log("Init") << "The CANlink can't be reached yet, trying again..." << std::endl;
+		if (!waitWhileRunning(1000))
+		{
+			break;
+		}
+		started = isobus::CANHardwareInterface::start();
+	}
+#endif
+
+	if ((!started) || (!canDriver->get_is_valid()))
 	{
 		const std::string reason = canDriver->get_last_error();
 		log() << "Failed to start CAN hardware interface." << (reason.empty() ? "" : " " + reason) << std::endl;
