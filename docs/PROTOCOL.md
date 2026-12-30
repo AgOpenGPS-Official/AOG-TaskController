@@ -413,7 +413,7 @@ The TC reads `settings.json` from a per-user config directory:
 | `languageCode` | `string` | `"en"` | Two-character language code advertised through the ISOBUS language interface. |
 | `countryCode` | `string` | `"US"` | Two-character country code advertised through the ISOBUS language interface. |
 
-Unknown keys are ignored. Settings updates are written to a temporary file and atomically renamed over `settings.json`; the previous file is preserved if writing fails.
+Unknown keys are ignored. Settings updates are written to a temporary file and atomically renamed over `settings.json`; the previous file is preserved if writing fails. A `settings.json` that is not valid JSON is renamed to `settings.json.<Unix time>.bad` and the TC starts with the default settings.
 
 ### Task files
 

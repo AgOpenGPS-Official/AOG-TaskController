@@ -2,6 +2,8 @@
 
 #include <gtest/gtest.h>
 
+#include <cstddef>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -10,29 +12,31 @@
 class SettingsFile : public testing::Test
 {
 protected:
+	std::filesystem::path directory;
 	std::filesystem::path path;
 
 	void SetUp() override
 	{
 		// CTest runs each test in its own process, possibly at the same time
-		path = std::filesystem::temp_directory_path() / (std::string("aog_tc_settings_") + testing::UnitTest::GetInstance()->current_test_info()->name() + ".json");
-		remove_files();
+		directory = std::filesystem::temp_directory_path() / (std::string("aog_tc_settings_") + testing::UnitTest::GetInstance()->current_test_info()->name());
+		std::filesystem::remove_all(directory);
+		std::filesystem::create_directories(directory);
+		path = directory / "settings.json";
 	}
 
 	void TearDown() override
 	{
-		remove_files();
+		std::filesystem::remove_all(directory);
 	}
 
-	std::filesystem::path copy_path() const
+	std::filesystem::path bad_path(std::time_t time) const
 	{
-		return path.string() + ".invalid";
+		return directory / ("settings.json." + std::to_string(time) + ".bad");
 	}
 
-	void remove_files() const
+	std::ptrdiff_t file_count() const
 	{
-		std::filesystem::remove(path);
-		std::filesystem::remove(copy_path());
+		return std::distance(std::filesystem::directory_iterator(directory), std::filesystem::directory_iterator());
 	}
 
 	void write(const std::string &text) const
@@ -40,17 +44,20 @@ protected:
 		std::ofstream(path, std::ios::binary) << text;
 	}
 
-	void expect_defaults_and_a_copy(const std::string &text) const
+	void expect_defaults_and_moved_aside(const std::string &text) const
 	{
 		write(text);
 		Settings settings;
 		bool loaded = true;
+		const std::time_t before = std::time(nullptr);
 		ASSERT_NO_THROW(loaded = settings.load(path));
 		EXPECT_FALSE(loaded);
 		EXPECT_EQ(3, settings.get_tc_version());
-		std::ifstream copy(copy_path(), std::ios::binary);
-		ASSERT_TRUE(copy.is_open());
-		EXPECT_EQ(text, std::string(std::istreambuf_iterator<char>(copy), {}));
+		const std::time_t after = std::time(nullptr);
+		EXPECT_FALSE(std::filesystem::exists(path));
+		std::ifstream bad(std::filesystem::exists(bad_path(before)) ? bad_path(before) : bad_path(after), std::ios::binary);
+		ASSERT_TRUE(bad.is_open());
+		EXPECT_EQ(text, std::string(std::istreambuf_iterator<char>(bad), {}));
 	}
 };
 
@@ -61,7 +68,8 @@ TEST_F(SettingsFile, ValidFileIsLoaded)
 	EXPECT_TRUE(settings.load(path));
 	EXPECT_EQ(4, settings.get_tc_version());
 	EXPECT_EQ("10.0.7.0", settings.get_subnet_string());
-	EXPECT_FALSE(std::filesystem::exists(copy_path()));
+	EXPECT_TRUE(std::filesystem::exists(path));
+	EXPECT_EQ(1, file_count());
 }
 
 TEST_F(SettingsFile, MissingFileKeepsTheDefaults)
@@ -69,22 +77,30 @@ TEST_F(SettingsFile, MissingFileKeepsTheDefaults)
 	Settings settings;
 	EXPECT_FALSE(settings.load(path));
 	EXPECT_EQ(3, settings.get_tc_version());
-	EXPECT_FALSE(std::filesystem::exists(copy_path()));
+	EXPECT_EQ(0, file_count());
 }
 
 TEST_F(SettingsFile, MissingCommaDoesNotStopTheProgram)
 {
-	expect_defaults_and_a_copy("{\n    \"tcVersion\": 4\n    \"vtEnabled\": false\n}");
+	expect_defaults_and_moved_aside("{\n    \"tcVersion\": 4\n    \"vtEnabled\": false\n}");
 }
 
 TEST_F(SettingsFile, EmptyFileDoesNotStopTheProgram)
 {
-	expect_defaults_and_a_copy("");
+	expect_defaults_and_moved_aside("");
 }
 
 TEST_F(SettingsFile, FileThatIsNoObjectDoesNotStopTheProgram)
 {
-	expect_defaults_and_a_copy("[1, 2]");
+	expect_defaults_and_moved_aside("[1, 2]");
+}
+
+TEST_F(SettingsFile, EarlierBadFileIsKept)
+{
+	std::ofstream(bad_path(1), std::ios::binary) << "earlier";
+	expect_defaults_and_moved_aside("{");
+	EXPECT_TRUE(std::filesystem::exists(bad_path(1)));
+	EXPECT_EQ(2, file_count());
 }
 
 TEST_F(SettingsFile, WrongValuesFallBackOneByOne)

@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -45,13 +46,13 @@ bool Settings::load(const std::filesystem::path &path)
 	file.close();
 	if (!data.is_object())
 	{
-		// The next save replaces the file, so keep the operator's version for repair
-		std::filesystem::path copy = path;
-		copy += ".invalid";
-		std::error_code copyError;
-		std::filesystem::copy_file(path, copy, std::filesystem::copy_options::overwrite_existing, copyError);
+		// The next save replaces the file, so move the operator's version aside for repair, like tasks.json
+		std::filesystem::path badPath = path;
+		badPath += "." + std::to_string(std::time(nullptr)) + ".bad";
+		std::error_code error;
+		std::filesystem::rename(path, badPath, error);
 		std::cout << "[" << get_timestamp() << "] " << path.string() << " is not valid JSON, using the default settings. "
-		          << (copyError ? "Could not keep a copy: " + copyError.message() : "Kept a copy as " + copy.string()) << std::endl;
+		          << (error ? "Can't move it aside: " + error.message() : "Kept as " + badPath.string()) << std::endl;
 		return false;
 	}
 
