@@ -703,8 +703,10 @@ void Application::handle_vt_disconnected()
 	{
 		log("VT") << "WARNING: VT address was detected, but the client did not connect within 30 seconds. "
 		          << "Reported VT capabilities: " << describe_vt(*vtClient)
-		          << ". The pool requires six navigation softkeys. Check VT paging support and clear the terminal's cached/stored object pool before retrying."
+		          << ". The pool requires six navigation softkeys. Check VT paging support and clear the terminal's cached/stored object pool before retrying. "
+		          << "If the VT rejected the pool, set another tcNumber in settings.json: some VTs reject our NAME after its address changed."
 		          << std::endl;
+		send_hardware_message("VT did not load our pages. Upload error? Change the TC number", 20, HW_MSG_ALERT);
 		vtConnectionWarningLogged = true;
 	}
 
@@ -903,7 +905,7 @@ UiInputs Application::gather_ui_inputs(ClientState *implement, std::uint64_t imp
 	inputs.interruptedField = tcServer->interrupted_field().value_or("");
 	inputs.sectionDemandArriving = sectionDemand.is_arriving();
 	inputs.xteRaw = lastXteValue;
-	inputs.tcAddressOk = tcCF && tcCF->get_address_valid() && (tcCF->get_address() == PREFERRED_TC_ADDRESS);
+	inputs.tcAddressOk = tcCF && tcCF->get_address_valid() && ((tcCF->get_address() == PREFERRED_TC_ADDRESS) || (0 != tcCF->get_NAME().get_function_instance()));
 	inputs.tecuClaimFailed = tecuClaimFailed;
 	inputs.developerMode = developerMode.is_on();
 	inputs.aogSubnet = subnet_text(settings->get_subnet());

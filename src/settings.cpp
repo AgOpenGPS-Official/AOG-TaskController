@@ -136,6 +136,26 @@ bool Settings::load()
 		}
 	}
 
+	tcAddresses.clear();
+	if (data.contains("tcAddresses"))
+	{
+		try
+		{
+			for (const auto &[key, value] : data["tcAddresses"].get<std::map<std::string, int>>())
+			{
+				const int number = std::atoi(key.c_str());
+				if (number >= 1 && number <= MAX_TC_NUMBER && value >= 128 && value <= 247) // Self-configurable addresses
+				{
+					tcAddresses[static_cast<std::uint8_t>(number)] = static_cast<std::uint8_t>(value);
+				}
+			}
+		}
+		catch (const nlohmann::json::exception &e)
+		{
+			std::cout << "[" << get_timestamp() << "] Error parsing 'tcAddresses': " << e.what() << std::endl;
+		}
+	}
+
 	if (data.contains("languageCode"))
 	{
 		try
@@ -188,6 +208,11 @@ bool Settings::save() const
 	data["tcVersion"] = tcVersion;
 	data["tcNumber"] = tcNumber;
 	data["lastAutomaticTcNumber"] = lastAutomaticTcNumber;
+	data["tcAddresses"] = json::object();
+	for (const auto &[number, address] : tcAddresses)
+	{
+		data["tcAddresses"][std::to_string(number)] = address;
+	}
 	data["languageCode"] = languageCode;
 	data["countryCode"] = countryCode;
 
@@ -374,6 +399,20 @@ bool Settings::set_last_automatic_tc_number(std::uint8_t number)
 {
 	std::scoped_lock lock(settingsMutex);
 	lastAutomaticTcNumber = number;
+	return save();
+}
+
+std::optional<std::uint8_t> Settings::get_tc_address(std::uint8_t number) const
+{
+	std::scoped_lock lock(settingsMutex);
+	const auto found = tcAddresses.find(number);
+	return tcAddresses.end() == found ? std::nullopt : std::optional<std::uint8_t>(found->second);
+}
+
+bool Settings::set_tc_address(std::uint8_t number, std::uint8_t address)
+{
+	std::scoped_lock lock(settingsMutex);
+	tcAddresses[number] = address;
 	return save();
 }
 
