@@ -221,6 +221,24 @@ static bool check_tc_address_conflict(const std::shared_ptr<isobus::InternalCont
 	return conflictActive;
 }
 
+namespace
+{
+	std::unique_ptr<isobus::DiagnosticProtocol> make_diagnostic_protocol(const std::shared_ptr<isobus::InternalControlFunction> &controlFunction, const std::string &model)
+	{
+		using Field = isobus::DiagnosticProtocol::ECUIdentificationFields;
+		auto diagnostics = std::make_unique<isobus::DiagnosticProtocol>(controlFunction);
+		diagnostics->set_ecu_id_field(Field::PartNumber, "AOG-TC");
+		diagnostics->set_ecu_id_field(Field::ManufacturerName, "AgOpenGPS");
+		diagnostics->set_ecu_id_field(Field::Type, model);
+		diagnostics->set_product_identification_code("AOG-TC");
+		diagnostics->set_product_identification_brand("AgOpenGPS");
+		diagnostics->set_product_identification_model(model);
+		diagnostics->set_software_id_field(0, "AOG-TC " PROJECT_VERSION " (" + std::string(git_Describe()) + ")");
+		diagnostics->initialize();
+		return diagnostics;
+	}
+} // namespace
+
 Application::Application(std::shared_ptr<isobus::CANHardwarePlugin> canDriver) :
   canDriver(canDriver)
 {
@@ -322,6 +340,8 @@ bool Application::setup_control_functions()
 
 	log("Init") << "Creating Task Controller control function..." << std::endl;
 	tcCF = isobus::CANNetworkManager::CANNetwork.create_internal_control_function(tcNAME, 0, isobus::preferred_addresses::IndustryGroup2::TaskController_MappingComputer); // The preferred address for a TC is defined in ISO 11783
+	// Created before the address is claimed so that no request is refused; the answers go out from update()
+	tcDiagnostics = make_diagnostic_protocol(tcCF, "Task Controller");
 
 	// Wait for TC address claim with bounded wait loop (no async to avoid blocking on destruction)
 	// J1939-81: wait 250 ms after claiming an address in 128-247 before sending
@@ -364,6 +384,7 @@ bool Application::setup_control_functions()
 	{ // Only create TECU if TC was created and ECU is enabled
 		log("Init") << "Creating Tractor ECU control function..." << std::endl;
 		tecuCF = isobus::CANNetworkManager::CANNetwork.create_internal_control_function(tecuNAME, 0, isobus::preferred_addresses::IndustryGroup2::TractorECU);
+		tecuDiagnostics = make_diagnostic_protocol(tecuCF, "Tractor ECU");
 
 		log("Init") << "Tractor ECU control function created, waiting for address claim..." << std::endl;
 
@@ -402,6 +423,7 @@ bool Application::setup_control_functions()
 				log("Warning") << "TECU failed to claim address " << static_cast<int>(isobus::preferred_addresses::IndustryGroup2::TractorECU) << "! Another TECU may be on the bus." << std::endl;
 			}
 			log("Warning") << "TECU functionality will be disabled." << std::endl;
+			// tecuDiagnostics stays, as the stack thread may be in one of its callbacks
 			tecuCF.reset(); // Release the failed control function
 		}
 	}
@@ -458,27 +480,27 @@ void Application::setup_task_controller_server()
 	isobus::CANNetworkManager::CANNetwork.add_global_parameter_group_number_callback(static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::LanguageCommand), on_language_command, this);
 	isobus::CANNetworkManager::CANNetwork.add_any_control_function_parameter_group_number_callback(static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::WheelBasedSpeedAndDistance), on_tractor_speed, this);
 	isobus::CANNetworkManager::CANNetwork.add_any_control_function_parameter_group_number_callback(static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::GroundBasedSpeedAndDistance), on_tractor_speed, this);
-	tcFunctionalities = std::make_unique<isobus::ControlFunctionFunctionalities>(tcCF);
-	tcFunctionalities->set_functionality_is_supported(
+	auto &tcFunctionalities = tcDiagnostics->ControlFunctionFunctionalitiesMessageInterface;
+	tcFunctionalities.set_functionality_is_supported(
 	  isobus::ControlFunctionFunctionalities::Functionalities::TaskControllerBasicServer,
 	  1,
 	  true);
-	tcFunctionalities->set_functionality_is_supported(
+	tcFunctionalities.set_functionality_is_supported(
 	  isobus::ControlFunctionFunctionalities::Functionalities::TaskControllerGeoServer,
 	  1,
 	  announceTcGeo); // setting announceTcGeo: TC-GEO without polygon maps (the TC sends rate setpoints)
-	tcFunctionalities->set_task_controller_geo_server_option_state(
+	tcFunctionalities.set_task_controller_geo_server_option_state(
 	  isobus::ControlFunctionFunctionalities::TaskControllerGeoServerOptions::PolygonBasedPrescriptionMapsAreSupported,
 	  false);
-	tcFunctionalities->set_functionality_is_supported(
+	tcFunctionalities.set_functionality_is_supported(
 	  isobus::ControlFunctionFunctionalities::Functionalities::TaskControllerSectionControlServer,
 	  1,
 	  true);
-	tcFunctionalities->set_task_controller_section_control_server_option_state(1, 64);
+	tcFunctionalities.set_task_controller_section_control_server_option_state(1, 64);
 
 	// Announce the Task Controller TRACK Server (functionality 27; the stack still calls it Tramline),
 	// telling implements this TC negotiates a track control level.
-	tcFunctionalities->set_functionality_is_supported(isobus::ControlFunctionFunctionalities::Functionalities::TaskControllerTramlineServer, 1, true);
+	tcFunctionalities.set_functionality_is_supported(isobus::ControlFunctionFunctionalities::Functionalities::TaskControllerTramlineServer, 1, true);
 
 	log("Init") << "TC announced TC-BAS" << (announceTcGeo ? ", TC-GEO (no polygon maps)" : "") << ", TC-SC (1 boom / 64 sections) and TC-TRACK via PGN 64654" << std::endl;
 }
@@ -488,13 +510,13 @@ void Application::setup_tecu_interfaces()
 	if (tecuCF && tecuCF->get_address_valid())
 	{
 		log("Init") << "Creating TECU Control Function Functionalities..." << std::endl;
-		tecuFunctionalities = std::make_unique<isobus::ControlFunctionFunctionalities>(tecuCF);
+		auto &tecuFunctionalities = tecuDiagnostics->ControlFunctionFunctionalitiesMessageInterface;
 		// Announce as Basic Tractor ECU Server Class 1
-		tecuFunctionalities->set_functionality_is_supported(
+		tecuFunctionalities.set_functionality_is_supported(
 		  isobus::ControlFunctionFunctionalities::Functionalities::BasicTractorECUServer,
 		  2, // Generation 2 (Version 2)
 		  true);
-		tecuFunctionalities->set_basic_tractor_ECU_server_option_state(
+		tecuFunctionalities.set_basic_tractor_ECU_server_option_state(
 		  isobus::ControlFunctionFunctionalities::BasicTractorECUOptions::Class1NoOptions,
 		  true);
 		log("Init") << "TECU announced as Class 1 Tractor ECU (PGN 64654)" << std::endl;
@@ -1060,10 +1082,10 @@ bool Application::update()
 			add_event({ "", "Totals not restored", "TC adds them up: " + (snapshot != implementSnapshots.end() ? snapshot->second.displayName : std::string("an implement")), UiColour::Amber });
 		}
 	}
-	if (tcFunctionalities)
-		tcFunctionalities->update();
-	if (tecuFunctionalities)
-		tecuFunctionalities->update();
+	if (tcDiagnostics)
+		tcDiagnostics->update();
+	if (tecuDiagnostics && tecuCF)
+		tecuDiagnostics->update();
 	if (speedMessagesInterface)
 	{
 		warn_if_late("speedMessagesInterface->update()", lastSpeedUpdateCallMs, 200);

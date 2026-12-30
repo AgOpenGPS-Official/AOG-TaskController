@@ -22,7 +22,7 @@
 #include <vector>
 
 #include "isobus/hardware_integration/can_hardware_plugin.hpp"
-#include "isobus/isobus/isobus_functionalities.hpp"
+#include "isobus/isobus/isobus_diagnostic_protocol.hpp"
 #include "isobus/isobus/isobus_preferred_addresses.hpp"
 #include "isobus/isobus/isobus_speed_distance_messages.hpp"
 #include "isobus/isobus/isobus_virtual_terminal_client.hpp"
@@ -182,8 +182,8 @@ private:
 	std::unique_ptr<isobus::SpeedMessagesInterface> speedMessagesInterface;
 	std::unique_ptr<isobus::NMEA2000MessageInterface> nmea2000MessageInterface;
 	std::unique_ptr<TractorFacilities> tractorFacilities;
-	std::unique_ptr<isobus::ControlFunctionFunctionalities> tecuFunctionalities;
-	std::unique_ptr<isobus::ControlFunctionFunctionalities> tcFunctionalities;
+	std::unique_ptr<isobus::DiagnosticProtocol> tecuDiagnostics;
+	std::unique_ptr<isobus::DiagnosticProtocol> tcDiagnostics;
 	std::shared_ptr<isobus::VirtualTerminalClient> vtClient;
 	std::unique_ptr<VtCommandCache> vtCommands;
 	std::vector<std::uint8_t> vtObjectPool;

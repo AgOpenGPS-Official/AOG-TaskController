@@ -68,8 +68,9 @@ from main, it runs on main. Read the code, not the comments around it.
   correlates with VT activity rather than DDOP upload, look here first.
 - **Some stack interfaces are shared the same way.** The speed and NMEA 2000 interfaces add received
   messages to their lists on the stack update thread, and main prunes those lists in `update()`.
-  `ControlFunctionFunctionalities` sets transmit flags from request callbacks while main processes
-  them in `update()`. None of these is locked.
+  Those lists aren't locked. `DiagnosticProtocol`, and its `ControlFunctionFunctionalities`, set atomic
+  transmit flags from request callbacks on the stack update thread, and main processes them in
+  `update()`; the diagnostic trouble codes and the waiting requests are locked.
 
 ## Also worth knowing: `get_object_by_index()` can return null
 
