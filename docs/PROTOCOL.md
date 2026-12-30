@@ -88,6 +88,7 @@ All PGNs sent **by AgIO/AgValonia to the TC** use source `0x7F`, except `0xD6` (
 
 | PGN | Name | Length | Payload |
 |---|---|---|---|
+| `0x64` (100) | Corrected position | 16 or 24 | `[longitude f64, latitude f64, heading f64]` in degrees, little-endian. Older AOG versions send no heading. See below. |
 | `0xC9` (201) | Subnet detection | 5 | `[0xC9, 0xC9, IP0, IP1, IP2]` |
 | `0xD6` (214) | GPS/IMU data | variable (≥39 used) | Only byte 38 (fix quality) is parsed today; rest of frame is currently unused. Source `0x7C`. |
 | `0xE5` (229) | Section states (64 sections) | 8 | Bitfield: bit `8·j + i` of byte `j` is section `(8j + i)` ON/OFF |
@@ -103,6 +104,14 @@ All PGNs sent **by AgIO/AgValonia to the TC** use source `0x7F`, except `0xD6` (
 Tells the TC which `/24` subnet AgIO/AgValonia lives on. The first two payload bytes are `0xC9 0xC9` (a magic to disambiguate from other PGNs that share the source). The next three bytes are the first three octets of AgIO's IP.
 
 On receipt the TC sets and saves `settings.subnet = [IP0, IP1, IP2]` and re-runs NIC enumeration for the address shown in the UI. The socket stays bound to `0.0.0.0`, so nothing is rebound. Useful for plug-and-play scenarios where the host may move between subnets.
+
+#### `0x64` — Corrected position
+
+AOG sends it with every GPS fix, and AgIO forwards it to 8888 by default. It is the message GPS_Out uses for its "Roll Corrected" position.
+
+It is the antenna position, corrected for roll and the antenna's sideways offset. It is **not** the pivot axle or the implement. The TC keeps the last valid one for 2 s; after that it has no position.
+
+AOG's simulator sends `0x64` too, and nothing in the message says it is simulated.
 
 #### `0xD6` — GPS/IMU data
 

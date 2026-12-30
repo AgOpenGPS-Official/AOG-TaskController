@@ -49,6 +49,9 @@ endfunction()
 
 aog_tc_add_test(aog_packet_parser_tests SOURCES aog_packet_parser_tests.cpp)
 
+aog_tc_add_test(aog_position_tests SOURCES aog_position_tests.cpp
+                ${AOG_TC_ROOT}/src/aog_position.cpp)
+
 aog_tc_add_test(distance_counter_tests SOURCES distance_counter_tests.cpp)
 
 aog_tc_add_test(

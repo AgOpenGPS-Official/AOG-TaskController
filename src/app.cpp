@@ -649,8 +649,8 @@ void Application::setup_udp_connections()
 
 	auto packetHandler = [this](std::uint8_t src, std::uint8_t pgn, std::span<std::uint8_t> data) {
 		// PGN 0xD6 (214) — GPS/IMU data from AOG (src=0x7C, frame [0x80,0x81,0x7C,0xD6,...]).
-		// Only the fix-quality byte is consumed today; the rest of the frame (position,
-		// heading, speed, etc.) is not yet parsed by this TC.
+		// Only the fix-quality byte is used. The position comes from PGN 0x64, which AOG corrected and AgIO
+		// always forwards.
 		static constexpr std::size_t GNSS_FIX_QUALITY_OFFSET = 38; // frame byte 43
 		static constexpr std::size_t MIN_0xD6_PAYLOAD_SIZE = GNSS_FIX_QUALITY_OFFSET + 1;
 		static constexpr std::uint8_t GNSS_QUALITY_MAX = 8; // SimulateMode
@@ -738,7 +738,20 @@ void Application::setup_udp_connections()
 			return;
 		}
 
-		if (pgn == 0xE5 && data.size() >= 8) // 229 - 64 sections PGN
+		if (pgn == 0x64) // 100 - Corrected position, at the GPS rate
+		{
+			// A packet that is not a position is skipped: the last one runs out by itself
+			if (const auto position = parse_aog_position(data))
+			{
+				if (!current_aog_position())
+				{
+					log("GNSS") << "Getting the position from AgOpenGPS" << (position->headingDegrees ? "" : ", without heading") << std::endl;
+				}
+				lastAogPosition = position;
+				lastAogPositionMs = isobus::SystemTiming::get_timestamp_ms();
+			}
+		}
+		else if (pgn == 0xE5 && data.size() >= 8) // 229 - 64 sections PGN
 		{
 			lastAogPacketMs = isobus::SystemTiming::get_timestamp_ms();
 			std::vector<bool> sectionStates;
@@ -900,6 +913,15 @@ void Application::setup_udp_connections()
 	udpConnections->open();
 
 	log() << "UDP connections opened." << std::endl;
+}
+
+std::optional<AogPosition> Application::current_aog_position() const
+{
+	if (isobus::SystemTiming::time_expired_ms(lastAogPositionMs, AOG_POSITION_TIMEOUT_MS))
+	{
+		return std::nullopt;
+	}
+	return lastAogPosition;
 }
 
 void Application::set_tecu_speed(std::int32_t value)

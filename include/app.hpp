@@ -28,6 +28,7 @@
 #include "isobus/isobus/isobus_virtual_terminal_client.hpp"
 #include "isobus/isobus/nmea2000_message_interface.hpp"
 
+#include "aog_position.hpp"
 #include "developer_mode.hpp"
 #include "distance_counter.hpp"
 #include "field_registry.hpp"
@@ -220,6 +221,11 @@ private:
 	std::uint8_t gnssFixQuality = 0; ///< AOG fix quality (NMEA 2000 GNSS Method): 0=invalid, 1=GPS, 2=DGPS, 3=PPS, 4=RTK Fix, 5=Float, 6=Estimated, 7=Manual, 8=Simulated
 	std::uint32_t lastGnssQualityMs = 0; ///< Timestamp of last PGN 0xD6 fix-quality update (0 = never received)
 	static constexpr std::uint32_t GNSS_QUALITY_TIMEOUT_MS = 2000; ///< No PGN 0xD6 for this long = fix quality unknown
+	std::optional<AogPosition> lastAogPosition; ///< AOG's last corrected position (PGN 0x64), however old
+	std::uint32_t lastAogPositionMs = 0;
+	static constexpr std::uint32_t AOG_POSITION_TIMEOUT_MS = 2000; ///< No PGN 0x64 for this long = no position
+	/// @returns AOG's corrected position, nothing when there is none or it is too old
+	std::optional<AogPosition> current_aog_position() const;
 	static constexpr std::uint32_t AOG_CONNECTION_TIMEOUT_MS = 3000; ///< No AOG packet for this long = disconnected
 
 	// Guidance track context — real data from AOG PGN 0xF4, as AOG reported it: the reference line ID is
