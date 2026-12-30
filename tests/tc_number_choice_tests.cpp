@@ -15,6 +15,15 @@ namespace
 	}
 } // namespace
 
+TEST(TcAddress, OnlyTcNumberOneAsksFor247)
+{
+	EXPECT_EQ(247, preferred_tc_address(1));
+	for (std::uint8_t number = 2; number <= 32; number++)
+	{
+		EXPECT_EQ(210, preferred_tc_address(number));
+	}
+}
+
 TEST(TcNumberChoice, FirstStartTakesTheLowestFreeNumber)
 {
 	EXPECT_EQ(1, choose_tc_number(0, 0));

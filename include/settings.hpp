@@ -11,7 +11,9 @@
 
 #include <array>
 #include <cstdint>
+#include <map>
 #include <mutex>
+#include <optional>
 #include <string>
 
 /// @brief A class to store/load AOG-TC settings to/from a file
@@ -157,6 +159,12 @@ public:
 	/// @returns false if saving failed; the number then holds until the program stops
 	bool set_last_automatic_tc_number(std::uint8_t number);
 
+	/// @returns the CAN address the TC last had with this TC number, to claim first at the next start
+	std::optional<std::uint8_t> get_tc_address(std::uint8_t number) const;
+
+	/// @returns false if saving failed; the address then holds until the program stops
+	bool set_tc_address(std::uint8_t number, std::uint8_t address);
+
 	/**
 	 * @brief Get the configured language code
 	 * @return The language code (default "en")
@@ -224,6 +232,7 @@ private:
 	std::uint8_t tcVersion = DEFAULT_TC_VERSION;
 	std::uint8_t tcNumber = DEFAULT_TC_NUMBER;
 	std::uint8_t lastAutomaticTcNumber = 0; ///< 0: none yet
+	std::map<std::uint8_t, std::uint8_t> tcAddresses; ///< By TC number, as each number is a NAME of its own
 	std::string languageCode = DEFAULT_LANGUAGE_CODE;
 	std::string countryCode = DEFAULT_COUNTRY_CODE;
 };

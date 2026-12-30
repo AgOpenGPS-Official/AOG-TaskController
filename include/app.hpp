@@ -256,6 +256,7 @@ private:
 	void send_implement_list();
 	/// @brief With the automatic TC number, picks another one for the next start when a TC with ours comes on the bus
 	void check_automatic_tc_number();
+	void remember_tc_address(); ///< Saves the address when the TC got a new one
 	void remember_automatic_tc_number(std::uint8_t number);
 	/// @brief RateController's rate source choice for an element (PGN 0xF7)
 	void on_rate_assignment(std::span<const std::uint8_t> data);
