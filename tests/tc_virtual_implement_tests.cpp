@@ -997,6 +997,39 @@ TEST_F(ImplementOnBus, SentTrackLevelsReplaceTheProperty)
 	EXPECT_FALSE(state.is_track_negotiation_complete());
 }
 
+// Some seeders declare DDI 506 settable but without a trigger, so it is only reported when asked for
+TEST_F(ImplementOnBus, TrackLevelWithoutTriggerIsAskedFor)
+{
+	constexpr std::uint16_t LEVEL_ID = 900;
+	const PoolCase seeder = { .name = "level_without_trigger", .sections = 2, .boomSettable = { 290, 515 }, .boomReadOnly = { 505 } };
+	auto pool = build_pool(seeder, clientNAME);
+	ASSERT_TRUE(pool->add_device_process_data("Level", 506, isobus::NULL_OBJECT_ID, static_cast<std::uint8_t>(Properties::Settable), 0, LEVEL_ID));
+	std::static_pointer_cast<Element>(pool->get_object_by_id(BOOM_ID))->add_reference_to_child_object(LEVEL_ID);
+	set_implement_state(BOOM_ELEMENT_NUMBER, 505, 1);
+	connect(pool, seeder.sections);
+	EXPECT_EQ((std::set<Command>{ { 1, 506, 1 } }), only_ddi(take_commands(), 506));
+	EXPECT_TRUE(tc->get_clients().begin()->second.is_track_negotiation_complete());
+	const auto requests = [this]() {
+		std::lock_guard<std::mutex> lock(commandsMutex);
+		return requestsSeen[{ BOOM_ELEMENT_NUMBER, 506 }];
+	};
+	EXPECT_EQ(1u, requests()) << "not asked again after the answer";
+
+	tc->update_section_control_enabled(true);
+	pump(1000);
+	EXPECT_EQ((std::set<Command>{ { 1, 515, 1 } }), only_ddi(take_commands(), 515));
+
+	// An implement that never answers is not asked forever
+	set_implement_silent(BOOM_ELEMENT_NUMBER, 506, true);
+	set_implement_state(BOOM_ELEMENT_NUMBER, 505, 2);
+	pump(1000);
+	const auto before = requests();
+	set_implement_state(BOOM_ELEMENT_NUMBER, 505, 1);
+	pump(10000);
+	EXPECT_EQ(before + 5, requests());
+	EXPECT_FALSE(tc->get_clients().begin()->second.is_track_negotiation_complete());
+}
+
 INSTANTIATE_TEST_SUITE_P(TrackShapes, TrackControl, testing::ValuesIn(TRACK_CASES), [](const testing::TestParamInfo<PoolCase> &info) {
 	return std::string(info.param.name);
 });

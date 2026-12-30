@@ -562,7 +562,7 @@ For each client whose DDOP declares DDI 505 and 506 the TC negotiates a level:
 
 1. The implement reports DDI 505 (`SupportedTrackControlLevels`) as a **bitmask** (bit 0 = Level 1, bit 1 = Level 2, bit 2 = Level 3). A DDI 505 property (DPT) in the DDOP counts as the first report; a value the implement sends later replaces it.
 2. The TC writes DDI 506 (`SetpointTrackControlLevel`) back as an **enum** (`0` = no common level, `1` = Level 1, `2` = Level 2, `3` = Level 3). Only Level 1 is implemented, so this is `1` whenever the implement supports Level 1, even if it also advertises Level 2 or 3.
-3. The implement's DDI 506 echo completes the negotiation, if it echoes `1`.
+3. The implement's DDI 506 echo completes the negotiation, if it echoes `1`. When DDI 506 has no on-change trigger in the DDOP, the TC asks for its value after writing `1`: every 500 ms until the implement answers `1`, at most 5 times.
 
 DDI 505 can change while the implement is connected. Whenever the answer it gives changes (for example the implement reports Level 1 only after a first report without it), the TC writes DDI 506 again and the negotiation stays open until the implement echoes the new level.
 
