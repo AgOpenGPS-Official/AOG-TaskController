@@ -956,6 +956,47 @@ TEST_P(TrackControl, LateLoopSendsTheMeasurementsAfterTheStatus)
 	EXPECT_EQ(measurements, running_measurements());
 }
 
+// The implement declares DDI 505 as a property, in front of the boom's process data (#223)
+static std::shared_ptr<isobus::DeviceDescriptorObjectPool> pool_with_levels_property(const PoolCase &c, const isobus::NAME &name, std::int32_t levels)
+{
+	constexpr std::uint16_t PROPERTY_ID = 900;
+	auto pool = build_pool(c, name);
+	EXPECT_TRUE(pool->add_device_property("Levels", levels, 505, isobus::NULL_OBJECT_ID, PROPERTY_ID));
+	std::static_pointer_cast<Element>(pool->get_object_by_id(BOOM_ID))->add_reference_to_child_object(PROPERTY_ID);
+	return pool;
+}
+
+TEST_F(ImplementOnBus, TrackLevelsAsPropertyAreNegotiated)
+{
+	const PoolCase plough = { .name = "levels_property", .sections = 2, .boomSettable = { 290, 506, 515 } };
+	connect(pool_with_levels_property(plough, clientNAME, 1), plough.sections);
+	EXPECT_EQ((std::set<Command>{ { 1, 506, 1 } }), only_ddi(take_commands(), 506));
+	EXPECT_TRUE(tc->get_clients().begin()->second.is_track_negotiation_complete());
+
+	tc->update_section_control_enabled(true);
+	pump(1000);
+	EXPECT_EQ((std::set<Command>{ { 1, 515, 1 } }), only_ddi(take_commands(), 515));
+}
+
+TEST_F(ImplementOnBus, TrackLevelsPropertyWithoutLevel1IsAnsweredWithNone)
+{
+	const PoolCase plough = { .name = "levels_property_2", .sections = 2, .boomSettable = { 290, 506, 515 } };
+	connect(pool_with_levels_property(plough, clientNAME, 2), plough.sections);
+	EXPECT_EQ((std::set<Command>{ { 1, 506, 0 } }), only_ddi(take_commands(), 506));
+	EXPECT_FALSE(tc->get_clients().begin()->second.is_track_negotiation_complete());
+}
+
+TEST_F(ImplementOnBus, SentTrackLevelsReplaceTheProperty)
+{
+	const PoolCase plough = { .name = "levels_property_and_value", .sections = 2, .boomSettable = { 290, 506, 515 }, .boomReadOnly = { 505 } };
+	set_implement_state(BOOM_ELEMENT_NUMBER, 505, 2);
+	connect(pool_with_levels_property(plough, clientNAME, 1), plough.sections);
+	const auto state = tc->get_clients().begin()->second;
+	EXPECT_EQ(2, state.get_supported_track_control_levels());
+	EXPECT_EQ(0, state.get_written_track_control_level());
+	EXPECT_FALSE(state.is_track_negotiation_complete());
+}
+
 INSTANTIATE_TEST_SUITE_P(TrackShapes, TrackControl, testing::ValuesIn(TRACK_CASES), [](const testing::TestParamInfo<PoolCase> &info) {
 	return std::string(info.param.name);
 });

@@ -552,7 +552,7 @@ At TC control-function claim, PGN 64654 (Control Function Functionalities, sourc
 
 For each client whose DDOP declares DDI 505 and 506 the TC negotiates a level:
 
-1. The implement reports DDI 505 (`SupportedTrackControlLevels`) as a **bitmask** (bit 0 = Level 1, bit 1 = Level 2, bit 2 = Level 3).
+1. The implement reports DDI 505 (`SupportedTrackControlLevels`) as a **bitmask** (bit 0 = Level 1, bit 1 = Level 2, bit 2 = Level 3). A DDI 505 property (DPT) in the DDOP counts as the first report; a value the implement sends later replaces it.
 2. The TC writes DDI 506 (`SetpointTrackControlLevel`) back as an **enum** (`0` = no common level, `1` = Level 1, `2` = Level 2, `3` = Level 3). Only Level 1 is implemented, so this is `1` whenever the implement supports Level 1, even if it also advertises Level 2 or 3.
 3. The implement's DDI 506 echo completes the negotiation, if it echoes `1`.
 

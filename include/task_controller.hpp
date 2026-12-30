@@ -759,6 +759,8 @@ private:
 	void send_all_section_setpoint_states(std::shared_ptr<isobus::ControlFunction> client);
 	/// @brief Maps DDI 505/506/515 to their elements and subscribes to them. Caller must hold clientsMutex.
 	void map_track_control_ddis(std::shared_ptr<isobus::ControlFunction> client, ClientState &state);
+	/// @brief Stores the supported levels (DDI 505) and writes DDI 506 when the answer changed. Caller must hold clientsMutex.
+	void answer_track_control_levels(std::shared_ptr<isobus::ControlFunction> client, ClientState &state, std::int32_t levels);
 	void send_section_setpoint_states(std::shared_ptr<isobus::ControlFunction> client, std::uint8_t ddiOffset, bool forceWorkState = false);
 	void send_section_control_state(std::shared_ptr<isobus::ControlFunction> client, bool enabled);
 	/// @brief Sets the local auto/manual flag and commands DDI 160 if the client supports it, and DDI 515 through
