@@ -380,8 +380,7 @@ static std::shared_ptr<isobus::CANHardwarePlugin> prepare_application(const std:
 static bool wait_while_running(std::uint32_t waitMs)
 {
 #if defined(_WIN32)
-	// Pump the (hidden) message queue with a timeout, mirroring the
-	// previous behavior so AOG can still close us via WM_CLOSE.
+	// Waits on the hidden window's messages, so AOG can close us with WM_CLOSE
 	MSG msg;
 	DWORD result = MsgWaitForMultipleObjects(0, NULL, FALSE, static_cast<DWORD>(waitMs), QS_ALLINPUT);
 	while (result == WAIT_OBJECT_0 && PeekMessage(&msg, NULL, 0, 0, PM_REMOVE))
@@ -390,7 +389,6 @@ static bool wait_while_running(std::uint32_t waitMs)
 		DispatchMessage(&msg);
 	}
 #else
-	// On POSIX we have no message loop; just sleep briefly between updates.
 	std::this_thread::sleep_for(std::chrono::milliseconds(waitMs));
 #endif
 	return running;

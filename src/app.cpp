@@ -272,7 +272,7 @@ bool Application::initialize(const std::function<bool(std::uint32_t)> &waitWhile
 	return initialized;
 }
 
-bool Application::setup_can_hardware([[maybe_unused]] const std::function<bool(std::uint32_t)> &waitWhileRunning)
+bool Application::setup_can_hardware(const std::function<bool(std::uint32_t)> &waitWhileRunning)
 {
 	if (nullptr == canDriver)
 	{
@@ -312,7 +312,7 @@ bool Application::setup_can_hardware([[maybe_unused]] const std::function<bool(s
 	// threads at once. Waiting is enough for that thread to see the control functions already on the bus.
 	std::this_thread::sleep_for(std::chrono::milliseconds(100));
 
-	return true;
+	return waitWhileRunning(0);
 }
 
 bool Application::setup_control_functions()
@@ -390,7 +390,7 @@ bool Application::setup_control_functions()
 
 		int tecuClaimAttempts = 0;
 		const int MAX_TECU_CLAIM_ATTEMPTS = 50; // 5 seconds max
-		while (!tecuCF->get_address_valid() && tecuClaimAttempts < MAX_TECU_CLAIM_ATTEMPTS)
+		while (!tecuCF->get_address_valid() && (isobus::InternalControlFunction::State::UnableToClaim != tecuCF->get_current_state()) && tecuClaimAttempts < MAX_TECU_CLAIM_ATTEMPTS)
 		{
 			std::this_thread::sleep_for(std::chrono::milliseconds(100));
 			tecuClaimAttempts++;
