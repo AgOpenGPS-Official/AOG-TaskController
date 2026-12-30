@@ -11,6 +11,14 @@
 /// Function instances that TCs on the bus have: bit 0 is TC number 1
 using TcNumbersTaken = std::uint32_t;
 
+/// @returns the address to ask for first. TC number 1 asks for 247, the TC address of ISO 11783. The others leave it to
+/// TC number 1: some VTs reject our object pool after we lose 247 to the tractor's own TC and move (#221). 210 has no
+/// preferred user, unlike 128, the first address many implements take.
+constexpr std::uint8_t preferred_tc_address(std::uint8_t tcNumber)
+{
+	return (1 == tcNumber) ? 247 : 210;
+}
+
 /// @returns the bit of the TC with this NAME, 0 for any other device. Function codes above 127 depend on the industry
 /// group and device class: 130 is only a TC in industry group 2 (agriculture), device class 0 (non-specific).
 inline TcNumbersTaken taken_tc_number(const isobus::NAME &name)

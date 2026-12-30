@@ -335,7 +335,7 @@ bool Application::setup_control_functions()
 	tecuNameTemplate.set_ecu_instance(0);
 
 	log("Init") << "Creating Task Controller control function (TC number " << static_cast<int>(tcNumber) << ")..." << std::endl;
-	tcCF = isobus::CANNetworkManager::CANNetwork.create_internal_control_function(tcNAME, 0, isobus::preferred_addresses::IndustryGroup2::TaskController_MappingComputer); // The preferred address for a TC is defined in ISO 11783
+	tcCF = isobus::CANNetworkManager::CANNetwork.create_internal_control_function(tcNAME, 0, preferred_tc_address(tcNumber));
 
 	// Wait for TC address claim with bounded wait loop (no async to avoid blocking on destruction)
 	// J1939-81: wait 250 ms after claiming an address in 128-247 before sending
