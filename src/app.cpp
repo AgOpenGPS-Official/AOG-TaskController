@@ -221,17 +221,32 @@ static bool check_tc_address_conflict(const std::shared_ptr<isobus::InternalCont
 	return conflictActive;
 }
 
+static std::unique_ptr<isobus::DiagnosticProtocol> make_diagnostic_protocol(const std::shared_ptr<isobus::InternalControlFunction> &controlFunction, const std::string &model)
+{
+	using Field = isobus::DiagnosticProtocol::ECUIdentificationFields;
+	auto diagnostics = std::make_unique<isobus::DiagnosticProtocol>(controlFunction);
+	diagnostics->set_ecu_id_field(Field::PartNumber, "AOG-TC");
+	diagnostics->set_ecu_id_field(Field::ManufacturerName, "AgOpenGPS");
+	diagnostics->set_ecu_id_field(Field::Type, model);
+	diagnostics->set_product_identification_code("AOG-TC");
+	diagnostics->set_product_identification_brand("AgOpenGPS");
+	diagnostics->set_product_identification_model(model);
+	diagnostics->set_software_id_field(0, "AOG-TC " PROJECT_VERSION " (" + std::string(git_Describe()) + ")");
+	diagnostics->initialize();
+	return diagnostics;
+}
+
 Application::Application(std::shared_ptr<isobus::CANHardwarePlugin> canDriver) :
   canDriver(canDriver)
 {
 }
 
-bool Application::initialize()
+bool Application::initialize(const std::function<bool(std::uint32_t)> &waitWhileRunning)
 {
 	bool initialized = false;
 	settings->load();
 
-	if (setup_can_hardware() && setup_control_functions())
+	if (setup_can_hardware(waitWhileRunning) && setup_control_functions())
 	{
 		setup_task_controller_server();
 		setup_tecu_interfaces();
@@ -254,7 +269,7 @@ bool Application::initialize()
 	return initialized;
 }
 
-bool Application::setup_can_hardware()
+bool Application::setup_can_hardware(const std::function<bool(std::uint32_t)> &waitWhileRunning)
 {
 	if (nullptr == canDriver)
 	{
@@ -264,7 +279,24 @@ bool Application::setup_can_hardware()
 	isobus::CANHardwareInterface::set_number_of_can_channels(1);
 	isobus::CANHardwareInterface::assign_can_channel_frame_handler(0, canDriver);
 
-	if ((!isobus::CANHardwareInterface::start()) || (!canDriver->get_is_valid()))
+	bool started = isobus::CANHardwareInterface::start();
+#if defined(ISOBUS_PROEMIONCANLINK_AVAILABLE)
+	// The driver only reconnects by itself after a first connection, and a CANlink can still be starting when we do
+	static constexpr std::uint32_t CANLINK_START_WAIT_MS = 60000;
+	const auto startWaitBegin = isobus::SystemTiming::get_timestamp_ms();
+	while ((!started) && (nullptr != std::dynamic_pointer_cast<isobus::ProemionCANLinkInterface>(canDriver)) &&
+	       (isobus::SystemTiming::get_time_elapsed_ms(startWaitBegin) < CANLINK_START_WAIT_MS))
+	{
+		log("Init") << "The CANlink can't be reached yet, trying again..." << std::endl;
+		if (!waitWhileRunning(1000))
+		{
+			break;
+		}
+		started = isobus::CANHardwareInterface::start();
+	}
+#endif
+
+	if ((!started) || (!canDriver->get_is_valid()))
 	{
 		const std::string reason = canDriver->get_last_error();
 		log() << "Failed to start CAN hardware interface." << (reason.empty() ? "" : " " + reason) << std::endl;
@@ -277,7 +309,7 @@ bool Application::setup_can_hardware()
 	// threads at once. Waiting is enough for that thread to see the control functions already on the bus.
 	std::this_thread::sleep_for(std::chrono::milliseconds(100));
 
-	return true;
+	return waitWhileRunning(0);
 }
 
 bool Application::setup_control_functions()
@@ -305,6 +337,8 @@ bool Application::setup_control_functions()
 
 	log("Init") << "Creating Task Controller control function..." << std::endl;
 	tcCF = isobus::CANNetworkManager::CANNetwork.create_internal_control_function(tcNAME, 0, isobus::preferred_addresses::IndustryGroup2::TaskController_MappingComputer); // The preferred address for a TC is defined in ISO 11783
+	// Created before the address is claimed so that no request is refused; the answers go out from update()
+	tcDiagnostics = make_diagnostic_protocol(tcCF, "Task Controller");
 
 	// Wait for TC address claim with bounded wait loop (no async to avoid blocking on destruction)
 	// J1939-81: wait 250 ms after claiming an address in 128-247 before sending
@@ -347,12 +381,13 @@ bool Application::setup_control_functions()
 	{ // Only create TECU if TC was created and ECU is enabled
 		log("Init") << "Creating Tractor ECU control function..." << std::endl;
 		tecuCF = isobus::CANNetworkManager::CANNetwork.create_internal_control_function(tecuNAME, 0, isobus::preferred_addresses::IndustryGroup2::TractorECU);
+		tecuDiagnostics = make_diagnostic_protocol(tecuCF, "Tractor ECU");
 
 		log("Init") << "Tractor ECU control function created, waiting for address claim..." << std::endl;
 
 		int tecuClaimAttempts = 0;
 		const int MAX_TECU_CLAIM_ATTEMPTS = 50; // 5 seconds max
-		while (!tecuCF->get_address_valid() && tecuClaimAttempts < MAX_TECU_CLAIM_ATTEMPTS)
+		while (!tecuCF->get_address_valid() && (isobus::InternalControlFunction::State::UnableToClaim != tecuCF->get_current_state()) && tecuClaimAttempts < MAX_TECU_CLAIM_ATTEMPTS)
 		{
 			std::this_thread::sleep_for(std::chrono::milliseconds(100));
 			tecuClaimAttempts++;
@@ -385,6 +420,7 @@ bool Application::setup_control_functions()
 				log("Warning") << "TECU failed to claim address " << static_cast<int>(isobus::preferred_addresses::IndustryGroup2::TractorECU) << "! Another TECU may be on the bus." << std::endl;
 			}
 			log("Warning") << "TECU functionality will be disabled." << std::endl;
+			// tecuDiagnostics stays, as the stack thread may be in one of its callbacks
 			tecuCF.reset(); // Release the failed control function
 		}
 	}
@@ -441,27 +477,27 @@ void Application::setup_task_controller_server()
 	isobus::CANNetworkManager::CANNetwork.add_global_parameter_group_number_callback(static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::LanguageCommand), on_language_command, this);
 	isobus::CANNetworkManager::CANNetwork.add_any_control_function_parameter_group_number_callback(static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::WheelBasedSpeedAndDistance), on_tractor_speed, this);
 	isobus::CANNetworkManager::CANNetwork.add_any_control_function_parameter_group_number_callback(static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::GroundBasedSpeedAndDistance), on_tractor_speed, this);
-	tcFunctionalities = std::make_unique<isobus::ControlFunctionFunctionalities>(tcCF);
-	tcFunctionalities->set_functionality_is_supported(
+	auto &tcFunctionalities = tcDiagnostics->ControlFunctionFunctionalitiesMessageInterface;
+	tcFunctionalities.set_functionality_is_supported(
 	  isobus::ControlFunctionFunctionalities::Functionalities::TaskControllerBasicServer,
 	  1,
 	  true);
-	tcFunctionalities->set_functionality_is_supported(
+	tcFunctionalities.set_functionality_is_supported(
 	  isobus::ControlFunctionFunctionalities::Functionalities::TaskControllerGeoServer,
 	  1,
 	  announceTcGeo); // setting announceTcGeo: TC-GEO without polygon maps (the TC sends rate setpoints)
-	tcFunctionalities->set_task_controller_geo_server_option_state(
+	tcFunctionalities.set_task_controller_geo_server_option_state(
 	  isobus::ControlFunctionFunctionalities::TaskControllerGeoServerOptions::PolygonBasedPrescriptionMapsAreSupported,
 	  false);
-	tcFunctionalities->set_functionality_is_supported(
+	tcFunctionalities.set_functionality_is_supported(
 	  isobus::ControlFunctionFunctionalities::Functionalities::TaskControllerSectionControlServer,
 	  1,
 	  true);
-	tcFunctionalities->set_task_controller_section_control_server_option_state(1, 64);
+	tcFunctionalities.set_task_controller_section_control_server_option_state(1, 64);
 
 	// Announce the Task Controller TRACK Server (functionality 27; the stack still calls it Tramline),
 	// telling implements this TC negotiates a track control level.
-	tcFunctionalities->set_functionality_is_supported(isobus::ControlFunctionFunctionalities::Functionalities::TaskControllerTramlineServer, 1, true);
+	tcFunctionalities.set_functionality_is_supported(isobus::ControlFunctionFunctionalities::Functionalities::TaskControllerTramlineServer, 1, true);
 
 	log("Init") << "TC announced TC-BAS" << (announceTcGeo ? ", TC-GEO (no polygon maps)" : "") << ", TC-SC (1 boom / 64 sections) and TC-TRACK via PGN 64654" << std::endl;
 }
@@ -471,13 +507,13 @@ void Application::setup_tecu_interfaces()
 	if (tecuCF && tecuCF->get_address_valid())
 	{
 		log("Init") << "Creating TECU Control Function Functionalities..." << std::endl;
-		tecuFunctionalities = std::make_unique<isobus::ControlFunctionFunctionalities>(tecuCF);
+		auto &tecuFunctionalities = tecuDiagnostics->ControlFunctionFunctionalitiesMessageInterface;
 		// Announce as Basic Tractor ECU Server Class 1
-		tecuFunctionalities->set_functionality_is_supported(
+		tecuFunctionalities.set_functionality_is_supported(
 		  isobus::ControlFunctionFunctionalities::Functionalities::BasicTractorECUServer,
 		  2, // Generation 2 (Version 2)
 		  true);
-		tecuFunctionalities->set_basic_tractor_ECU_server_option_state(
+		tecuFunctionalities.set_basic_tractor_ECU_server_option_state(
 		  isobus::ControlFunctionFunctionalities::BasicTractorECUOptions::Class1NoOptions,
 		  true);
 		log("Init") << "TECU announced as Class 1 Tractor ECU (PGN 64654)" << std::endl;
@@ -1043,10 +1079,10 @@ bool Application::update()
 			add_event({ "", "Totals not restored", "TC adds them up: " + (snapshot != implementSnapshots.end() ? snapshot->second.displayName : std::string("an implement")), UiColour::Amber });
 		}
 	}
-	if (tcFunctionalities)
-		tcFunctionalities->update();
-	if (tecuFunctionalities)
-		tecuFunctionalities->update();
+	if (tcDiagnostics)
+		tcDiagnostics->update();
+	if (tecuDiagnostics && tecuCF)
+		tecuDiagnostics->update();
 	if (speedMessagesInterface)
 	{
 		warn_if_late("speedMessagesInterface->update()", lastSpeedUpdateCallMs, 200);

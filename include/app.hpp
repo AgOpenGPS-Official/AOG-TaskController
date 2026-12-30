@@ -12,6 +12,7 @@
 #include <atomic>
 #include <boost/asio.hpp>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -21,7 +22,7 @@
 #include <vector>
 
 #include "isobus/hardware_integration/can_hardware_plugin.hpp"
-#include "isobus/isobus/isobus_functionalities.hpp"
+#include "isobus/isobus/isobus_diagnostic_protocol.hpp"
 #include "isobus/isobus/isobus_preferred_addresses.hpp"
 #include "isobus/isobus/isobus_speed_distance_messages.hpp"
 #include "isobus/isobus/isobus_virtual_terminal_client.hpp"
@@ -53,7 +54,8 @@ class Application
 public:
 	explicit Application(std::shared_ptr<isobus::CANHardwarePlugin> canDriver);
 
-	bool initialize();
+	/// @param waitWhileRunning waits that many ms, returns false when the app has to stop
+	bool initialize(const std::function<bool(std::uint32_t)> &waitWhileRunning);
 	bool update();
 	void stop();
 
@@ -93,7 +95,7 @@ private:
 	/// @brief Looks for a folder to import and adds an event when one appears. Call every second.
 	void check_office_import();
 
-	bool setup_can_hardware();
+	bool setup_can_hardware(const std::function<bool(std::uint32_t)> &waitWhileRunning);
 	bool setup_control_functions();
 	void setup_task_controller_server();
 	void setup_tecu_interfaces();
@@ -180,8 +182,8 @@ private:
 	std::unique_ptr<isobus::SpeedMessagesInterface> speedMessagesInterface;
 	std::unique_ptr<isobus::NMEA2000MessageInterface> nmea2000MessageInterface;
 	std::unique_ptr<TractorFacilities> tractorFacilities;
-	std::unique_ptr<isobus::ControlFunctionFunctionalities> tecuFunctionalities;
-	std::unique_ptr<isobus::ControlFunctionFunctionalities> tcFunctionalities;
+	std::unique_ptr<isobus::DiagnosticProtocol> tecuDiagnostics;
+	std::unique_ptr<isobus::DiagnosticProtocol> tcDiagnostics;
 	std::shared_ptr<isobus::VirtualTerminalClient> vtClient;
 	std::unique_ptr<VtCommandCache> vtCommands;
 	std::vector<std::uint8_t> vtObjectPool;
