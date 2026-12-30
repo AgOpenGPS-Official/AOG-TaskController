@@ -644,9 +644,6 @@ void Application::update_vt_units()
 
 void Application::setup_udp_connections()
 {
-	static std::uint8_t xteSid = 0;
-	static std::uint32_t lastXteTransmit = 0;
-
 	auto packetHandler = [this](std::uint8_t src, std::uint8_t pgn, std::span<std::uint8_t> data) {
 		// PGN 0xD6 (214) — GPS/IMU data from AOG (src=0x7C, frame [0x80,0x81,0x7C,0xD6,...]).
 		// Only the fix-quality byte is consumed today; the rest of the frame (position,
@@ -860,29 +857,6 @@ void Application::setup_udp_connections()
 			{
 				lastXteValue = value;
 				lineDeviationMm = aog_line_deviation_to_mm(value);
-				std::int32_t xte = value / 1000; // Convert from mm to m
-				static const std::uint8_t xteMode = 0b00000001;
-				xteSid = xteSid % 253 + 1;
-
-				std::uint8_t status = 0; // TODO: navigation terminated status
-
-				std::array<std::uint8_t, 8> xteData = {
-					xteSid, // Sequence ID
-					static_cast<std::uint8_t>(xteMode | 0b00110000 | (status == 1 ? 0b00000000 : 0b01000000)), // XTE mode (4 bits) + Reserved (2 bits set to 1) + Navigation Terminated (2 bits)
-					static_cast<std::uint8_t>(xte & 0xFF), // XTE LSB
-					static_cast<std::uint8_t>((xte >> 8) & 0xFF), // XTE
-					static_cast<std::uint8_t>((xte >> 16) & 0xFF), // XTE
-					static_cast<std::uint8_t>((xte >> 24) & 0xFF), // XTE MSB
-					0xFF, // Reserved byte 1 (all bits set to 1)
-					0xFF // Reserved byte 2 (all bits set to 1)
-				};
-				if (isobus::SystemTiming::time_expired_ms(lastXteTransmit, 1000)) // Transmit every second
-				{
-					if (isobus::CANNetworkManager::CANNetwork.send_can_message(0x1F903, xteData.data(), xteData.size(), tcCF))
-					{
-						lastXteTransmit = isobus::SystemTiming::get_timestamp_ms();
-					}
-				}
 			}
 			else if (static_cast<std::uint16_t>(identifier) == 597 /*isobus::DataDescriptionIndex::TotalDistance*/)
 			{
@@ -1338,6 +1312,20 @@ bool Application::update()
 			tcServer->send_guidance_track_data(scoped_track_context(), lineDeviationMm);
 		}
 		lastTrackSendMs = isobus::SystemTiming::get_timestamp_ms();
+	}
+
+	// NMEA2000 XTE every second, from the first deviation AOG sent. It goes on without a line or without AOG,
+	// saying so: an implement must not keep steering on the last deviation.
+	static std::uint8_t xteSid = 0;
+	static std::uint32_t lastXteTransmit = 0;
+	if (lastXteValue && isobus::SystemTiming::time_expired_ms(lastXteTransmit, 1000))
+	{
+		const auto xteData = nmea2000_xte_message(xteSid % 253 + 1, lineDeviationMm);
+		if (isobus::CANNetworkManager::CANNetwork.send_can_message(0x1F903, xteData.data(), xteData.size(), tcCF))
+		{
+			xteSid = xteData[0];
+			lastXteTransmit = isobus::SystemTiming::get_timestamp_ms();
+		}
 	}
 
 	return true;
