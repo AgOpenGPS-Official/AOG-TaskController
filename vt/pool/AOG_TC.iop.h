@@ -112,6 +112,7 @@
 #define DevName0 10422
 #define DevLineA0 10428
 #define DevLineB0 10434
+#define DevButtonGroup0 10900
 #define DevSeparator0 10440
 #define SetScOnConnect 10446
 #define SetScOnField 10447
@@ -199,6 +200,15 @@
 #define TaskListPaging 10702
 #define TaskListBack 10704
 #define MaskTaskList 1007
+#define DevButton0 10906
+#define DetailsTitle 10912
+#define DetailLabel0 10913
+#define DetailValue0 10934
+#define DetailsBack 10956
+#define DetailsNext 10958
+#define DetailsNextGroup 10959
+#define DetailsPageText 10960
+#define MaskDeviceDetails 1008
 
 #define HeaderStatus_LEN 10
 #define ProblemText_LEN 175
@@ -260,6 +270,10 @@
 #define TaskListField0_LEN 40
 #define TaskListState0_LEN 12
 #define TaskListPageText_LEN 7
+#define DetailsTitle_LEN 20
+#define DetailLabel0_LEN 13
+#define DetailValue0_LEN 43
+#define DetailsPageText_LEN 8
 
 #define ProblemText_COLS 35
 #define HomeHint_COLS 56
@@ -281,6 +295,10 @@
 #define EventTitle0_COUNT 8
 #define EventDetail0_COUNT 8
 #define EventActive0_COUNT 8
+#define DevButtonGroup0_COUNT 6
+#define DevButton0_COUNT 6
+#define DetailLabel0_COUNT 21
+#define DetailValue0_COUNT 21
 #define DevDot0_COUNT 6
 #define DevPicture0_COUNT 6
 #define DevName0_COUNT 6
