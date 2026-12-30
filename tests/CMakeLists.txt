@@ -54,6 +54,20 @@ aog_tc_add_test(tc_number_conflict_tests SOURCES tc_number_conflict_tests.cpp
 
 aog_tc_add_test(distance_counter_tests SOURCES distance_counter_tests.cpp)
 
+aog_tc_add_test(
+  tc_address_settings_tests
+  SOURCES
+  tc_address_settings_tests.cpp
+  ${AOG_TC_ROOT}/src/settings.cpp
+  ${AOG_TC_ROOT}/src/config_file.cpp
+  ${AOG_TC_ROOT}/src/async_log.cpp
+  LIBRARIES
+  Threads::Threads
+  nlohmann_json::nlohmann_json
+  DEFINITIONS
+  PROJECT_VERSION="${PROJECT_VERSION}"
+  PROJECT_NAME="${PROJECT_NAME}")
+
 aog_tc_add_test(tc_number_choice_tests SOURCES tc_number_choice_tests.cpp
                 LIBRARIES ${STACK_LIBS})
 

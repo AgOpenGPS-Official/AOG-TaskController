@@ -792,8 +792,10 @@ void Application::handle_vt_disconnected()
 	{
 		log("VT") << "WARNING: VT address was detected, but the client did not connect within 30 seconds. "
 		          << "Reported VT version " << vt_version_text(*vtClient) << ", capabilities: " << describe_vt(*vtClient)
-		          << ". If the VT rejected the object pool, the faulty object is logged above. The pool requires six navigation softkeys. Check VT paging support and clear the terminal's cached/stored object pool before retrying."
+		          << ". If the VT rejected the object pool, the faulty object is logged above. The pool requires six navigation softkeys. Check VT paging support and clear the terminal's cached/stored object pool before retrying. "
+		          << "If the VT rejected the pool, set another tcNumber in settings.json: some VTs reject our NAME after its address changed."
 		          << std::endl;
+		send_hardware_message("VT did not load our pages. Upload error? Change the TC number", 20, HW_MSG_ALERT);
 		vtConnectionWarningLogged = true;
 	}
 

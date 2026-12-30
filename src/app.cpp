@@ -335,7 +335,7 @@ bool Application::setup_control_functions()
 	tecuNameTemplate.set_ecu_instance(0);
 
 	log("Init") << "Creating Task Controller control function (TC number " << static_cast<int>(tcNumber) << ")..." << std::endl;
-	tcCF = isobus::CANNetworkManager::CANNetwork.create_internal_control_function(tcNAME, 0, preferred_tc_address(tcNumber));
+	tcCF = isobus::CANNetworkManager::CANNetwork.create_internal_control_function(tcNAME, 0, settings->get_tc_address(tcNumber).value_or(preferred_tc_address(tcNumber)));
 
 	// Wait for TC address claim with bounded wait loop (no async to avoid blocking on destruction)
 	// J1939-81: wait 250 ms after claiming an address in 128-247 before sending
@@ -362,6 +362,7 @@ bool Application::setup_control_functions()
 
 	auto tcAddressClaimedTime = isobus::SystemTiming::get_timestamp_ms();
 	log("Init") << "TC claimed address " << static_cast<int>(tcCF->get_address()) << std::endl;
+	remember_tc_address();
 	add_event({ "", "Task controller started", "Version " + std::string(git_Describe()) + " · address " + std::to_string(tcCF->get_address()), UiColour::Grey });
 
 	auto tcClaimElapsedMs = isobus::SystemTiming::get_time_elapsed_ms(tcAddressClaimedTime);
@@ -1383,6 +1384,7 @@ bool Application::update()
 	}
 
 	check_automatic_tc_number();
+	remember_tc_address();
 
 	if (vtClient)
 	{
@@ -2090,6 +2092,26 @@ void Application::remember_automatic_tc_number(std::uint8_t number)
 	if (!settings->set_last_automatic_tc_number(number))
 	{
 		log("TC Config") << "Failed to save TC number " << static_cast<int>(number) << " for the next start" << std::endl;
+	}
+}
+
+void Application::remember_tc_address()
+{
+	if (!tcCF->get_address_valid())
+	{
+		return;
+	}
+	const std::uint8_t number = tcCF->get_NAME().get_function_instance() + 1;
+	const std::uint8_t address = tcCF->get_address();
+	if (settings->get_tc_address(number) == address)
+	{
+		return;
+	}
+	// ISO 11783-5, 4.3.3.4: a new address is the one to claim at every later start. Some VTs also need it (#221).
+	log("TC Config") << "TC number " << static_cast<int>(number) << " claims address " << static_cast<int>(address) << " first from now on" << std::endl;
+	if (!settings->set_tc_address(number, address))
+	{
+		log("TC Config") << "Failed to save the address of the task controller for the next start" << std::endl;
 	}
 }
 
