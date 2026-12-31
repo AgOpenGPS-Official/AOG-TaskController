@@ -1003,10 +1003,12 @@ void Application::update_nmea2000_position()
 	const auto position = current_aog_position();
 	const bool hasCourse = position && position->headingDegrees;
 	auto &cogSog = nmea2000MessageInterface->get_cog_sog_transmit_message();
-	cogSog.set_course_over_ground(hasCourse ? course_over_ground(*position->headingDegrees, lastSpeedValue < 0) : COURSE_NOT_AVAILABLE);
+	cogSog.set_course_over_ground(hasCourse ? course_over_ground(*position->headingDegrees, lastSpeedValue < 0 && !position->headingIsCourse) : COURSE_NOT_AVAILABLE);
 	cogSog.set_course_over_ground_reference(hasCourse ? CourseReference::True : CourseReference::NotApplicableOrNull);
 
-	const std::uint8_t quality = current_gnss_quality();
+	// A position that still arrives after 0xD6 stopped has a fix of unknown quality, such as AOG's simulator after a real receiver
+	const bool qualityKnown = 0 != lastGnssQualityMs && !isobus::SystemTiming::time_expired_ms(lastGnssQualityMs, GNSS_QUALITY_TIMEOUT_MS);
+	const std::uint8_t quality = qualityKnown ? gnssFixQuality : 1;
 	const bool otherSender = !isobus::SystemTiming::time_expired_ms(lastOtherPositionMs, OTHER_POSITION_TIMEOUT_MS);
 	const bool send = settings->is_nmea_send_enabled() && position && (0 != quality) && !otherSender;
 	if (send)

@@ -222,14 +222,8 @@ private:
 	std::uint8_t gnssFixQuality = 0; ///< AOG fix quality (NMEA 2000 GNSS Method): 0=invalid, 1=GPS, 2=DGPS, 3=PPS, 4=RTK Fix, 5=Float, 6=Estimated, 7=Manual, 8=Simulated
 	std::uint32_t lastGnssQualityMs = 0; ///< Timestamp of last PGN 0xD6 fix-quality update (0 = never received)
 	static constexpr std::uint32_t GNSS_QUALITY_TIMEOUT_MS = 2000; ///< No PGN 0xD6 for this long = fix quality unknown
-<<<<<<< HEAD
 	/// @brief The fix quality to tell implements, see update() for what a missing PGN 0xD6 means
 	std::uint8_t current_gnss_quality() const;
-	std::optional<AogPosition> lastAogPosition; ///< AOG's last corrected position (PGN 0x64), however old
-	std::uint32_t lastAogPositionMs = 0;
-	static constexpr std::uint32_t AOG_POSITION_TIMEOUT_MS = 2000; ///< No PGN 0x64 for this long = no position
-	/// @returns AOG's corrected position, nothing when there is none or it is too old
-=======
 	/// @brief The last position from one kind of message, however old
 	struct ReceivedPosition
 	{
@@ -246,7 +240,6 @@ private:
 	/// @returns Where the position comes from: the corrected one (PGN 0x64) while it arrives, else the receiver's own (PGN 0xD6), else null
 	const ReceivedPosition *current_position_source() const;
 	/// @returns The position to use, nothing when there is none or it is too old
->>>>>>> feature/aog-position
 	std::optional<AogPosition> current_aog_position() const;
 	/// When another device last sent its position, set on the stack update thread. Starts as the time we began to
 	/// listen, so a receiver already on the bus is heard before we send

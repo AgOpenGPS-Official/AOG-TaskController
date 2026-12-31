@@ -117,7 +117,7 @@ The TC sends it to the bus as NMEA 2000 position (PGN 129025 and 129029, see §5
 
 - `nmeaSendEnabled` is on and the TC's Tractor ECU runs
 - there is a valid position
-- the fix quality is not `0` (same value as DDI 514, see `0xD6`)
+- the last fix quality from `0xD6` is not `0`. When `0xD6` doesn't arrive, the position goes out with quality `1`
 - no other device on the bus sent PGN 129025 or 129029 in the last 5 s; the TC also listens for 5 s before it starts
 
 AOG's simulator sends `0x64` too, and nothing in the message says it is simulated. A simulated position goes out like a real one.
@@ -525,8 +525,8 @@ Common NAME fields: Industry Group `2` (Agricultural), Device Class `0`, Manufac
 | `0xFC8E` (Control Function Functionalities) | On request | TECU | Announces Class 1 BasicTractorECUServer (no options). |
 | `0xFDC5` (ECU Identification), `0xFEDA` (Software Identification), `0xFC8D` (Product Identification), `0xFD32` (Diagnostic Protocol Identification), `0xFD42` (Compliance Certification) | On request | TC, TECU | Part number and product code `AOG-TC`, maker and brand `AgOpenGPS`, model `Task Controller` or `Tractor ECU`, software `AOG-TC <version> (<git hash>)`. The certification says not available: we have none. |
 | `0xFE09` (PGN 65033 Tractor Facilities) | Power-up + on request | TECU | 8-byte facility bitmask advertising which PGNs the TECU actually broadcasts. See §5.6. |
-| `0x1F802` (129026, NMEA2000 COG/SOG) | 250 ms | TECU | Speed over ground, and the course from AOG's heading (`0x64`), turned round in reverse. Without a heading the course is not available. |
-| `0x1F801` (129025, NMEA2000 position, rapid update) | 100 ms | TECU | AOG's corrected position, about 1 cm resolution. Conditions in §2.5, `0x64`. |
+| `0x1F802` (129026, NMEA2000 COG/SOG) | 250 ms | TECU | Speed over ground, and the course: the heading that came with the position, turned round in reverse unless it is a course already (§2.5). Without a heading the course is not available. |
+| `0x1F801` (129025, NMEA2000 position, rapid update) | 100 ms | TECU | The position from `0x64`, or from `0xD6` without it, about 1 cm resolution. Conditions in §2.5, `0x64`. |
 | `0x1F805` (129029, NMEA2000 GNSS position data) | 1 s | TECU | The same position in full resolution, with the fix quality (`1` when AgIO doesn't forward `0xD6`) and the PC's UTC time. Altitude, satellites and DOP are not available. |
 | GNSS Quality (DDI 514, via `0xCB00` Process Data) | 250 ms | TC | GPS fix quality from AgIO (PGN `0xD6`, see §2.5), sent to each client whose DDOP declares DDI 514 as settable. Falls back to `1` if `0xD6` has never arrived, and to `0` once it stops arriving (see §2.5). |
 | Guidance track data (DDI 507-513, via `0xCB00` Process Data) | 250 ms, while AOG has a valid track | TC | Track number, adjacent tracks, reference line, swath width and line deviation from AOG's PGN `0xF4`/`0xF2`, sent to each client whose DDOP declares them as settable. See §5.4.1. |
