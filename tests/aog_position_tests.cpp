@@ -1,5 +1,5 @@
 /**
- * @brief Reading AOG's corrected position (PGN 0x64).
+ * @brief Reading the corrected position (PGN 0x64) and the receiver's own (PGN 0xD6).
  */
 #include "aog_position.hpp"
 
@@ -54,4 +54,54 @@ TEST(AogPositionTest, KeepsThePositionWhenOnlyTheHeadingIsBad)
 		ASSERT_TRUE(position);
 		EXPECT_FALSE(position->headingDegrees);
 	}
+}
+
+static constexpr float NO_HEADING = std::numeric_limits<float>::max();
+
+static std::vector<std::uint8_t> receiver_payload(double longitude, double latitude, float dualHeading, float course, std::uint8_t quality)
+{
+	std::vector<std::uint8_t> data(51);
+	std::memcpy(data.data(), &longitude, 8);
+	std::memcpy(data.data() + 8, &latitude, 8);
+	std::memcpy(data.data() + 16, &dualHeading, 4);
+	std::memcpy(data.data() + 20, &course, 4);
+	data[38] = quality;
+	return data;
+}
+
+TEST(ReceiverPositionTest, ReadsPositionAndCourse)
+{
+	const auto position = parse_receiver_position(receiver_payload(19.0402, 47.4979, NO_HEADING, 123.5F, 4));
+	ASSERT_TRUE(position);
+	EXPECT_DOUBLE_EQ(19.0402, position->longitude);
+	EXPECT_DOUBLE_EQ(47.4979, position->latitude);
+	ASSERT_TRUE(position->headingDegrees);
+	EXPECT_DOUBLE_EQ(123.5, *position->headingDegrees);
+	EXPECT_TRUE(position->headingIsCourse);
+}
+
+TEST(ReceiverPositionTest, PrefersTheDualAntennaHeading)
+{
+	const auto position = parse_receiver_position(receiver_payload(19.0, 47.0, 90.0F, 270.0F, 4));
+	ASSERT_TRUE(position && position->headingDegrees);
+	EXPECT_DOUBLE_EQ(90.0, *position->headingDegrees);
+	EXPECT_FALSE(position->headingIsCourse);
+}
+
+TEST(ReceiverPositionTest, KeepsThePositionWithoutAnyHeading)
+{
+	const auto position = parse_receiver_position(receiver_payload(19.0, 47.0, NO_HEADING, NO_HEADING, 1));
+	ASSERT_TRUE(position);
+	EXPECT_FALSE(position->headingDegrees);
+	EXPECT_FALSE(position->headingIsCourse);
+}
+
+TEST(ReceiverPositionTest, RejectsNoFixAndWhatIsNotAPosition)
+{
+	const double none = std::numeric_limits<double>::max();
+	EXPECT_FALSE(parse_receiver_position(receiver_payload(19.0, 47.0, NO_HEADING, 10.0F, 0)));
+	EXPECT_FALSE(parse_receiver_position(receiver_payload(none, none, NO_HEADING, 10.0F, 4)));
+	auto tooShort = receiver_payload(19.0, 47.0, NO_HEADING, 10.0F, 4);
+	tooShort.resize(38);
+	EXPECT_FALSE(parse_receiver_position(tooShort));
 }

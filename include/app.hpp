@@ -221,10 +221,22 @@ private:
 	std::uint8_t gnssFixQuality = 0; ///< AOG fix quality (NMEA 2000 GNSS Method): 0=invalid, 1=GPS, 2=DGPS, 3=PPS, 4=RTK Fix, 5=Float, 6=Estimated, 7=Manual, 8=Simulated
 	std::uint32_t lastGnssQualityMs = 0; ///< Timestamp of last PGN 0xD6 fix-quality update (0 = never received)
 	static constexpr std::uint32_t GNSS_QUALITY_TIMEOUT_MS = 2000; ///< No PGN 0xD6 for this long = fix quality unknown
-	std::optional<AogPosition> lastAogPosition; ///< AOG's last corrected position (PGN 0x64), however old
-	std::uint32_t lastAogPositionMs = 0;
-	static constexpr std::uint32_t AOG_POSITION_TIMEOUT_MS = 2000; ///< No PGN 0x64 for this long = no position
-	/// @returns AOG's corrected position, nothing when there is none or it is too old
+	/// @brief The last position from one kind of message, however old
+	struct ReceivedPosition
+	{
+		std::optional<AogPosition> position;
+		std::uint32_t receivedMs = 0;
+		bool is_current() const;
+	};
+	ReceivedPosition correctedPosition; ///< PGN 0x64
+	ReceivedPosition receiverPosition; ///< PGN 0xD6
+	const ReceivedPosition *loggedPositionSource = nullptr; ///< The one the log named last
+	static constexpr std::uint32_t AOG_POSITION_TIMEOUT_MS = 2000; ///< No message for this long = no position from it
+	/// @brief Keeps a position that arrived, and logs when the TC starts to use the other message
+	void on_position_received(ReceivedPosition &source, const AogPosition &position);
+	/// @returns Where the position comes from: the corrected one (PGN 0x64) while it arrives, else the receiver's own (PGN 0xD6), else null
+	const ReceivedPosition *current_position_source() const;
+	/// @returns The position to use, nothing when there is none or it is too old
 	std::optional<AogPosition> current_aog_position() const;
 	static constexpr std::uint32_t AOG_CONNECTION_TIMEOUT_MS = 3000; ///< No AOG packet for this long = disconnected
 
