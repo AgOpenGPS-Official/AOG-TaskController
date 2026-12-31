@@ -42,6 +42,19 @@ TEST(TcQuietPeriod, GivesUpOnceAndStartsOverAfterAReconnect)
 	EXPECT_EQ(Recovery::Start, quiet.recover(1, "client", 5 * COOLDOWN_MS));
 }
 
+TEST(TcQuietPeriod, GivingUpHoldsTheNextRecovery)
+{
+	TcQuietPeriod quiet;
+	for (std::uint32_t i = 0; i < TcQuietPeriod::MAX_RECOVERIES; i++)
+	{
+		EXPECT_EQ(Recovery::Start, quiet.recover(1, "client", i * COOLDOWN_MS)) << "recovery " << i;
+	}
+	const std::uint32_t gaveUpMs = TcQuietPeriod::MAX_RECOVERIES * COOLDOWN_MS;
+	EXPECT_EQ(Recovery::GiveUp, quiet.recover(1, "client", gaveUpMs));
+	EXPECT_EQ(Recovery::Wait, quiet.recover(2, "other", gaveUpMs)) << "the power-cycle alert stays readable";
+	EXPECT_EQ(Recovery::Start, quiet.recover(2, "other", gaveUpMs + COOLDOWN_MS));
+}
+
 TEST(TcQuietPeriod, EndsAfterTheTimestampWraps)
 {
 	TcQuietPeriod quiet;
