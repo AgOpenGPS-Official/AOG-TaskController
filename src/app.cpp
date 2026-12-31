@@ -1222,7 +1222,7 @@ bool Application::update()
 			udpConnections->send(0x80, 0xF0, heartbeatData);
 		}
 
-		lastHeartbeatTransmit = isobus::SystemTiming::get_timestamp_ms();
+		lastHeartbeatTransmit = isobus::SystemTiming::get_next_period_start_ms(lastHeartbeatTransmit, 100);
 	}
 
 	if (isobus::SystemTiming::time_expired_ms(lastJ1939SpeedTransmit, 100) && tecuCF && tecuCF->get_address_valid())
@@ -1240,7 +1240,7 @@ bool Application::update()
 		};
 		if (isobus::CANNetworkManager::CANNetwork.send_can_message(0xFEE8, j1939_speed_data.data(), j1939_speed_data.size(), tecuCF))
 		{
-			lastJ1939SpeedTransmit = isobus::SystemTiming::get_timestamp_ms();
+			lastJ1939SpeedTransmit = isobus::SystemTiming::get_next_period_start_ms(lastJ1939SpeedTransmit, 100);
 		}
 	}
 
@@ -1290,7 +1290,7 @@ bool Application::update()
 			quality = gnssQualityFresh ? gnssFixQuality : 0;
 		}
 		tcServer->send_gnss_quality(quality);
-		lastGnssSendMs = isobus::SystemTiming::get_timestamp_ms();
+		lastGnssSendMs = isobus::SystemTiming::get_next_period_start_ms(lastGnssSendMs, 250);
 	}
 
 	// Send guidance track data (DDI 507-511, 513) to implements every 250 ms
@@ -1311,7 +1311,7 @@ bool Application::update()
 		{
 			tcServer->send_guidance_track_data(scoped_track_context(), lineDeviationMm);
 		}
-		lastTrackSendMs = isobus::SystemTiming::get_timestamp_ms();
+		lastTrackSendMs = isobus::SystemTiming::get_next_period_start_ms(lastTrackSendMs, 250);
 	}
 
 	// NMEA2000 XTE every second, from the first deviation AOG sent. It goes on without a line or without AOG,
@@ -1324,7 +1324,7 @@ bool Application::update()
 		if (isobus::CANNetworkManager::CANNetwork.send_can_message(0x1F903, xteData.data(), xteData.size(), tcCF))
 		{
 			xteSid = xteData[0];
-			lastXteTransmit = isobus::SystemTiming::get_timestamp_ms();
+			lastXteTransmit = isobus::SystemTiming::get_next_period_start_ms(lastXteTransmit, 1000);
 		}
 	}
 
@@ -1514,7 +1514,7 @@ void Application::send_rate_actuals()
 	}
 	if (rateControllerEndpoint && isobus::SystemTiming::time_expired_ms(lastRateActualsMs, 1000))
 	{
-		lastRateActualsMs = isobus::SystemTiming::get_timestamp_ms();
+		lastRateActualsMs = isobus::SystemTiming::get_next_period_start_ms(lastRateActualsMs, 1000);
 		for (const auto &actuals : tcServer->get_rate_channel_actuals())
 		{
 			std::vector<std::uint8_t> payload = {
