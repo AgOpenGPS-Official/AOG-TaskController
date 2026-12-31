@@ -65,6 +65,15 @@ protected:
 		return AssertionSuccess();
 	}
 
+	void expect_office_tasks_not_hinted(UiInputs in, const char *label)
+	{
+		const UiStatus without = compute_ui_status(in);
+		in.officeTasks = 2;
+		const UiStatus with = compute_ui_status(in);
+		EXPECT_EQ(without.homeHint, with.homeHint) << label;
+		EXPECT_EQ(without.sectionsHint, with.sectionsHint) << label;
+	}
+
 	void expect_texts_fit(const UiInputs &inputs, const char *label)
 	{
 		const UiStatus status = compute_ui_status(inputs);
@@ -439,6 +448,45 @@ TEST_F(UiStatusTest, UnrecordedHint)
 	in.interruptedField.clear();
 	in.implementPresent = false;
 	EXPECT_EQ("Waiting for an implement to connect.", compute_ui_status(in).homeHint) << "no implement comes first";
+}
+
+TEST_F(UiStatusTest, OfficeTasksAreHinted)
+{
+	const std::string hint = "Office tasks for this field: 2.\nPick one under Task, Task list.";
+	UiInputs in = working_inputs();
+	in.officeTasks = 2;
+	UiStatus status = compute_ui_status(in);
+	EXPECT_EQ(hint, status.homeHint) << "following";
+	EXPECT_EQ("Filled is on, empty is off, as the implement reports.", status.sectionsHint) << "following, sections";
+	expect_texts_fit(in, "office tasks");
+	in.anySectionAsked = false;
+	status = compute_ui_status(in);
+	EXPECT_EQ(hint, status.homeHint) << "none asked";
+	EXPECT_EQ("Sections are off: AgOpenGPS asks for none\n(slow, reversing or already covered).", status.sectionsHint) << "none asked, sections";
+
+	in = working_inputs();
+	in.sectionDemandArriving = false;
+	expect_office_tasks_not_hinted(in, "no field demand");
+	in = working_inputs();
+	in.sectionControlOn = false;
+	expect_office_tasks_not_hinted(in, "section control off");
+	in = working_inputs();
+	in.implementPresent = false;
+	expect_office_tasks_not_hinted(in, "no implement");
+	in = working_inputs();
+	in.interruptedField = "North";
+	expect_office_tasks_not_hinted(in, "interrupted field");
+	in = working_inputs();
+	in.workingWithoutTask = true;
+	expect_office_tasks_not_hinted(in, "working without a task");
+	in = working_inputs();
+	in.developerMode = true;
+	expect_office_tasks_not_hinted(in, "developer mode");
+	in = working_inputs();
+	in.aogSilentMs = 8000;
+	expect_office_tasks_not_hinted(in, "AOG lost");
+	in.aogSilentMs.reset();
+	expect_office_tasks_not_hinted(in, "AOG never seen");
 }
 
 TEST_F(UiStatusTest, DeveloperHint)

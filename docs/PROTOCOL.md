@@ -185,6 +185,8 @@ While the field is open the TC requests every total with the Total trigger metho
 
 A task goes on each time its field opens again, until the operator finishes it on the VT's Task page. Finishing doesn't stop a task whose field is open: it stops when the field closes, and the next time that field opens a new task starts. "Keep task open" takes the finish back.
 
+The operator can move the visit that runs, or the last one, to a task from farm management software and back (see "Task files" in §3). The bit doesn't change for that. An implement that has counted nothing in this visit is set to that task's totals at once: the TC requests its totals first and sets nothing if one has moved. An implement that has counted gets nothing: it counts on from the value it had, and the TC corrects what it reports until the field closes. The next time the field opens, the task of the last visit to that field goes on. When that one is finished, or from an older office file, the field's last task without an office task goes on, or a new one starts.
+
 If the TC stops while a task runs (a power cut, or the PC shut down with the field open), the period ends at the last save. After the next start, once AgOpenGPS reports no open field, the VT asks the operator to open that field again or to finish the task. When AgOpenGPS still has the field open, the task just goes on.
 
 #### `0xF4` — Guidance track context
@@ -413,7 +415,7 @@ The TC reads `settings.json` from a per-user config directory:
 | `languageCode` | `string` | `"en"` | Two-character language code advertised through the ISOBUS language interface. |
 | `countryCode` | `string` | `"US"` | Two-character country code advertised through the ISOBUS language interface. |
 
-Unknown keys are ignored. Settings updates are written to a temporary file and atomically renamed over `settings.json`; the previous file is preserved if writing fails.
+Unknown keys are ignored. Settings updates are written to a temporary file and atomically renamed over `settings.json`; the previous file is preserved if writing fails. A `settings.json` that is not valid JSON is renamed to `settings.json.<Unix time>.bad` and the TC starts with the default settings.
 
 ### Task files
 
@@ -421,14 +423,14 @@ The totals the TC collects per field (see `0xF3`) are kept next to `settings.jso
 
 | File | Contents |
 |---|---|
-| `tasks.json` | One task per field, with a period for each time the field was open: start, stop, when each implement was connected, and the totals. Read at start-up. |
+| `tasks.json` | One task per field, or more once one is finished or an office task is picked, with a period for each time the field was open: start, stop, when each implement was connected, and the totals. A task the operator picked from an office file also has an `office` object: the folder, the task's ID and name, and the totals the office sent. Read at start-up. |
 | `TASKDATA/TASKDATA.XML` | The same tasks, implements and totals as ISOXML (ISO 11783-10, version 3.3), with a device allocation (`DAN`) for each time an implement was connected, for farm management software. The TC only writes it. |
 
 Both are saved when a field opens, once a minute while it is open, and when it closes. A `tasks.json` that can't be read is renamed to `tasks.json.<Unix time>.bad` and the TC starts with an empty one.
 
 To take the export to farm management software, close the field, wait until the VT's Task page shows PAUSED or FINISHED (the final totals take up to 15 s), then copy the whole `TASKDATA` folder to the root of a USB stick.
 
-The TC can also take in the `TASKDATA` folder your farm management software made. It checks it and keeps it. Its tasks can't be picked on the VT yet.
+The TC can also take in the `TASKDATA` folder your farm management software made. It checks it and keeps it, and the operator can pick its tasks on the VT.
 
 ```
 office/
@@ -450,6 +452,12 @@ The TC takes nothing in by itself. Once the copy has finished, press Import on t
 
 If another program has the current file open when the TC starts, the TC tries it again every second while no field is open, and uses no older one until then.
 
+When a field opens that has tasks in the current office file, the VT's events and the Home page say so. The operator picks one under Task, Task list. The names match when they are the same, in any mix of capitals, or when AgOpenGPS's name goes on after a space, as in "North 2026-12-22". The list has the tasks for this field first and all others below, so a field with another name can be picked for too. Tasks with the same name and field show their ID behind the name. Completed tasks aren't listed.
+
+Picking moves this visit and what was counted in it, not the older ones. It works while the field is open and after it closed, until another field opens, and also after a restart. "No office task" moves it back. When the task has totals from the office for the same implement (NAME, structure label, element and DDI), the TC counts on from them. An average, a maximum or a minimum can't be split, so it stays as the implement reports it. If the implement counted nothing in this visit, the task keeps its own.
+
+The picked work is still in `TASKDATA/TASKDATA.XML` like all other work. The TC doesn't write a file back to the office yet.
+
 The TC never deletes a file in `office/`. The XML files must be UTF-8 without a DOCTYPE, at most 10 MB together and 32 levels deep.
 
 ---
@@ -464,7 +472,7 @@ AOG-TaskController [options]
 |---|---|---|
 | `--help` | — | Print usage and exit. |
 | `--version` | — | Print git-describe version (with `-dirty` suffix on a dirty tree) and exit. |
-| `--can_adapter=<name>` | none | CAN driver. One of: `peak-pcan`, `innomaker-usb2can`, `rusoku-toucan`, `sys-tec-usb2can`, `candlelight` (alias `gs_usb`; candleLight/gs_usb firmware over WinUSB) (all Windows), `kvaser` (Kvaser interfaces through CANlib, needs the Kvaser driver, Windows), `socketcan` (Linux), `proemion` (Proemion CANlink WiFi-CAN devices over TCP, Windows and Linux). **Required** — the TC will not start without a driver. |
+| `--can_adapter=<name>` | none | CAN driver. One of: `peak-pcan`, `innomaker-usb2can`, `rusoku-toucan`, `sys-tec-usb2can`, `candlelight` (alias `gs_usb`; candleLight/gs_usb firmware over WinUSB) (all Windows), `kvaser` (Kvaser interfaces through CANlib, needs the Kvaser driver, Windows), `socketcan` (Linux), `proemion` (Proemion CANlink WiFi-CAN devices over TCP, Windows and Linux; the TC keeps trying for 60 s when it can't be reached at the start). **Required** — the TC will not start without a driver. |
 | `--can_channel=<id>` | — | Driver-specific channel. Numeric (`1`, `2`, ...) for Windows USB adapters (for `candlelight`, which adapter when several are plugged in; empty = `1`; for `kvaser`, `1` = CANlib channel 0); interface name (`can0`, `vcan0`) for SocketCAN; `<ip-or-host>[:port]` for `proemion` (port defaults to 30000). |
 | `--log_level=<lvl>` | — | One of `debug`, `info`, `warning`, `error`, `critical`. Filters AgIsoStack log output. |
 | `--log2file` | off | Also write all output to `<config>/logs/AOG-TaskController_YYYY-M-D_H-M.log`. |
@@ -491,10 +499,11 @@ Common NAME fields: Industry Group `2` (Agricultural), Device Class `0`, Manufac
 | PGN | Cadence | Producer | Purpose |
 |---|---|---|---|
 | `0xCB00` (Process Data) | 2 s | TC | ISO 11783-10 B.8.1 Task Controller Status. Status byte bit 1 = task totals active. |
-| `0x1F903` (NMEA2000 XTE) | 1 Hz | TC | Cross-track error, derived from AOG's guidance-line deviation PGN. |
+| `0x1F903` (NMEA2000 XTE) | 1 Hz | TC | Cross-track error, derived from AOG's guidance-line deviation PGN. Starts with the first deviation AOG sends. Without a distance to the line, or when AOG disconnects, Navigation Terminated is `1` and the error is `0x7FFFFFFF` (not available). |
 | `0xFEE8` (PGN 65256 Speed/Direction) | 100 ms | TECU | Ground/Wheel/Machine-selected speed + machine direction, J1939 format. Only when TECU enabled. |
-| `0xFC8E` (Control Function Functionalities) | At claim + periodic | TC | Announces TaskControllerBasicServer (v1), TaskControllerSectionControlServer (v1, 1 boom / 64 sections) and functionality 27, the Task Controller TRACK server (v1). See §5.4.2. |
-| `0xFC8E` (Control Function Functionalities) | At claim + periodic | TECU | Announces Class 1 BasicTractorECUServer (no options). |
+| `0xFC8E` (Control Function Functionalities) | On request | TC | Announces TaskControllerBasicServer (v1), TaskControllerSectionControlServer (v1, 1 boom / 64 sections) and functionality 27, the Task Controller TRACK server (v1). See §5.4.2. |
+| `0xFC8E` (Control Function Functionalities) | On request | TECU | Announces Class 1 BasicTractorECUServer (no options). |
+| `0xFDC5` (ECU Identification), `0xFEDA` (Software Identification), `0xFC8D` (Product Identification), `0xFD32` (Diagnostic Protocol Identification), `0xFD42` (Compliance Certification) | On request | TC, TECU | Part number and product code `AOG-TC`, maker and brand `AgOpenGPS`, model `Task Controller` or `Tractor ECU`, software `AOG-TC <version> (<git hash>)`. The certification says not available: we have none. |
 | `0xFE09` (PGN 65033 Tractor Facilities) | Power-up + on request | TECU | 8-byte facility bitmask advertising which PGNs the TECU actually broadcasts. See §5.6. |
 | NMEA2000 COG/SOG | Periodic | TECU | Optional course/speed over ground. |
 | GNSS Quality (DDI 514, via `0xCB00` Process Data) | 250 ms | TC | GPS fix quality from AgIO (PGN `0xD6`, see §2.5), sent to each client whose DDOP declares DDI 514 as settable. Falls back to `1` if `0xD6` has never arrived, and to `0` once it stops arriving (see §2.5). |
@@ -541,7 +550,7 @@ The TC pushes guidance data to each client whose DDOP declares the DDI as settab
 
 #### 5.4.2 Track control level negotiation
 
-At TC control-function claim, PGN 64654 (Control Function Functionalities, source = the TC's own address — see §5.2) announces functionality 27, the Task Controller TRACK server, to tell implements this TC supports track control.
+On request, PGN 64654 (Control Function Functionalities, source = the TC's own address — see §5.2) announces functionality 27, the Task Controller TRACK server, to tell implements this TC supports track control.
 
 For each client whose DDOP declares DDI 505 and 506 the TC negotiates a level:
 

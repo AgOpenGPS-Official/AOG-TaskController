@@ -60,10 +60,10 @@ protected:
 		std::filesystem::create_directories(directory);
 	}
 
-	void connect(std::uint64_t name, const std::vector<Total> &totals, const std::string &label = "TEST001")
+	void connect(std::uint64_t name, const std::vector<Total> &totals, const std::string &label = "TEST001", const std::vector<std::uint8_t> &extension = {})
 	{
 		isobus::DeviceDescriptorObjectPool pool(3);
-		bool ok = pool.add_device("Implement", "1.0", "SN1", label, { 'e', 'n', 0x50, 0x00, 0x55, 0x55, 0xFF }, {}, name);
+		bool ok = pool.add_device("Implement", "1.0", "SN1", label, { 'e', 'n', 0x50, 0x00, 0x55, 0x55, 0xFF }, extension, name);
 		ok = ok && pool.add_device_element("Device", 0, 0, Element::Type::Device, 1);
 		ok = ok && pool.add_device_element("Boom", 1, 1, Element::Type::Function, 2);
 		ok = ok && pool.add_device_process_data("Speed", 134, isobus::NULL_OBJECT_ID, 0, static_cast<std::uint8_t>(ProcessData::AvailableTriggerMethods::OnChange), 900);
@@ -1760,6 +1760,32 @@ protected:
 		return value(taskTotals.get_store(), record, ddi, client);
 	}
 
+	/// @returns the values of the record's last visit, by position of the device in the store
+	std::map<std::size_t, std::int64_t> values_by_device(std::size_t record, std::uint16_t ddi) const
+	{
+		std::map<std::size_t, std::int64_t> values;
+		for (const TotalValue &total : taskTotals.get_store().tasks.at(record).periods.back().values)
+		{
+			if (total.ddi == ddi)
+			{
+				values[total.device] = total.value;
+			}
+		}
+		return values;
+	}
+
+	/// Leaves the sprayer in the store as device 0, then with an extension of its structure label also as device 1
+	void store_two_configurations()
+	{
+		connect(SPRAYER, { { 116, true } });
+		open_field("Old");
+		run(2000);
+		taskTotals.client_left(SPRAYER);
+		connect(SPRAYER, { { 116, true } }, "TEST001", { 1 });
+		run(2000);
+		close_field();
+	}
+
 	const Task &record(std::size_t index) const
 	{
 		return taskTotals.get_store().tasks.at(index);
@@ -2165,6 +2191,82 @@ TEST_F(OfficeTaskTest, OfficeTotalsNeedATotalOfTheImplement)
 	open_field("North");
 	ASSERT_TRUE(pick(office_task("T1", { office_total(134, 900) })));
 	EXPECT_FALSE(value(1, 134).has_value());
+}
+
+TEST_F(OfficeTaskTest, AnOfficeTotalGoesToTheConfigurationThatTookPart)
+{
+	store_two_configurations();
+	open_field("North");
+	run(POLL_MS);
+	ASSERT_TRUE(pick(office_task("T1", { office_total(116, 1000) })));
+	const std::map<std::size_t, std::int64_t> expected = { { 1, 1000 } };
+	EXPECT_EQ(expected, values_by_device(current_record(), 116));
+}
+
+TEST_F(OfficeTaskTest, AnOfficeTotalOfTwoConfigurationsWaitsForTheImplement)
+{
+	store_two_configurations();
+	taskTotals.client_left(SPRAYER);
+	open_field("North");
+	ASSERT_TRUE(pick(office_task("T1", { office_total(116, 1000) })));
+	EXPECT_TRUE(values_by_device(current_record(), 116).empty());
+
+	connect(SPRAYER, { { 116, true } }, "TEST001", { 1 });
+	const std::map<std::size_t, std::int64_t> expected = { { 1, 1000 } };
+	EXPECT_EQ(expected, values_by_device(current_record(), 116));
+}
+
+TEST_F(OfficeTaskTest, AnOfficeTotalMovesToANewConfigurationOnce)
+{
+	connect(SPRAYER, { { 116, true } });
+	open_field("Old");
+	run(2000);
+	close_field();
+	taskTotals.client_left(SPRAYER);
+	open_field("North");
+	ASSERT_TRUE(pick(office_task("T1", { office_total(116, 1000) })));
+	const std::map<std::size_t, std::int64_t> before = { { 0, 1000 } };
+	EXPECT_EQ(before, values_by_device(current_record(), 116));
+
+	connect(SPRAYER, { { 116, true } }, "TEST001", { 1 });
+	run(2000);
+	count_to(116, 1050);
+	const std::map<std::size_t, std::int64_t> after = { { 1, 1050 } };
+	EXPECT_EQ(after, values_by_device(current_record(), 116));
+
+	ASSERT_TRUE(pick(std::nullopt));
+	const std::map<std::size_t, std::int64_t> own = { { 1, 50 } };
+	EXPECT_EQ(own, values_by_device(current_record(), 116));
+}
+
+TEST_F(OfficeTaskTest, AWorkedOnOfficeTotalStaysWithItsConfiguration)
+{
+	connect(SPRAYER, { { 116, true } });
+	open_field("North");
+	ASSERT_TRUE(pick(office_task("T1", { office_total(116, 1000) })));
+	run(2000);
+	count_to(116, 1200);
+	close_field();
+	taskTotals.client_left(SPRAYER);
+
+	connect(SPRAYER, { { 116, true } }, "TEST001", { 1 });
+	open_field("North");
+	run(2000);
+	count_to(116, 30);
+	const std::map<std::size_t, std::int64_t> expected = { { 0, 1200 }, { 1, 30 } };
+	EXPECT_EQ(expected, values_by_device(current_record(), 116));
+}
+
+TEST_F(OfficeTaskTest, EachConfigurationKeepsItsOwnOfficeTotal)
+{
+	store_two_configurations();
+	open_field("North");
+	run(POLL_MS);
+	OfficeTotal extended = office_total(116, 500);
+	extended.structureLabel = std::string("01") + SPRAYER_LABEL;
+	ASSERT_TRUE(pick(office_task("T1", { office_total(116, 1000), extended })));
+	const std::map<std::size_t, std::int64_t> expected = { { 0, 1000 }, { 1, 500 } };
+	EXPECT_EQ(expected, values_by_device(current_record(), 116));
 }
 
 TEST_F(OfficeTaskTest, FinishedGoesAlong)

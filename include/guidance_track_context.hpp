@@ -11,6 +11,7 @@
 
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -99,3 +100,10 @@ constexpr std::int32_t AOG_NO_LINE_DEVIATION_MM = 32000;
  * @return Nothing when AOG reports that it has no distance to the line.
  */
 std::optional<std::int32_t> aog_line_deviation_to_mm(std::int32_t aogValue);
+
+/**
+ * @brief Builds the NMEA 2000 Cross Track Error message (PGN 129283).
+ * @param lineDeviationMm Without one, the message says "navigation terminated" and the error is "not available",
+ *        so an implement does not steer on it.
+ */
+std::array<std::uint8_t, 8> nmea2000_xte_message(std::uint8_t sequenceId, std::optional<std::int32_t> lineDeviationMm);

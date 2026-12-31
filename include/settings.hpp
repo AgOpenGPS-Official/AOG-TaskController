@@ -11,6 +11,7 @@
 
 #include <array>
 #include <cstdint>
+#include <filesystem>
 #include <mutex>
 #include <string>
 
@@ -23,6 +24,11 @@ public:
      * @return True if the settings were loaded successfully, false otherwise
      */
 	bool load();
+
+	/// @brief Loads the settings from this file. Never throws: when the file is not valid JSON, the settings keep
+	/// their defaults and the file is renamed to <name>.<Unix time>.bad
+	/// @returns true if the file was read
+	bool load(const std::filesystem::path &path);
 
 	/**
      * @brief Save the settings to specified file
