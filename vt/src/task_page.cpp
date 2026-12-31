@@ -21,6 +21,7 @@ namespace
 	constexpr const char *SQUARE_METRE = "m\xC2\xB2";
 	constexpr std::size_t HOURS_MINUTES_END = 16; // "YYYY-MM-DDTHH:MM"
 	constexpr std::size_t HOURS_MINUTES_START = 11;
+	constexpr std::size_t SHORT_FIELD_LENGTH = 15;
 
 	std::string decimals(double value, int places, const char *unit)
 	{
@@ -166,6 +167,21 @@ namespace
 		// Whole minutes, so the string goes to the VT once a minute instead of every second
 		const std::int64_t minutes = seconds / 60;
 		return "Open " + std::to_string(minutes / 60) + " h " + std::to_string(minutes % 60) + " min   periods " + std::to_string(task.periods.size());
+	}
+
+	std::string field_text(const Task &task)
+	{
+		std::string field = to_latin1(task.field);
+		if (!task.office)
+		{
+			return field;
+		}
+		const std::string name = to_latin1(task.office->display_name());
+		if (field.size() + 2 + name.size() > TASK_FIELD_LENGTH)
+		{
+			field = shorten(field, SHORT_FIELD_LENGTH);
+		}
+		return field + ": " + name;
 	}
 
 	std::string state_text(const Task &task, bool running)
@@ -314,12 +330,13 @@ TaskPage compute_task_page(const TaskStore &store, const std::optional<ShownTask
 	const Task &task = store.tasks[shown->index];
 	const std::vector<Chunk> chunks = chunks_per_device(store, task);
 	const std::size_t pages = std::max<std::size_t>(1, chunks.size());
-	result.page = page % pages;
+	result.page = std::min(page, pages - 1);
+	result.pages = pages;
 	if (pages > 1)
 	{
 		result.title = "Task " + std::to_string(result.page + 1) + "/" + std::to_string(pages);
 	}
-	result.field = to_latin1(task.field);
+	result.field = field_text(task);
 	result.state = state_text(task, shown->running);
 	result.started = started_text(task, inputs.now);
 	result.finishButton = "Finish task";

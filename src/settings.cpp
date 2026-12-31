@@ -10,7 +10,9 @@
 #include "config_file.hpp"
 #include "logging_utils.hpp"
 
+#include <algorithm>
 #include <cstdlib>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -28,22 +30,46 @@ const std::string Settings::DEFAULT_COUNTRY_CODE = "US";
 
 bool Settings::load()
 {
+	return load(get_filename_path("settings.json"));
+}
+
+bool Settings::load(const std::filesystem::path &path)
+{
 	std::scoped_lock lock(settingsMutex);
-	std::ifstream file(get_filename_path("settings.json"));
+	std::ifstream file(path);
 	if (!file.is_open())
 	{
 		return false;
 	}
 
-	json data;
-	file >> data;
+	const json data = json::parse(file, nullptr, false);
+	file.close();
+	if (!data.is_object())
+	{
+		// The next save replaces the file, so move the operator's version aside for repair, like tasks.json
+		std::filesystem::path badPath = path;
+		badPath += "." + std::to_string(std::time(nullptr)) + ".bad";
+		std::error_code error;
+		std::filesystem::rename(path, badPath, error);
+		std::cout << "[" << get_timestamp() << "] " << path.string() << " is not valid JSON, using the default settings. "
+		          << (error ? "Can't move it aside: " + error.message() : "Kept as " + badPath.string()) << std::endl;
+		return false;
+	}
 
 	if (data.contains("subnet"))
 	{
 		try
 		{
 			auto subnetData = data["subnet"].get<std::array<int, 3>>(); // Directly get the array
-			std::copy(subnetData.begin(), subnetData.end(), configuredSubnet.begin());
+			if (std::all_of(subnetData.begin(), subnetData.end(), [](int part) { return part >= 0 && part <= 255; }))
+			{
+				std::transform(subnetData.begin(), subnetData.end(), configuredSubnet.begin(), [](int part) { return static_cast<std::uint8_t>(part); });
+			}
+			else
+			{
+				std::cout << "[" << get_timestamp() << "] Invalid subnet " << data["subnet"].dump() << " (each part 0-255), using the default" << std::endl;
+				configuredSubnet = DEFAULT_SUBNET;
+			}
 		}
 		catch (const nlohmann::json::exception &e)
 		{
