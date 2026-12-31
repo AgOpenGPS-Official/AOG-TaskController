@@ -23,6 +23,7 @@
 
 #include "isobus/hardware_integration/can_hardware_plugin.hpp"
 #include "isobus/isobus/isobus_diagnostic_protocol.hpp"
+#include "isobus/isobus/isobus_language_command_interface.hpp"
 #include "isobus/isobus/isobus_preferred_addresses.hpp"
 #include "isobus/isobus/isobus_speed_distance_messages.hpp"
 #include "isobus/isobus/isobus_virtual_terminal_client.hpp"
@@ -43,6 +44,7 @@
 #include "udp_connections.hpp"
 #include "ui_status.hpp"
 #include "vt_command_cache.hpp"
+#include "vt_language.hpp"
 
 // git.h defines a non-inline function, so only main.cpp can include it
 extern "C" const char *git_Describe();
@@ -184,6 +186,7 @@ private:
 	std::unique_ptr<TractorFacilities> tractorFacilities;
 	std::unique_ptr<isobus::DiagnosticProtocol> tecuDiagnostics;
 	std::unique_ptr<isobus::DiagnosticProtocol> tcDiagnostics;
+	std::shared_ptr<isobus::PartneredControlFunction> partnerVT; ///< The VT we connect to; its language and units are followed also when the VT UI is off
 	std::shared_ptr<isobus::VirtualTerminalClient> vtClient;
 	std::unique_ptr<VtCommandCache> vtCommands;
 	std::vector<std::uint8_t> vtObjectPool;
@@ -246,15 +249,30 @@ private:
 	static constexpr std::uint8_t RATE_CONTROLLER_SOURCE = 0x70; ///< AgIO-framing source of RateController's 0xF2 / 0xF4 (AOG's own 0xF4 comes from 0x7F)
 	std::optional<udp::endpoint> rateControllerEndpoint; ///< Where RateController's channel info (PGN 0xF4) came from: actuals (0xF5) go back there
 	std::uint32_t lastRateActualsMs = 0; ///< When PGN 0xF5 was last sent
-	/// The VT's Language Command byte 4 (mass bits 0-1, volume 2-3, area 4-5, distance 6-7), 0xFF = none yet;
-	/// set on the CAN thread, sent to RateController in 0xF5 byte 28 so its units follow the VT
-	std::atomic<std::uint8_t> vtUnits{ 0xFF };
+	/// Byte 4 (counted from 0) of the VT's Language Command (mass bits 0-1, volume 2-3, area 4-5, distance 6-7),
+	/// 0xFF = no setup heard from a VT yet; sent to RateController in 0xF5 byte 28 so its units follow the VT
+	std::uint8_t vtUnits = 0xFF;
 	std::uint8_t vtUnitsLogged = 0xFF;
-	std::uint32_t lastVtUnitsRequestMs = 0;
-	std::uint8_t vtUnitsRequests = 0; ///< Requests sent while the VT's units aren't known, counted to 10
+	// Static: the stack's control function state callback has no parent pointer
+	static inline std::atomic<std::uint64_t> receivedVtLanguage{ 0 }; ///< The VT's last Language Command with a setup, 0 = none; stored on the CAN thread, taken by main
+	static inline std::atomic<bool> vtCameOnline{ false }; ///< Set on the CAN thread, taken by main
+	bool vtLanguageKnown = false; ///< The connected VT sent its setup
+	std::uint32_t lastVtLanguageRequestMs = 0;
+	std::uint8_t vtLanguageRequests = 0; ///< Requests sent while the VT's Language Command isn't known, counted to 10
+	static void on_control_function_state(std::shared_ptr<isobus::ControlFunction> controlFunction, isobus::ControlFunctionState state);
+	static inline std::array<std::uint64_t, 256> claimedNames{}; ///< By address, from the claims handed out so far; CAN thread only
+	static void on_address_claim(const isobus::CANMessage &message, void *parent);
 	static void on_language_command(const isobus::CANMessage &message, void *parent);
 	static void on_tractor_speed(const isobus::CANMessage &message, void *parent);
-	void update_vt_units();
+	void update_vt_language();
+	void take_vt_language(std::uint64_t message);
+	void hand_over_language(const LanguageSetup &setup, bool report);
+	void apply_language(); ///< On the CAN thread, which also answers requests, so no answer has half of a setup
+	LanguageSetup stored_language() const;
+	std::optional<isobus::LanguageCommandInterface> tcLanguageInterface; ///< Answers requests for our setup, in place of the server's own
+	std::mutex languageMutex; ///< Guards the two below, from main to the CAN thread
+	std::optional<LanguageSetup> languageToApply;
+	bool reportLanguage = false;
 	std::uint32_t lastRateControllerMs = 0; ///< When RateController's channel info (PGN 0xF4) last came
 	static constexpr std::uint32_t RATE_CONTROLLER_TIMEOUT_MS = 5000; ///< No 0xF4 for this long (RC sends it every 2 s): RC closed, no more 0xF5
 

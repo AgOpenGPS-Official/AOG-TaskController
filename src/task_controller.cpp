@@ -756,6 +756,16 @@ MyTCServer::MyTCServer(std::shared_ptr<isobus::InternalControlFunction> internal
 {
 }
 
+void MyTCServer::initialize_without_language_interface()
+{
+	// The rest of TaskControllerServer::initialize(), so compare the two when the stack is updated
+	auto *server = static_cast<isobus::TaskControllerServer *>(this);
+	auto &network = isobus::CANNetworkManager::CANNetwork;
+	network.add_any_control_function_parameter_group_number_callback(static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::ProcessData), store_rx_message, server);
+	network.add_any_control_function_parameter_group_number_callback(static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::WorkingSetMaster), store_rx_message, server);
+	initialized = true;
+}
+
 MyTCServer::~MyTCServer()
 {
 	if (staleClientDetectionStarted)
