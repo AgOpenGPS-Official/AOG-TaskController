@@ -923,12 +923,13 @@ void Application::enter_developer_mode()
 	tcServer->set_totals_active_without_task(true);
 	barSections = 0xFF;
 	// The check is paused while on, so a warning from before would stay; after leaving it starts again
-	events.resolve("wwd");
 	events.resolve("unrecorded");
 	sectionDemand.forget_unrecorded();
 	for (const auto &client : tcServer->get_clients())
 	{
-		sectionDemand.forget(client.first->get_NAME().get_full_name());
+		const std::uint64_t name = client.first->get_NAME().get_full_name();
+		events.resolve(implement_event_key("wwd", name));
+		sectionDemand.forget(name);
 	}
 	log("TC") << "Developer mode on: AgOpenGPS sections and speed are ignored until it is turned off" << std::endl;
 	add_event({ "", "Developer mode on", "AgOpenGPS sections and speed are ignored", UiColour::Amber });
@@ -1112,11 +1113,6 @@ bool Application::update()
 	static std::uint32_t lastImplementScanMs = 0;
 	if (isobus::SystemTiming::time_expired_ms(lastImplementScanMs, 1000))
 	{
-		const auto implementKey = [](std::uint64_t name) {
-			std::ostringstream key;
-			key << "impl:" << std::hex << std::setfill('0') << std::setw(16) << name;
-			return key.str();
-		};
 		std::map<std::uint64_t, ImplementSnapshot> currentImplementSnapshots;
 		for (auto &client : tcServer->get_clients())
 		{
@@ -1135,7 +1131,7 @@ bool Application::update()
 		{
 			if (implementSnapshots.find(name) == implementSnapshots.end())
 			{
-				events.resolve(implementKey(name));
+				events.resolve(implement_event_key("lost", name));
 				add_event({ "", implement.displayName + " connected", std::string(device_class_name(implement.deviceClass)) + " · address " + std::to_string(implement.address) + " · " + std::to_string(implement.sections) + " sections", UiColour::Green });
 				if (implement.sections > 64)
 				{
@@ -1159,8 +1155,8 @@ bool Application::update()
 			if (currentImplementSnapshots.find(name) == currentImplementSnapshots.end())
 			{
 				send_hardware_message("Implement lost: " + implement.displayName, 10, HW_MSG_ALERT);
-				add_event({ "", implement.displayName + " lost", "It stopped answering", UiColour::Red, implementKey(name), true });
-				events.resolve("wwd");
+				add_event({ "", implement.displayName + " lost", "It stopped answering", UiColour::Red, implement_event_key("lost", name), true });
+				events.resolve(implement_event_key("wwd", name));
 				sectionDemand.forget(name);
 			}
 		}
@@ -1758,7 +1754,8 @@ void Application::recover_stale_clients(const std::vector<std::shared_ptr<isobus
 			case TcQuietPeriod::Recovery::Wait:
 				break;
 			case TcQuietPeriod::Recovery::GiveUp:
-				send_hardware_message("Implement not reconnecting: power-cycle it", 20, HW_MSG_ALERT);
+				// Not connected, so no DDOP is loaded to take its name from
+				send_hardware_message("Power-cycle " + std::string(device_class_name(client->get_NAME().get_device_class())) + " (address " + std::to_string(client->get_address()) + "): won't reconnect", 20, HW_MSG_ALERT);
 				break;
 			case TcQuietPeriod::Recovery::Start:
 				send_hardware_message("Reconnecting implement", 5, HW_MSG_INFO);
@@ -1793,8 +1790,10 @@ void Application::check_section_demand()
 	}
 	bool workingNow = false;
 	bool demandWarned = false;
-	for (const auto &client : tcServer->get_clients())
+	std::string warnedNames;
+	for (auto &client : tcServer->get_clients())
 	{
+		const std::uint64_t name = client.first->get_NAME().get_full_name();
 		auto &state = client.second;
 		std::vector<bool> actual;
 		for (std::uint8_t i = 0; i < state.get_number_of_sections(); i++)
@@ -1802,25 +1801,28 @@ void Application::check_section_demand()
 			actual.push_back(SectionState::ON == state.get_section_actual_state(i));
 		}
 		workingNow = workingNow || (actual.end() != std::find(actual.begin(), actual.end(), true));
-		const auto warning = sectionDemand.check_working(client.first->get_NAME().get_full_name(),
+		const auto warning = sectionDemand.check_working(name,
 		                                                 format_hex_address(client.first->get_address()),
 		                                                 state.is_section_control_enabled(),
 		                                                 actual,
 		                                                 nowMs);
 		if (SectionDemand::Warning::Cleared == warning)
 		{
-			events.resolve("wwd");
+			events.resolve(implement_event_key("wwd", name));
 		}
 		else if (SectionDemand::Warning::Raised == warning)
 		{
 			const bool arriving = sectionDemand.is_arriving();
-			add_event({ "", "Working, no sections asked", arriving ? "Is section Auto on in AgOpenGPS?" : "Is a field open in AgOpenGPS?", UiColour::Red, "wwd", true });
-			send_hardware_message(arriving ? "Implement working, AOG sections off: turn on section Auto"
-			                               : "Implement working but no field is open in AOG",
-			                      20,
-			                      HW_MSG_ALERT);
+			const std::string implementName = derive_implement_details(state).displayName;
+			add_event({ "", "Working, no sections asked", (arriving ? "Section Auto on in AOG? " : "Field open in AOG? ") + implementName, UiColour::Red, implement_event_key("wwd", name), true });
+			warnedNames += (warnedNames.empty() ? "" : ", ") + implementName;
 		}
-		demandWarned = demandWarned || sectionDemand.is_warned(client.first->get_NAME().get_full_name());
+		demandWarned = demandWarned || sectionDemand.is_warned(name);
+	}
+	if (!warnedNames.empty())
+	{
+		// One banner, as a second would replace the first. The names go last: it is cut at 60 bytes
+		send_hardware_message((sectionDemand.is_arriving() ? "Working, check AOG section Auto: " : "No field open in AOG, working: ") + warnedNames, 20, HW_MSG_ALERT);
 	}
 
 	const auto shown = tcServer->shown_task();
