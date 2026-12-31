@@ -74,8 +74,6 @@ private:
 		std::uint8_t address = 0;
 	};
 
-	void send_task_controller_status_message();
-
 	/// @brief Keeps the TC off the bus (no TC Status, no TC server update) for TcQuietPeriod::DURATION_MS
 	/// @param reason Logged, so the log shows why clients are about to reconnect
 	void start_tc_quiet_period(const std::string &reason);
@@ -203,7 +201,6 @@ private:
 	std::map<std::uint16_t, std::uint32_t> pendingVtValues; ///< Latest value per config object
 	std::uint8_t nmea2000SequenceIdentifier = 0;
 	std::uint32_t lastJ1939SpeedTransmit = 0;
-	std::uint32_t lastTCStatusTransmit = 0;
 
 	TcQuietPeriod tcQuiet;
 	std::int32_t lastSpeedValue = 0;

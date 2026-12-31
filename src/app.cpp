@@ -1009,7 +1009,7 @@ bool Application::update()
 
 	if (is_tc_quiet())
 	{
-		// Not calling update() also holds the stack's own TC Status; messages wait in its queue
+		// Not calling update() holds the TC Status, which only the stack sends; messages wait in its queue
 		lastTcServerUpdateCallMs = 0;
 		tcServer->discard_queued_messages();
 		tcServer->clear_stale_clients();
@@ -1241,35 +1241,6 @@ bool Application::update()
 		if (isobus::CANNetworkManager::CANNetwork.send_can_message(0xFEE8, j1939_speed_data.data(), j1939_speed_data.size(), tecuCF))
 		{
 			lastJ1939SpeedTransmit = isobus::SystemTiming::get_timestamp_ms();
-		}
-	}
-
-	{
-		static std::uint32_t lastLateWarningMs = 0;
-		if ((0 != lastTCStatusTransmit) && tcCF && tcCF->get_address_valid() &&
-		    isobus::SystemTiming::time_expired_ms(lastTCStatusTransmit, 2500) &&
-		    isobus::SystemTiming::time_expired_ms(lastLateWarningMs, 2500))
-		{
-			// The 2000ms trigger below already fired late — Application::update() (or something
-			// ahead of it in that call chain) wasn't reached often enough to catch it on time.
-			// Re-warn at most every 2.5s while this persists, rather than once per ~1ms tick.
-			log("Timing") << "TC Status transmit is late by "
-			              << (isobus::SystemTiming::get_timestamp_ms() - lastTCStatusTransmit - 2000) << " ms" << std::endl;
-			lastLateWarningMs = isobus::SystemTiming::get_timestamp_ms();
-		}
-	}
-	if (is_tc_quiet())
-	{
-		lastTCStatusTransmit = 0; // Send right away when the quiet period ends, without a "late" warning
-	}
-	else if (isobus::SystemTiming::time_expired_ms(lastTCStatusTransmit, 2000) && tcCF && tcCF->get_address_valid())
-	{
-		static bool firstStatusSent = false;
-		send_task_controller_status_message();
-		if (!firstStatusSent)
-		{
-			log("TC Status") << "First TC Status message sent (PGN 0xCB00)" << std::endl;
-			firstStatusSent = true;
 		}
 	}
 
@@ -1906,36 +1877,6 @@ void Application::check_office_import()
 		log("Tasks") << "Found a TASKDATA folder to import" << std::endl;
 		add_event({ "", "Office file ready", "Press Import on the Task page", UiColour::Grey });
 	}
-}
-
-void Application::send_task_controller_status_message()
-{
-	// ISO 11783-10 B.8.1: broadcast every 2 s; bits 2-4 and 8 stay 0 because this TC never reports busy or out of memory.
-	std::uint8_t statusByte = 0x00;
-	if (tcServer && tcServer->get_task_totals_active())
-	{
-		statusByte |= 0x01; // Bit 1: Task totals active
-	}
-
-	std::array<std::uint8_t, 8> tcStatusData = {
-		0xFE, // Byte 1: Command 0x0E + Element nibble 0xF
-		0xFF, // Byte 2: Element number MSB (not available)
-		0xFF, // Byte 3: DDI LSB (not available)
-		0xFF, // Byte 4: DDI MSB (not available)
-		statusByte, // Byte 5: TC Status
-		0x00, // Byte 6: Client SA for B.6 command (not applicable)
-		0x00, // Byte 7: B.6 command being executed (not applicable)
-		0xFF // Byte 8: Reserved
-	};
-
-	const auto transmitAttemptTimestamp = isobus::SystemTiming::get_timestamp_ms();
-	if (!isobus::CANNetworkManager::CANNetwork.send_can_message(0xCB00, tcStatusData.data(), tcStatusData.size(), tcCF))
-	{
-		log("TC Status") << "Failed to send TC Status message!" << std::endl;
-	}
-
-	// Updated on every attempt, so a failed send still waits the full 2 s.
-	lastTCStatusTransmit = transmitAttemptTimestamp;
 }
 
 void Application::stop()
