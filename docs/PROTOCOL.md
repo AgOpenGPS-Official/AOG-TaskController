@@ -107,7 +107,7 @@ On receipt the TC sets and saves `settings.subnet = [IP0, IP1, IP2]` and re-runs
 
 #### `0x64` — Corrected position
 
-AOG sends it with every GPS fix, and AgIO forwards it to 8888 by default. It is the message GPS_Out uses for its "Roll Corrected" position.
+AOG sends it with every GPS fix, and AgIO forwards it to 8888 by default. AgOpenWeb sends it only when "Send corrected position" is ticked under Network IO, which is off by default. It is the message GPS_Out uses for its "Roll Corrected" position.
 
 It is the antenna position, corrected for roll and the antenna's sideways offset. It is **not** the pivot axle or the implement. The TC keeps the last valid one for 2 s; after that it has no position.
 

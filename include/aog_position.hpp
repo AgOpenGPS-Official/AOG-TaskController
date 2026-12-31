@@ -13,7 +13,7 @@ struct AogPosition
 {
 	double latitude = 0.0; ///< Degrees, north positive
 	double longitude = 0.0; ///< Degrees, east positive
-	std::optional<double> headingDegrees; ///< Where the tractor points, 0 up to 360, true north. Older AOG versions don't send it
+	std::optional<double> headingDegrees; ///< AOG's GPS heading, 0 up to 360, true north. With VTG as the heading source it is the course, so it turns round in reverse. Older AOG versions don't send it
 };
 
 /// @brief Reads the payload of AOG's PGN 0x64: longitude, latitude and (since the 24-byte version) heading, as doubles

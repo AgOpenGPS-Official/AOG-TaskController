@@ -649,8 +649,8 @@ void Application::setup_udp_connections()
 
 	auto packetHandler = [this](std::uint8_t src, std::uint8_t pgn, std::span<std::uint8_t> data) {
 		// PGN 0xD6 (214) — GPS/IMU data from AOG (src=0x7C, frame [0x80,0x81,0x7C,0xD6,...]).
-		// Only the fix-quality byte is used. The position comes from PGN 0x64, which AOG corrected and AgIO
-		// always forwards.
+		// Only the fix-quality byte is used. The position comes from PGN 0x64, which AOG corrected and AgIO forwards
+		// by default.
 		static constexpr std::size_t GNSS_FIX_QUALITY_OFFSET = 38; // frame byte 43
 		static constexpr std::size_t MIN_0xD6_PAYLOAD_SIZE = GNSS_FIX_QUALITY_OFFSET + 1;
 		static constexpr std::uint8_t GNSS_QUALITY_MAX = 8; // SimulateMode
