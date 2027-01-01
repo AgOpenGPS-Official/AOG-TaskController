@@ -269,6 +269,11 @@ void TractorFacilities::set_time_date_active(bool active)
 	timeDateActive = active;
 }
 
+void TractorFacilities::set_position_active(bool active)
+{
+	positionActive = active;
+}
+
 std::array<std::uint8_t, 8> TractorFacilities::build_payload() const
 {
 	Facilities f;
@@ -293,6 +298,10 @@ std::array<std::uint8_t, 8> TractorFacilities::build_payload() const
 	// exists on the bus.
 	f.timeDate = timeDateActive;
 
+	// NMEA 2000 position (PGN 129029) and high-output position (PGN 129025)
+	f.navigationalPositionData = positionActive;
+	f.navigationalHighOutputPosition = positionActive;
+
 	// Machine selected speed (PGN 61474 / 0xF022, ISO 11783-7 B.28.1) is
 	// broadcast only when the SpeedMessagesInterface was constructed with
 	// machine-selected-speed sending enabled; the interface then holds a
@@ -302,8 +311,7 @@ std::array<std::uint8_t, 8> TractorFacilities::build_payload() const
 
 	// Everything else stays 0: we have no engine data, hitch feedback,
 	// PTO, auxiliary valves, lighting, language storage (PGN 65039),
-	// selected speed control (we do not accept PGN 64835 commands), or
-	// NMEA 2000 position forwarding over Fast Packet.
+	// or selected speed control (we do not accept PGN 64835 commands).
 
 	return encode_facilities(f);
 }
