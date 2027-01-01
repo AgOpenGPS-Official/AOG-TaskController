@@ -417,7 +417,7 @@ The TC reads `settings.json` from a per-user config directory:
 | `countryCode` | `string` | `"US"` | Two-character country code advertised through the ISOBUS language interface. Empty = not specified. |
 | `languageFormats` | `int[4]` | `[80, 3, 0, 0]` | Bytes 3 to 6 of the Language Command: decimal symbol and time format, date format, units. |
 
-`languageCode`, `countryCode` and `languageFormats` are taken from the connected VT, stored when they change, and used until a VT is heard. A hand edit lasts only until a VT with another setup connects.
+`languageCode`, `countryCode` and `languageFormats` are taken from the connected VT, stored when they change, and used until a VT is heard. A hand edit lasts only until a VT with another setup connects. The TC sends them on the bus when it first hears the VT, when they change, when an implement answers our version request or asks for its stored pool (once the VT was heard), and on request. For the first 6.5 seconds after the start, a request is answered only once the VT was heard.
 
 Unknown keys are ignored. Settings updates are written to a temporary file and atomically renamed over `settings.json`; the previous file is preserved if writing fails. A `settings.json` that is not valid JSON is renamed to `settings.json.<Unix time>.bad` and the TC starts with the default settings.
 

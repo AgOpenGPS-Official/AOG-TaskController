@@ -606,6 +606,9 @@ public:
 	/// @brief The clients that didn't take a stored total back; also clears the list
 	std::vector<std::uint64_t> take_refused_restores();
 
+	/// @brief Whether an implement started to connect (answered our version request or asked for its stored pool) since the last call; also clears it
+	bool take_client_connected();
+
 	/// @brief Returns a copy, so the result stays valid after clientsMutex is released
 	TaskStore get_task_store() const;
 
@@ -841,4 +844,5 @@ private:
 	std::vector<std::shared_ptr<isobus::ControlFunction>> staleCandidates;
 	std::mutex staleCandidatesMutex;
 	bool staleClientDetectionStarted = false;
+	bool clientConnected = false; ///< See take_client_connected()
 };

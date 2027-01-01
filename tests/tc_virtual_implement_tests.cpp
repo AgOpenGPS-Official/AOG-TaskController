@@ -603,6 +603,16 @@ TEST_P(VirtualImplement, ConnectingSendsNoCommands)
 	EXPECT_EQ(std::set<Command>{}, take_commands());
 }
 
+TEST_P(VirtualImplement, ConnectingIsToldOnce)
+{
+	EXPECT_TRUE(tc->take_client_connected());
+	EXPECT_FALSE(tc->take_client_connected());
+
+	tc->get_is_stored_device_descriptor_object_pool_by_structure_label(nullptr, {}, {});
+	EXPECT_TRUE(tc->take_client_connected()) << "a client that doesn't answer our version request";
+	EXPECT_FALSE(tc->take_client_connected());
+}
+
 TEST_P(VirtualImplement, SectionControlFollowsAutoModeAndDemand)
 {
 	const auto &c = GetParam();

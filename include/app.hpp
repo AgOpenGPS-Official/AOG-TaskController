@@ -9,7 +9,6 @@
 #pragma once
 
 #include <array>
-#include <atomic>
 #include <boost/asio.hpp>
 #include <cstdint>
 #include <functional>
@@ -250,9 +249,6 @@ private:
 	/// 0xFF = no setup heard from a VT yet; sent to RateController in 0xF5 byte 28 so its units follow the VT
 	std::uint8_t vtUnits = 0xFF;
 	std::uint8_t vtUnitsLogged = 0xFF;
-	// Static: the stack's control function state callback has no parent pointer
-	static inline std::atomic<std::uint64_t> receivedVtLanguage{ 0 }; ///< The VT's last Language Command with a setup, 0 = none; stored on the CAN thread, taken by main
-	static inline std::atomic<bool> vtCameOnline{ false }; ///< Set on the CAN thread, taken by main
 	bool vtLanguageKnown = false; ///< The connected VT sent its setup
 	std::uint32_t lastVtLanguageRequestMs = 0;
 	std::uint8_t vtLanguageRequests = 0; ///< Requests sent while the VT's Language Command isn't known, counted to 10
@@ -267,9 +263,12 @@ private:
 	void apply_language(); ///< On the CAN thread, which also answers requests, so no answer has half of a setup
 	LanguageSetup stored_language() const;
 	std::optional<isobus::LanguageCommandInterface> tcLanguageInterface; ///< Answers requests for our setup, in place of the server's own
-	std::mutex languageMutex; ///< Guards the two below, from main to the CAN thread
-	std::optional<LanguageSetup> languageToApply;
-	bool reportLanguage = false;
+	// Between main and the CAN thread, guarded by languageMutex. Static: the stack's control function state callback has no parent pointer
+	static inline std::mutex languageMutex;
+	static inline std::uint64_t receivedVtLanguage = 0; ///< The VT's last Language Command with a setup, 0 = none; for main
+	static inline bool vtCameOnline = false; ///< For main
+	static inline std::optional<LanguageSetup> languageToApply; ///< For the CAN thread
+	static inline bool reportLanguage = false; ///< Send languageToApply on the bus too; a VT that comes online clears it
 	std::uint32_t lastRateControllerMs = 0; ///< When RateController's channel info (PGN 0xF4) last came
 	static constexpr std::uint32_t RATE_CONTROLLER_TIMEOUT_MS = 5000; ///< No 0xF4 for this long (RC sends it every 2 s): RC closed, no more 0xF5
 

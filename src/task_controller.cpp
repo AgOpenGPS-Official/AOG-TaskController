@@ -26,6 +26,7 @@
 #include <iostream>
 #include <numeric>
 #include <sstream>
+#include <utility>
 
 /// Delay between pool activation and applying the initial section control state, so the implement
 /// has settled and answered the measurement commands before it is switched to automatic.
@@ -1130,6 +1131,7 @@ bool MyTCServer::delete_device_descriptor_object_pool(std::shared_ptr<isobus::Co
 
 bool MyTCServer::get_is_stored_device_descriptor_object_pool_by_structure_label(std::shared_ptr<isobus::ControlFunction>, const std::vector<std::uint8_t> &, const std::vector<std::uint8_t> &)
 {
+	clientConnected = true; // every client asks this, but not every one answers our version request
 	return false;
 }
 
@@ -1172,6 +1174,7 @@ void MyTCServer::on_client_version_received(std::shared_ptr<isobus::ControlFunct
 {
 	log("TC Server") << "Client " << clientControlFunction->get_NAME().get_full_name()
 	                 << " reported TC version " << static_cast<int>(version) << std::endl;
+	clientConnected = true;
 }
 
 static bool is_geometry_ddi(std::uint16_t ddi);
@@ -3354,6 +3357,11 @@ std::vector<std::uint64_t> MyTCServer::take_refused_restores()
 {
 	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
 	return taskTotals.take_refused_restores();
+}
+
+bool MyTCServer::take_client_connected()
+{
+	return std::exchange(clientConnected, false);
 }
 
 TaskStore MyTCServer::get_task_store() const
