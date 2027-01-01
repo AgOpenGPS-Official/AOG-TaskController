@@ -34,6 +34,7 @@
 #include <span>
 #include <sstream>
 #include <thread>
+#include <utility>
 
 using boost::asio::ip::udp;
 
@@ -607,8 +608,11 @@ void Application::on_control_function_state(std::shared_ptr<isobus::ControlFunct
 	if ((nullptr != controlFunction) && (isobus::ControlFunctionState::Online == state) &&
 	    (isobus::ControlFunction::Type::Partnered == controlFunction->get_type()))
 	{
-		receivedVtLanguage = 0; // it came from the VT before this one
+		// What waits is from the VT before this one
+		std::scoped_lock lock(languageMutex);
+		receivedVtLanguage = 0;
 		vtCameOnline = true;
+		reportLanguage = false;
 	}
 }
 
@@ -634,6 +638,7 @@ void Application::on_language_command(const isobus::CANMessage &message, void *p
 	if ((0 != vtName) && (claimedNames[message.get_identifier().get_source_address()] == vtName) &&
 	    LanguageSetup::from_message(data, {}))
 	{
+		std::scoped_lock lock(languageMutex);
 		receivedVtLanguage = data;
 	}
 }
@@ -655,14 +660,21 @@ void Application::on_tractor_speed(const isobus::CANMessage &message, void *pare
 // every 10 s. Also while the TC is quiet, so its setup is known before an implement connects and asks us for it
 void Application::update_vt_language()
 {
+	std::uint64_t message = 0;
+	bool cameOnline = false;
+	{
+		std::scoped_lock lock(languageMutex);
+		message = std::exchange(receivedVtLanguage, 0);
+		cameOnline = std::exchange(vtCameOnline, false);
+	}
+
 	// Another VT took over, or ours came back, and it may have another setup
-	if (vtCameOnline.exchange(false))
+	if (cameOnline)
 	{
 		vtLanguageKnown = false;
 		vtLanguageRequests = 0;
 	}
 
-	const std::uint64_t message = receivedVtLanguage.exchange(0);
 	if (0 != message)
 	{
 		take_vt_language(message);
@@ -670,6 +682,13 @@ void Application::update_vt_language()
 	else if (tcLanguageInterface->get_language_code().empty() && !tcQuiet.is_quiet())
 	{
 		hand_over_language(stored_language(), false);
+	}
+
+	// An implement that doesn't ask for our setup gets it too. Before the VT was heard ours may differ from the VT's, and
+	// a VT that takes any Language Command would switch to it; take_vt_language() reports it then
+	if (tcServer->take_client_connected() && vtLanguageKnown)
+	{
+		hand_over_language(stored_language(), true);
 	}
 
 	if (partnerVT->get_address_valid() && !vtLanguageKnown && tcCF && tcCF->get_address_valid() &&
@@ -685,8 +704,8 @@ void Application::take_vt_language(std::uint64_t message)
 {
 	const LanguageSetup stored = stored_language();
 	const LanguageSetup setup = LanguageSetup::from_message(message, stored).value_or(stored);
-	// Also when nothing changed: at start the stack has no setup yet
-	hand_over_language(setup, setup != stored);
+	// Also when nothing changed: at start the stack has no setup yet, and an implement may have connected before the VT was heard
+	hand_over_language(setup, !vtLanguageKnown || (setup != stored));
 
 	vtLanguageKnown = true;
 	vtUnits = static_cast<std::uint8_t>(message >> 32);
@@ -723,7 +742,7 @@ void Application::hand_over_language(const LanguageSetup &setup, bool report)
 {
 	std::scoped_lock lock(languageMutex);
 	languageToApply = setup;
-	reportLanguage = reportLanguage || report;
+	reportLanguage = reportLanguage || (report && !vtCameOnline); // a VT that came online meanwhile may have another setup
 }
 
 void Application::apply_language()
