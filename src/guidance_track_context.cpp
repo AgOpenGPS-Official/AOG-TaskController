@@ -128,3 +128,21 @@ std::optional<std::int32_t> aog_line_deviation_to_mm(std::int32_t aogValue)
 	}
 	return mm;
 }
+
+std::array<std::uint8_t, 8> nmea2000_xte_message(std::uint8_t sequenceId, std::optional<std::int32_t> lineDeviationMm)
+{
+	constexpr std::uint8_t MODE_DIFFERENTIAL = 0x01; // Bits 0-3
+	constexpr std::uint8_t RESERVED_BITS = 0x30; // Bits 4-5
+	constexpr std::uint8_t NAVIGATION_TERMINATED = 0x40; // Bits 6-7: 0 = no, 1 = yes
+	constexpr std::uint32_t NOT_AVAILABLE = 0x7FFFFFFF;
+
+	const std::uint32_t xte = lineDeviationMm ? static_cast<std::uint32_t>(*lineDeviationMm / 10) : NOT_AVAILABLE; // 0.01 m
+	return { sequenceId,
+		       static_cast<std::uint8_t>(MODE_DIFFERENTIAL | RESERVED_BITS | (lineDeviationMm ? 0 : NAVIGATION_TERMINATED)),
+		       static_cast<std::uint8_t>(xte & 0xFF),
+		       static_cast<std::uint8_t>((xte >> 8) & 0xFF),
+		       static_cast<std::uint8_t>((xte >> 16) & 0xFF),
+		       static_cast<std::uint8_t>((xte >> 24) & 0xFF),
+		       0xFF,
+		       0xFF };
+}

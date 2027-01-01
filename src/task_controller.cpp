@@ -26,6 +26,7 @@
 #include <iostream>
 #include <numeric>
 #include <sstream>
+#include <utility>
 
 /// Delay between pool activation and applying the initial section control state, so the implement
 /// has settled and answered the measurement commands before it is switched to automatic.
@@ -756,6 +757,16 @@ MyTCServer::MyTCServer(std::shared_ptr<isobus::InternalControlFunction> internal
 {
 }
 
+void MyTCServer::initialize_without_language_interface()
+{
+	// The rest of TaskControllerServer::initialize(), so compare the two when the stack is updated
+	auto *server = static_cast<isobus::TaskControllerServer *>(this);
+	auto &network = isobus::CANNetworkManager::CANNetwork;
+	network.add_any_control_function_parameter_group_number_callback(static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::ProcessData), store_rx_message, server);
+	network.add_any_control_function_parameter_group_number_callback(static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::WorkingSetMaster), store_rx_message, server);
+	initialized = true;
+}
+
 MyTCServer::~MyTCServer()
 {
 	if (staleClientDetectionStarted)
@@ -1038,7 +1049,13 @@ bool MyTCServer::activate_object_pool(std::shared_ptr<isobus::ControlFunction> p
 		}
 
 		// Announce and configure the section control method (hierarchy: Modern > Old > Oldest)
-		if (hasCondensedSetpoint)
+		if (0 == numberOfSections)
+		{
+			// e.g. a tractor ECU describing hitch or GNSS geometry: nothing to control, nothing wrong,
+			// even if it declares section control DDIs
+			log("TC Server") << "Non-section client: the DDOP has no section elements, section control not applicable." << std::endl;
+		}
+		else if (hasCondensedSetpoint)
 		{
 			// Modern: condensed setpoint DDI 290+ (always paired with DDI 289 for global work state)
 			log("TC Server") << "Attempting Section Control via: DDI 290 (SetpointCondensedWorkState) + DDI 289 (SetpointWorkState)"
@@ -1114,6 +1131,7 @@ bool MyTCServer::delete_device_descriptor_object_pool(std::shared_ptr<isobus::Co
 
 bool MyTCServer::get_is_stored_device_descriptor_object_pool_by_structure_label(std::shared_ptr<isobus::ControlFunction>, const std::vector<std::uint8_t> &, const std::vector<std::uint8_t> &)
 {
+	clientConnected = true; // every client asks this, but not every one answers our version request
 	return false;
 }
 
@@ -1156,6 +1174,7 @@ void MyTCServer::on_client_version_received(std::shared_ptr<isobus::ControlFunct
 {
 	log("TC Server") << "Client " << clientControlFunction->get_NAME().get_full_name()
 	                 << " reported TC version " << static_cast<int>(version) << std::endl;
+	clientConnected = true;
 }
 
 static bool is_geometry_ddi(std::uint16_t ddi);
@@ -3338,6 +3357,11 @@ std::vector<std::uint64_t> MyTCServer::take_refused_restores()
 {
 	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
 	return taskTotals.take_refused_restores();
+}
+
+bool MyTCServer::take_client_connected()
+{
+	return std::exchange(clientConnected, false);
 }
 
 TaskStore MyTCServer::get_task_store() const

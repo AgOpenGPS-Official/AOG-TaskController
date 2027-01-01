@@ -14,7 +14,7 @@ class TcQuietPeriod
 public:
 	/// Longer than the 6 s a client waits for TC Status before it drops the connection and starts over
 	static constexpr std::uint32_t DURATION_MS = 6500;
-	/// Minimum time between two quiet periods started for stale clients, so reconnecting clients get time to finish
+	/// Minimum time from a quiet period started for a stale client, or from giving up on one, to the next recovery
 	static constexpr std::uint32_t RECOVERY_COOLDOWN_MS = 30000;
 	/// A client still stale after this many quiet periods does not reconnect this way; stop disturbing the others
 	static constexpr std::uint8_t MAX_RECOVERIES = 3;

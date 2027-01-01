@@ -126,7 +126,8 @@ The TC reads `settings.json` from `$XDG_CONFIG_HOME/AOG-TaskController/` (typica
     "vtEnabled": true,
     "tcVersion": 3,
     "languageCode": "en",
-    "countryCode": "US"
+    "countryCode": "US",
+    "languageFormats": [80, 3, 0, 0]
 }
 ```
 
@@ -139,7 +140,10 @@ The TC reads `settings.json` from `$XDG_CONFIG_HOME/AOG-TaskController/` (typica
 | `vtEnabled` | `bool` | `true` | Whether the TC registers its Virtual Terminal UI. |
 | `tcVersion` | `integer` | `3` | Task Controller version code (`0`–`4`); `3` selects Second Edition Draft. |
 | `languageCode` | `string` | `"en"` | Two-character ISOBUS language code. |
-| `countryCode` | `string` | `"US"` | Two-character ISOBUS country code. |
+| `countryCode` | `string` | `"US"` | Two-character ISOBUS country code. Empty = not specified. |
+| `languageFormats` | `int[4]` | `[80, 3, 0, 0]` | Bytes 3 to 6 of the Language Command: decimal symbol and time format, date format, units. |
+
+The last three are taken from the connected VT and stored when they change, so a hand edit lasts only until a VT with another setup connects.
 
 See [PROTOCOL.md](PROTOCOL.md) for the full reference.
 

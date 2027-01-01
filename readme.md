@@ -95,7 +95,10 @@ AOG-TaskController reads its configuration from a `settings.json` file located i
 | `announceTcGeo` | `bool` | `false` | Announces TC-GEO without position-based control (TC version option bit 1, and TC-GEO in PGN 64654, no polygon maps): the TC sends the rate setpoints from RateController. Some implements only take rates from a TC that announces it. Takes effect after restart. |
 | `tcVersion` | `integer` | `3` | Task Controller version code, from `0` through `4`; `3` is Second Edition Draft. |
 | `languageCode` | `string` | `"en"` | Two-character language code advertised on ISOBUS. |
-| `countryCode` | `string` | `"US"` | Two-character country code advertised on ISOBUS. |
+| `countryCode` | `string` | `"US"` | Two-character country code advertised on ISOBUS. Empty = not specified. |
+| `languageFormats` | `int[4]` | `[80, 3, 0, 0]` | Bytes 3 to 6 of the Language Command: decimal symbol and time format, date format, units. |
+
+`languageCode`, `countryCode` and `languageFormats` are taken from the connected VT and stored when they change, so a hand edit lasts only until a VT with another setup connects.
 
 ### Example `settings.json`
 
@@ -108,7 +111,8 @@ AOG-TaskController reads its configuration from a `settings.json` file located i
   "vtEnabled": true,
   "tcVersion": 3,
   "languageCode": "en",
-  "countryCode": "US"
+  "countryCode": "US",
+  "languageFormats": [80, 3, 0, 0]
 }
 ```
 
