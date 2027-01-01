@@ -405,7 +405,7 @@ protected:
 		ASSERT_TRUE(wait_for_addresses(tcCF, clientCF)) << "control functions did not claim an address";
 
 		tc = std::make_unique<MyTCServer>(tcCF);
-		tc->initialize();
+		tc->initialize_without_language_interface(); // as the app does
 	}
 
 	// Connects the client with this pool and waits until the TC has read it (sections: what the pool declares).

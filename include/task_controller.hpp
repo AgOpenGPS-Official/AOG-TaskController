@@ -467,6 +467,8 @@ public:
 	MyTCServer(std::shared_ptr<isobus::InternalControlFunction> internalControlFunction,
 	           isobus::TaskControllerServer::TaskControllerVersion version = isobus::TaskControllerServer::TaskControllerVersion::SecondEditionDraft,
 	           bool tcGeo = false);
+	/// @brief Use instead of initialize(), whose Language Command interface takes unchecked bytes from the bus
+	void initialize_without_language_interface();
 	bool activate_object_pool(std::shared_ptr<isobus::ControlFunction> partnerCF, ObjectPoolActivationError &, ObjectPoolErrorCodes &, std::uint16_t &, std::uint16_t &) override;
 	bool change_designator(std::shared_ptr<isobus::ControlFunction>, std::uint16_t, const std::vector<std::uint8_t> &) override;
 	bool deactivate_object_pool(std::shared_ptr<isobus::ControlFunction> partnerCF) override;

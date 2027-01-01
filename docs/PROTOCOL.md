@@ -279,7 +279,7 @@ What the implement reports for each RateController rate channel (see `0xF4`), so
 | 16–19 | Working width | `int32`, mm: the width the channel's implements work with now (see below) |
 | 20–23 | Area | `int32`, m²: the area the channel's implements have worked (see below) |
 | 24–27 | Default rate | `int32`, raw in the setpoint DDI's unit (as bytes 3–6): the default rate (DDI 3 / 8 / 13) of the first element on the channel that declares one, i.e. what the implement applies when the channel hands back (158 = 0); on RateController's board this is the operator's VT base rate. `-1` = not known. A change on the implement reaches the TC only with its next DDOP upload |
-| 28 | VT units | Byte 4 of the VT's Language Command (PGN 0xFE0F, from a CF with NAME function 29), as sent: bits 0–1 mass (0 kg/t, 1 imperial lb, 2 US lb), 2–3 volume (0 L, 1 imperial gal, 2 US gal), 4–5 area (0 ha, 1 ac), 6–7 distance (0 metric, 1 imperial/US); 3 in a field = no action. `0xFF` = no Language Command seen yet (the TC asks for one every 10 s until it has it). The same for every channel |
+| 28 | VT units | Byte 4 of the Language Command (PGN 0xFE0F) of the VT the TC is connected to, as sent: bits 0–1 mass (0 kg/t, 1 imperial lb, 2 US lb), 2–3 volume (0 L, 1 imperial gal, 2 US gal), 4–5 area (0 ha, 1 ac), 6–7 distance (0 metric, 1 imperial/US); 3 in a field = no action. `0xFF` = no setup heard from a VT since the TC started (the TC asks its VT until it answers: every second for the first 10 tries, then every 10 s), or the VT sent "no action" in all four fields. When another VT takes over, the old value stays until the new one answers. The same for every channel |
 | 29–32 | Rate DVP scale | `float32`, little-endian: the Device Value Presentation of the setpoint rate of the first element on the channel that declares one; shown value = raw × scale (the DVP offset is not sent). `0` = no DVP |
 | 33 | DVP text length | `n`, 0–32 |
 | 34… | DVP text | `n` bytes: the DVP's unit text as the implement shows it (e.g. `US Gal/ac`, `Imp Gal/ha`, `kg/ha`), trailing spaces removed. Empty = the implement declares no presentation: use byte 28 (the VT's units) instead |
@@ -400,7 +400,8 @@ The TC reads `settings.json` from a per-user config directory:
     "vtEnabled": true,
     "tcVersion": 3,
     "languageCode": "en",
-    "countryCode": "US"
+    "countryCode": "US",
+    "languageFormats": [80, 3, 0, 0]
 }
 ```
 
@@ -413,7 +414,10 @@ The TC reads `settings.json` from a per-user config directory:
 | `vtEnabled` | `bool` | `true` | Register the Virtual Terminal client and display the TC UI when a VT is present. |
 | `tcVersion` | `integer` | `3` | Task Controller version code (`0`=DIS, `1`=FDIS.1, `2`=First Edition, `3`=Second Edition Draft, `4`=Second Published Edition). |
 | `languageCode` | `string` | `"en"` | Two-character language code advertised through the ISOBUS language interface. |
-| `countryCode` | `string` | `"US"` | Two-character country code advertised through the ISOBUS language interface. |
+| `countryCode` | `string` | `"US"` | Two-character country code advertised through the ISOBUS language interface. Empty = not specified. |
+| `languageFormats` | `int[4]` | `[80, 3, 0, 0]` | Bytes 3 to 6 of the Language Command: decimal symbol and time format, date format, units. |
+
+`languageCode`, `countryCode` and `languageFormats` are taken from the connected VT, stored when they change, and used until a VT is heard. A hand edit lasts only until a VT with another setup connects.
 
 Unknown keys are ignored. Settings updates are written to a temporary file and atomically renamed over `settings.json`; the previous file is preserved if writing fails. A `settings.json` that is not valid JSON is renamed to `settings.json.<Unix time>.bad` and the TC starts with the default settings.
 

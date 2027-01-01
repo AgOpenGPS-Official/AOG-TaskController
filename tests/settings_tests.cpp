@@ -2,7 +2,9 @@
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <cstddef>
+#include <cstdint>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
@@ -112,4 +114,41 @@ TEST_F(SettingsFile, WrongValuesFallBackOneByOne)
 	EXPECT_EQ(3, settings.get_tc_version());
 	EXPECT_EQ(defaults.get_subnet_string(), settings.get_subnet_string());
 	EXPECT_EQ("HU", settings.get_country_code());
+}
+
+TEST_F(SettingsFile, LanguageValuesAreLoaded)
+{
+	write(R"({"languageCode": "de", "countryCode": "", "languageFormats": [16, 0, 85, 0]})");
+	Settings settings;
+	EXPECT_TRUE(settings.load(path));
+	EXPECT_EQ("de", settings.get_language_code());
+	EXPECT_EQ("", settings.get_country_code());
+	EXPECT_EQ((std::array<std::uint8_t, 4>{ 16, 0, 85, 0 }), settings.get_language_formats());
+
+	write("{}");
+	EXPECT_TRUE(settings.load(path));
+	EXPECT_EQ(Settings().get_language_formats(), settings.get_language_formats());
+}
+
+TEST_F(SettingsFile, BadLanguageValuesFallBackOneByOne)
+{
+	const Settings defaults;
+	Settings settings;
+	write(R"({"languageCode": "english", "countryCode": "1A", "languageFormats": [1, 2, 3], "tcVersion": 4})");
+	EXPECT_TRUE(settings.load(path));
+	EXPECT_EQ(defaults.get_language_code(), settings.get_language_code());
+	EXPECT_EQ(defaults.get_country_code(), settings.get_country_code());
+	EXPECT_EQ(defaults.get_language_formats(), settings.get_language_formats());
+	EXPECT_EQ(4, settings.get_tc_version());
+
+	write(R"({"languageCode": "x", "countryCode": "HU", "languageFormats": [0, 0, 256, 0]})");
+	EXPECT_TRUE(settings.load(path));
+	EXPECT_EQ(defaults.get_language_code(), settings.get_language_code());
+	EXPECT_EQ("HU", settings.get_country_code());
+	EXPECT_EQ(defaults.get_language_formats(), settings.get_language_formats());
+
+	write(R"({"languageCode": "de", "languageFormats": "x"})");
+	EXPECT_TRUE(settings.load(path));
+	EXPECT_EQ("de", settings.get_language_code());
+	EXPECT_EQ(defaults.get_language_formats(), settings.get_language_formats());
 }

@@ -279,6 +279,8 @@ bool Application::setup_can_hardware(const std::function<bool(std::uint32_t)> &w
 	isobus::CANHardwareInterface::set_number_of_can_channels(1);
 	isobus::CANHardwareInterface::assign_can_channel_frame_handler(0, canDriver);
 
+	// Before the start, so the claim of a VT that is on the bus already isn't missed
+	isobus::CANNetworkManager::CANNetwork.add_global_parameter_group_number_callback(static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::AddressClaim), on_address_claim, nullptr);
 	bool started = isobus::CANHardwareInterface::start();
 #if defined(ISOBUS_PROEMIONCANLINK_AVAILABLE)
 	// The driver only reconnects by itself after a first connection, and a CANlink can still be starting when we do
@@ -456,13 +458,19 @@ void Application::setup_task_controller_server()
 
 	const bool announceTcGeo = settings->is_announce_tc_geo();
 	tcServer = std::make_shared<MyTCServer>(tcCF, tcVersionEnum, announceTcGeo);
-	auto &languageInterface = tcServer->get_language_command_interface();
-	languageInterface.set_language_code(settings->get_language_code());
-	languageInterface.set_country_code(settings->get_country_code());
-	// The units are the VT's to set, not ours: the stack would broadcast its defaults (metric) at start, and a VT that takes
-	// any Language Command (AgIsoVirtualTerminal) switches to them. A request is still answered (update_vt_units).
-	languageInterface.set_send_on_address_claim(false);
-	tcServer->initialize();
+	const isobus::NAMEFilter filterVirtualTerminal(isobus::NAME::NAMEParameters::FunctionCode, static_cast<std::uint8_t>(isobus::NAME::Function::VirtualTerminal));
+	// Before the partner exists: a VT that is on the bus already comes online right away
+	isobus::CANNetworkManager::CANNetwork.add_control_function_status_change_callback(on_control_function_state);
+	partnerVT = isobus::CANNetworkManager::CANNetwork.create_partnered_control_function(0, { filterVirtualTerminal });
+	// It takes no Language Command itself: the stack doesn't check the bytes, on_language_command does
+	tcLanguageInterface.emplace(tcCF, true, false);
+	// At start the VT's setup comes first, so nothing is broadcast: a VT that takes any Language Command
+	// (AgIsoVirtualTerminal) would switch to ours. Without a language code the stack leaves requests unanswered until
+	// the VT was heard or the quiet period is over (update_vt_language).
+	tcLanguageInterface->set_send_on_address_claim(false);
+	tcLanguageInterface->initialize();
+	isobus::CANHardwareInterface::get_periodic_update_event_dispatcher().add_listener([this]() { apply_language(); });
+	tcServer->initialize_without_language_interface();
 	const auto directory = std::filesystem::path(Settings::get_filename_path("tasks.json")).parent_path();
 	tcServer->load_tasks(directory);
 	officeImport.load(directory);
@@ -473,7 +481,7 @@ void Application::setup_task_controller_server()
 	// talking to us without reconnecting, and get NACKed, unless it sees our TC Status stop for longer than 6 s.
 	start_tc_quiet_period("startup");
 	tcServer->set_task_totals_active(true); // stays on for an AOG that never sends PGN 0xF3
-	// the VT's units (Language Command, broadcast), for RateController (0xF5 byte 28)
+	// the VT's language and units (Language Command, broadcast), see update_vt_language()
 	isobus::CANNetworkManager::CANNetwork.add_global_parameter_group_number_callback(static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::LanguageCommand), on_language_command, this);
 	isobus::CANNetworkManager::CANNetwork.add_any_control_function_parameter_group_number_callback(static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::WheelBasedSpeedAndDistance), on_tractor_speed, this);
 	isobus::CANNetworkManager::CANNetwork.add_any_control_function_parameter_group_number_callback(static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::GroundBasedSpeedAndDistance), on_tractor_speed, this);
@@ -593,16 +601,40 @@ void Application::on_aog_field_opened(const std::string &how)
 	tcServer->update_section_control_enabled(true);
 }
 
-// a VT's Language Command (NAME function 29 only: the TC's own reply and other CFs are ignored): byte 4 = mass,
-// volume, area, distance units
+void Application::on_control_function_state(std::shared_ptr<isobus::ControlFunction> controlFunction, isobus::ControlFunctionState state)
+{
+	// partnerVT is the only partner
+	if ((nullptr != controlFunction) && (isobus::ControlFunctionState::Online == state) &&
+	    (isobus::ControlFunction::Type::Partnered == controlFunction->get_type()))
+	{
+		receivedVtLanguage = 0; // it came from the VT before this one
+		vtCameOnline = true;
+	}
+}
+
+void Application::on_address_claim(const isobus::CANMessage &message, void *)
+{
+	if (message.get_data_length() >= 8)
+	{
+		claimedNames[message.get_identifier().get_source_address()] = message.get_uint64_at(0);
+	}
+}
+
 void Application::on_language_command(const isobus::CANMessage &message, void *parent)
 {
-	auto *app = static_cast<Application *>(parent);
-	auto source = message.get_source_control_function();
-	if ((nullptr != app) && (nullptr != source) && (message.get_data_length() >= 8) &&
-	    (source->get_NAME().get_function_code() == static_cast<std::uint8_t>(isobus::NAME::Function::VirtualTerminal)))
+	const auto *app = static_cast<Application *>(parent);
+	if ((nullptr == app) || (message.get_data_length() < 8))
 	{
-		app->vtUnits = message.get_uint8_at(4);
+		return;
+	}
+	// The stack updates its control functions before it hands out the messages queued ahead of the claim, so the source of
+	// the former VT's last message is our partner with the new NAME. The claims handed out so far tell who really sent it
+	const std::uint64_t data = message.get_uint64_at(0);
+	const std::uint64_t vtName = app->partnerVT->get_NAME().get_full_name(); // 0 until a VT was found
+	if ((0 != vtName) && (claimedNames[message.get_identifier().get_source_address()] == vtName) &&
+	    LanguageSetup::from_message(data, {}))
+	{
+		receivedVtLanguage = data;
 	}
 }
 
@@ -619,27 +651,105 @@ void Application::on_tractor_speed(const isobus::CANMessage &message, void *pare
 	}
 }
 
-// log the VT's units on a change; while none are known, ask (a VT started before AOG-TC sent its Language Command
-// already): every second at first, then every 10 s. Also while the TC is quiet, so they are known before an implement
-// connects and asks us for them: the answer is broadcast, and until the VT is heard it would be the defaults (metric)
-void Application::update_vt_units()
+// A VT started before AOG-TC sent its Language Command already, so ask until it answers: every second at first, then
+// every 10 s. Also while the TC is quiet, so its setup is known before an implement connects and asks us for it
+void Application::update_vt_language()
 {
-	std::uint8_t units = vtUnits;
-	if (units != vtUnitsLogged)
+	// Another VT took over, or ours came back, and it may have another setup
+	if (vtCameOnline.exchange(false))
 	{
-		vtUnitsLogged = units;
+		vtLanguageKnown = false;
+		vtLanguageRequests = 0;
+	}
+
+	const std::uint64_t message = receivedVtLanguage.exchange(0);
+	if (0 != message)
+	{
+		take_vt_language(message);
+	}
+	else if (tcLanguageInterface->get_language_code().empty() && !tcQuiet.is_quiet())
+	{
+		hand_over_language(stored_language(), false);
+	}
+
+	if (partnerVT->get_address_valid() && !vtLanguageKnown && tcCF && tcCF->get_address_valid() &&
+	    ((0 == vtLanguageRequests) || isobus::SystemTiming::time_expired_ms(lastVtLanguageRequestMs, (vtLanguageRequests < 10) ? 1000 : 10000)))
+	{
+		vtLanguageRequests = static_cast<std::uint8_t>(std::min(vtLanguageRequests + 1, 10));
+		lastVtLanguageRequestMs = isobus::SystemTiming::get_timestamp_ms();
+		isobus::ParameterGroupNumberRequestProtocol::request_parameter_group_number(static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::LanguageCommand), tcCF, partnerVT);
+	}
+}
+
+void Application::take_vt_language(std::uint64_t message)
+{
+	const LanguageSetup stored = stored_language();
+	const LanguageSetup setup = LanguageSetup::from_message(message, stored).value_or(stored);
+	// Also when nothing changed: at start the stack has no setup yet
+	hand_over_language(setup, setup != stored);
+
+	vtLanguageKnown = true;
+	vtUnits = static_cast<std::uint8_t>(message >> 32);
+	if (vtUnits != vtUnitsLogged)
+	{
+		vtUnitsLogged = vtUnits;
 		static const char *const Volume[] = { "L", "imp gal", "US gal", "-" };
 		static const char *const Mass[] = { "kg", "lb (imp)", "lb (US)", "-" };
-		log("Rate") << "VT units: area " << (((units >> 4) & 3) == 0 ? "ha" : (((units >> 4) & 3) == 1 ? "ac" : "-"))
-		            << ", volume " << Volume[(units >> 2) & 3] << ", mass " << Mass[units & 3] << " (0x" << std::hex
-		            << static_cast<int>(units) << std::dec << "), to RateController in 0xF5" << std::endl;
+		log("Rate") << "VT units: area " << (((vtUnits >> 4) & 3) == 0 ? "ha" : (((vtUnits >> 4) & 3) == 1 ? "ac" : "-"))
+		            << ", volume " << Volume[(vtUnits >> 2) & 3] << ", mass " << Mass[vtUnits & 3] << " (0x" << std::hex
+		            << static_cast<int>(vtUnits) << std::dec << "), to RateController in 0xF5" << std::endl;
 	}
-	if ((0xFF == units) && tcCF && tcCF->get_address_valid() && ((0 == vtUnitsRequests) || isobus::SystemTiming::time_expired_ms(lastVtUnitsRequestMs, (vtUnitsRequests < 10) ? 1000 : 10000)))
+
+	if (setup != stored)
 	{
-		vtUnitsRequests = static_cast<std::uint8_t>(std::min(vtUnitsRequests + 1, 10));
-		lastVtUnitsRequestMs = isobus::SystemTiming::get_timestamp_ms();
-		isobus::ParameterGroupNumberRequestProtocol::request_parameter_group_number(static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::LanguageCommand), tcCF, nullptr);
+		std::ostringstream formats;
+		formats << std::hex << std::uppercase << std::setfill('0');
+		for (const auto value : setup.formats)
+		{
+			formats << ' ' << std::setw(2) << static_cast<int>(value);
+		}
+		log("VT") << "The VT's language is " << setup.language << ", country " << (setup.country.empty() ? "-" : setup.country)
+		          << ", formats" << formats.str() << std::endl;
+		settings->set_language_code(setup.language, false);
+		settings->set_country_code(setup.country, false);
+		if (!settings->set_language_formats(setup.formats))
+		{
+			log("Warning") << "Could not save the VT's language to settings.json" << std::endl;
+		}
 	}
+}
+
+void Application::hand_over_language(const LanguageSetup &setup, bool report)
+{
+	std::scoped_lock lock(languageMutex);
+	languageToApply = setup;
+	reportLanguage = reportLanguage || report;
+}
+
+void Application::apply_language()
+{
+	std::optional<LanguageSetup> setup;
+	bool report = false;
+	{
+		std::scoped_lock lock(languageMutex);
+		setup = std::exchange(languageToApply, std::nullopt);
+		report = std::exchange(reportLanguage, false);
+	}
+	if (!setup)
+	{
+		return;
+	}
+
+	setup->apply_to(*tcLanguageInterface);
+	if (report)
+	{
+		tcLanguageInterface->send_language_command();
+	}
+}
+
+LanguageSetup Application::stored_language() const
+{
+	return { settings->get_language_code(), settings->get_country_code(), settings->get_language_formats() };
 }
 
 void Application::setup_udp_connections()
@@ -1006,7 +1116,7 @@ bool Application::update()
 	udpConnections->handle_incoming_packets();
 	// Before tcServer->update(), like AOG's packets, so a late loop never finds the demand expired
 	update_developer_mode();
-	update_vt_units();
+	update_vt_language();
 
 	if (is_tc_quiet())
 	{
@@ -1513,7 +1623,7 @@ void Application::send_rate_actuals()
 				static_cast<std::uint8_t>((actuals.defaultRate >> 8) & 0xFF),
 				static_cast<std::uint8_t>((actuals.defaultRate >> 16) & 0xFF),
 				static_cast<std::uint8_t>((actuals.defaultRate >> 24) & 0xFF),
-				vtUnits.load()
+				vtUnits
 			};
 			// the rate's unit as the implement presents it (DVP): RateController shows its units from it
 			std::uint32_t scaleBits = 0;
@@ -1888,6 +1998,8 @@ void Application::stop()
 		vtClient->terminate();
 	}
 	isobus::CANNetworkManager::CANNetwork.remove_global_parameter_group_number_callback(static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::LanguageCommand), on_language_command, this);
+	isobus::CANNetworkManager::CANNetwork.remove_global_parameter_group_number_callback(static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::AddressClaim), on_address_claim, nullptr);
+	isobus::CANNetworkManager::CANNetwork.remove_control_function_status_change_callback(on_control_function_state);
 	isobus::CANNetworkManager::CANNetwork.remove_any_control_function_parameter_group_number_callback(static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::WheelBasedSpeedAndDistance), on_tractor_speed, this);
 	isobus::CANNetworkManager::CANNetwork.remove_any_control_function_parameter_group_number_callback(static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::GroundBasedSpeedAndDistance), on_tractor_speed, this);
 	if (tcServer)
