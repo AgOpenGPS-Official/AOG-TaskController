@@ -1024,6 +1024,10 @@ void Application::update_nmea2000_position()
 		nmea2000MessageInterface->set_enable_sending_position_rapid_update_cyclically(send);
 		nmea2000MessageInterface->set_enable_sending_gnss_position_data_cyclically(send);
 		tractorFacilities->set_position_active(send);
+		// Class 1N while we send it (ISO 11783-9 4.4.2.5), the same as the facilities
+		tecuDiagnostics->ControlFunctionFunctionalitiesMessageInterface.set_basic_tractor_ECU_server_option_state(
+		  isobus::ControlFunctionFunctionalities::BasicTractorECUOptions::NavigationOption,
+		  send);
 		tractorFacilitiesSentOnPowerUp = false; // The facilities changed: send them again
 		std::string text = "Sending AgOpenGPS's position on the bus (NMEA 2000)";
 		if (!send)

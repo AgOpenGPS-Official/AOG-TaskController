@@ -90,7 +90,7 @@ All PGNs sent **by AgIO/AgValonia to the TC** use source `0x7F`, except `0xD6` (
 |---|---|---|---|
 | `0x64` (100) | Corrected position | 16 or 24 | `[longitude f64, latitude f64, heading f64]` in degrees, little-endian. Older AOG versions send no heading. See below. |
 | `0xC9` (201) | Subnet detection | 5 | `[0xC9, 0xC9, IP0, IP1, IP2]` |
-| `0xD6` (214) | GPS/IMU data | variable (≥39 used) | `[longitude f64, latitude f64, dual-antenna heading f32, course f32]`, and the fix quality in byte 38. The rest is not used. Source `0x7C`. See below. |
+| `0xD6` (214) | GPS/IMU data | variable (≥39 used) | `[longitude f64, latitude f64, dual-antenna heading f32 (not used), course f32]`, and the fix quality in byte 38. The rest is not used. Source `0x7C`. See below. |
 | `0xE5` (229) | Section states (64 sections) | 8 | Bitfield: bit `8·j + i` of byte `j` is section `(8j + i)` ON/OFF |
 | `0xF1` (241) | Section control mode | 1 | `[mode]` where `1` = enabled, `0` = disabled |
 | `0xF2` (242) | Process data | 6 or 7 | `[DDI_lo, DDI_hi, val0, val1, val2, val3]` — DDI is little-endian `uint16`; value is little-endian `int32`. Rate setpoints add `[channel]` (see below) |
@@ -128,7 +128,7 @@ Built by AgIO's NMEA parser from the GPS receiver's NMEA sentences (serial and U
 
 AgIO always sends it to AOG over loopback, but only sends it to the module network on 8888 when the AgIO profile setting `setUDP_isSendNMEAToUDP` is on. That setting defaults to off and has had no UI since Feb 2024, so on a default AgIO install the TC never receives `0xD6`. This is tracked upstream in [AgOpenGPS#1231](https://github.com/AgOpenGPS-Official/AgOpenGPS/issues/1231). AgOpenWeb always sends it to the TC.
 
-Its position is the antenna position as the receiver gave it, without roll or antenna offset correction. The TC uses it only while no `0x64` arrives, and not when the fix quality is `0`. The heading is the dual-antenna one, or the course over ground without it.
+Its position is the antenna position as the receiver gave it, without roll or antenna offset correction. The TC uses it only while no `0x64` arrives, and not when the fix quality is `0`. The course is the receiver's course over ground. The dual-antenna heading is not used: it has no correction for how the antennas are mounted, AgOpenGPS and AgOpenWeb add that later. Without a course the TC has no heading.
 
 Byte 38 is the fix-quality code (`0`=invalid, `1`=GPS, `2`=DGPS, `3`=PPS, `4`=RTK Fixed, `5`=RTK Float, `6`=Estimated, `7`=Manual, `8`=Simulated — the NMEA 2000 GNSS Method values DDI 514 uses). Values `0`–`8` are forwarded unchanged to implements as DDI 514 (GNSSQuality) — see §5.2.
 
@@ -522,7 +522,7 @@ Common NAME fields: Industry Group `2` (Agricultural), Device Class `0`, Manufac
 | `0x1F903` (NMEA2000 XTE) | 1 Hz | TC | Cross-track error, derived from AOG's guidance-line deviation PGN. |
 | `0xFEE8` (PGN 65256 Speed/Direction) | 100 ms | TECU | Ground/Wheel/Machine-selected speed + machine direction, J1939 format. Only when TECU enabled. |
 | `0xFC8E` (Control Function Functionalities) | On request | TC | Announces TaskControllerBasicServer (v1), TaskControllerSectionControlServer (v1, 1 boom / 64 sections) and functionality 27, the Task Controller TRACK server (v1). See §5.4.2. |
-| `0xFC8E` (Control Function Functionalities) | On request | TECU | Announces Class 1 BasicTractorECUServer (no options). |
+| `0xFC8E` (Control Function Functionalities) | On request | TECU | Announces Class 1 BasicTractorECUServer, with the navigation option (Class 1N) while the position goes out. |
 | `0xFDC5` (ECU Identification), `0xFEDA` (Software Identification), `0xFC8D` (Product Identification), `0xFD32` (Diagnostic Protocol Identification), `0xFD42` (Compliance Certification) | On request | TC, TECU | Part number and product code `AOG-TC`, maker and brand `AgOpenGPS`, model `Task Controller` or `Tractor ECU`, software `AOG-TC <version> (<git hash>)`. The certification says not available: we have none. |
 | `0xFE09` (PGN 65033 Tractor Facilities) | Power-up + on request | TECU | 8-byte facility bitmask advertising which PGNs the TECU actually broadcasts. See §5.6. |
 | `0x1F802` (129026, NMEA2000 COG/SOG) | 250 ms | TECU | Speed over ground, and the course: the heading that came with the position, turned round in reverse unless it is a course already (§2.5). Without a heading the course is not available. |
