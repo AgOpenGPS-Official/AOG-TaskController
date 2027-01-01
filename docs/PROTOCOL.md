@@ -88,8 +88,9 @@ All PGNs sent **by AgIO/AgValonia to the TC** use source `0x7F`, except `0xD6` (
 
 | PGN | Name | Length | Payload |
 |---|---|---|---|
+| `0x64` (100) | Corrected position | 16 or 24 | `[longitude f64, latitude f64, heading f64]` in degrees, little-endian. Older AOG versions send no heading. See below. |
 | `0xC9` (201) | Subnet detection | 5 | `[0xC9, 0xC9, IP0, IP1, IP2]` |
-| `0xD6` (214) | GPS/IMU data | variable (≥39 used) | Only byte 38 (fix quality) is parsed today; rest of frame is currently unused. Source `0x7C`. |
+| `0xD6` (214) | GPS/IMU data | variable (≥39 used) | `[longitude f64, latitude f64, dual-antenna heading f32, course f32]`, and the fix quality in byte 38. The rest is not used. Source `0x7C`. See below. |
 | `0xE5` (229) | Section states (64 sections) | 8 | Bitfield: bit `8·j + i` of byte `j` is section `(8j + i)` ON/OFF |
 | `0xF1` (241) | Section control mode | 1 | `[mode]` where `1` = enabled, `0` = disabled |
 | `0xF2` (242) | Process data | 6 or 7 | `[DDI_lo, DDI_hi, val0, val1, val2, val3]` — DDI is little-endian `uint16`; value is little-endian `int32`. Rate setpoints add `[channel]` (see below) |
@@ -104,13 +105,25 @@ Tells the TC which `/24` subnet AgIO/AgValonia lives on. The first two payload b
 
 On receipt the TC sets and saves `settings.subnet = [IP0, IP1, IP2]` and re-runs NIC enumeration for the address shown in the UI. The socket stays bound to `0.0.0.0`, so nothing is rebound. Useful for plug-and-play scenarios where the host may move between subnets.
 
+#### `0x64` — Corrected position
+
+AOG sends it with every GPS fix, and AgIO forwards it to 8888 by default. AgOpenWeb sends it only when "Send corrected position" is ticked under Network IO, which is off by default. It is the message GPS_Out uses for its "Roll Corrected" position.
+
+It is the antenna position, corrected for roll and the antenna's sideways offset. It is **not** the pivot axle or the implement. AOG sends it without roll data too, then without the roll correction.
+
+The TC uses the same rule for every sender: the corrected position from `0x64` while it arrives, else the receiver's own from `0xD6`, else none. Each is kept for 2 s. The log says which one is in use. By default AOG with AgIO gives `0x64`, and AgOpenWeb gives `0xD6`.
+
+AOG's simulator sends `0x64` too, and nothing in the message says it is simulated.
+
 #### `0xD6` — GPS/IMU data
 
 Built by AgIO's NMEA parser from the GPS receiver's NMEA sentences (serial and UDP input both go through it), source `0x7C` (not `0x7F`). No hardware sends this PGN directly.
 
-AgIO always sends it to AOG over loopback, but only sends it to the module network on 8888 when the AgIO profile setting `setUDP_isSendNMEAToUDP` is on. That setting defaults to off and has had no UI since Feb 2024, so on a default AgIO install the TC never receives `0xD6`. This is tracked upstream in [AgOpenGPS#1231](https://github.com/AgOpenGPS-Official/AgOpenGPS/issues/1231).
+AgIO always sends it to AOG over loopback, but only sends it to the module network on 8888 when the AgIO profile setting `setUDP_isSendNMEAToUDP` is on. That setting defaults to off and has had no UI since Feb 2024, so on a default AgIO install the TC never receives `0xD6`. This is tracked upstream in [AgOpenGPS#1231](https://github.com/AgOpenGPS-Official/AgOpenGPS/issues/1231). AgOpenWeb always sends it to the TC.
 
-The TC only reads byte 38: the fix-quality code (`0`=invalid, `1`=GPS, `2`=DGPS, `3`=PPS, `4`=RTK Fixed, `5`=RTK Float, `6`=Estimated, `7`=Manual, `8`=Simulated — the NMEA 2000 GNSS Method values DDI 514 uses). Values `0`–`8` are forwarded unchanged to implements as DDI 514 (GNSSQuality) — see §5.2.
+Its position is the antenna position as the receiver gave it, without roll or antenna offset correction. The TC uses it only while no `0x64` arrives, and not when the fix quality is `0`. The heading is the dual-antenna one, or the course over ground without it.
+
+Byte 38 is the fix-quality code (`0`=invalid, `1`=GPS, `2`=DGPS, `3`=PPS, `4`=RTK Fixed, `5`=RTK Float, `6`=Estimated, `7`=Manual, `8`=Simulated — the NMEA 2000 GNSS Method values DDI 514 uses). Values `0`–`8` are forwarded unchanged to implements as DDI 514 (GNSSQuality) — see §5.2.
 
 Fallbacks when there is no usable fix-quality value:
 

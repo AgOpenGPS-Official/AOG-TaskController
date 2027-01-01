@@ -775,8 +775,7 @@ void Application::setup_udp_connections()
 {
 	auto packetHandler = [this](std::uint8_t src, std::uint8_t pgn, std::span<std::uint8_t> data) {
 		// PGN 0xD6 (214) — GPS/IMU data from AOG (src=0x7C, frame [0x80,0x81,0x7C,0xD6,...]).
-		// Only the fix-quality byte is consumed today; the rest of the frame (position,
-		// heading, speed, etc.) is not yet parsed by this TC.
+		// The fix quality, and the position for when no corrected one (PGN 0x64) arrives.
 		static constexpr std::size_t GNSS_FIX_QUALITY_OFFSET = 38; // frame byte 43
 		static constexpr std::size_t MIN_0xD6_PAYLOAD_SIZE = GNSS_FIX_QUALITY_OFFSET + 1;
 		static constexpr std::uint8_t GNSS_QUALITY_MAX = 8; // SimulateMode
@@ -797,6 +796,10 @@ void Application::setup_udp_connections()
 			// weakest real fix (1=GNSS) rather than 0=No GPS, which would falsely claim there is no position.
 			gnssFixQuality = (quality <= GNSS_QUALITY_MAX) ? quality : 1;
 			lastGnssQualityMs = isobus::SystemTiming::get_timestamp_ms();
+			if (const auto position = parse_receiver_position(data))
+			{
+				on_position_received(receiverPosition, *position);
+			}
 
 			if (quality != lastLoggedQuality)
 			{
@@ -864,7 +867,15 @@ void Application::setup_udp_connections()
 			return;
 		}
 
-		if (pgn == 0xE5 && data.size() >= 8) // 229 - 64 sections PGN
+		if (pgn == 0x64) // 100 - Corrected position, at the GPS rate
+		{
+			// A packet that is not a position is skipped: the last one runs out by itself
+			if (const auto position = parse_aog_position(data))
+			{
+				on_position_received(correctedPosition, *position);
+			}
+		}
+		else if (pgn == 0xE5 && data.size() >= 8) // 229 - 64 sections PGN
 		{
 			lastAogPacketMs = isobus::SystemTiming::get_timestamp_ms();
 			std::vector<bool> sectionStates;
@@ -1003,6 +1014,41 @@ void Application::setup_udp_connections()
 	udpConnections->open();
 
 	log() << "UDP connections opened." << std::endl;
+}
+
+bool Application::ReceivedPosition::is_current() const
+{
+	return position && !isobus::SystemTiming::time_expired_ms(receivedMs, AOG_POSITION_TIMEOUT_MS);
+}
+
+void Application::on_position_received(ReceivedPosition &source, const AogPosition &position)
+{
+	const bool hadPosition = nullptr != current_position_source();
+	source.position = position;
+	source.receivedMs = isobus::SystemTiming::get_timestamp_ms();
+
+	const ReceivedPosition *inUse = current_position_source();
+	if (!hadPosition || inUse != loggedPositionSource)
+	{
+		loggedPositionSource = inUse;
+		log("GNSS") << "Using the " << (inUse == &correctedPosition ? "corrected position (PGN 0x64)" : "receiver's position (PGN 0xD6), not corrected for roll")
+		            << (inUse->position->headingDegrees ? "" : ", without heading") << std::endl;
+	}
+}
+
+const Application::ReceivedPosition *Application::current_position_source() const
+{
+	if (correctedPosition.is_current())
+	{
+		return &correctedPosition;
+	}
+	return receiverPosition.is_current() ? &receiverPosition : nullptr;
+}
+
+std::optional<AogPosition> Application::current_aog_position() const
+{
+	const ReceivedPosition *source = current_position_source();
+	return source ? source->position : std::nullopt;
 }
 
 void Application::set_tecu_speed(std::int32_t value)
