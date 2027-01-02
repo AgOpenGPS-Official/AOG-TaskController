@@ -24,8 +24,7 @@ the thread-safe `async_log::stream()`.
   messages the stack update thread only calls `TaskControllerServer::store_rx_message`, which queues
   the message. `TaskControllerServer::update()` drains that queue and calls the overrides
   (`activate_object_pool`, `on_value_command`, ...). The library never calls `update()` itself; its
-  only caller is `Application::update()`. The server's language-command interface is the exception:
-  the stack handles that PGN inline on the stack update thread, with no override involved.
+  only caller is `Application::update()`. The server's own language-command interface is not used, see below.
 - **VT event listeners: stack update thread.** `VirtualTerminalClient::process_rx_message` is a PGN
   callback and calls the soft-key, button and numeric-value dispatchers inline, so the three
   listeners in `setup_vt_client()` run there, as the frame is processed. They only store the event
@@ -40,6 +39,13 @@ the thread-safe `async_log::stream()`.
   thread that calls `CANNetwork.update()`. The start-up wait loops only sleep and poll
   `get_address_valid()`; do not call `CANNetwork.update()` from main. `on_tractor_speed` (PGN 65096 and
   65097) only stores the speed in an atomic in `DeveloperMode`; main takes it in `update_developer_mode()`.
+  `on_address_claim` keeps the NAME that last claimed each address, for this thread only. With it
+  `on_language_command` checks that a message is from our VT, and stores it under `languageMutex`; main takes it in
+  `update_vt_language()`. The app's language-command interface takes no message itself, it only sends the setup we give it.
+  Main hands a new setup back under the same mutex, and `apply_language` (a listener of the stack's periodic update, on the
+  same thread) gives it to the interface. That thread also answers requests, so no answer has half of a setup.
+  `on_control_function_state` (the stack's control function state callback) runs on the same thread; when the VT comes
+  online it, under the same mutex, tells main and drops the former VT's message and a report that waits.
 - **AOG UDP packets: main.** `handle_incoming_packets()` runs inside `Application::update()`.
 
 For a new callback, find where it is registered. A PGN callback runs inline on the stack update
@@ -68,8 +74,9 @@ from main, it runs on main. Read the code, not the comments around it.
   correlates with VT activity rather than DDOP upload, look here first.
 - **Some stack interfaces are shared the same way.** The speed and NMEA 2000 interfaces add received
   messages to their lists on the stack update thread, and main prunes those lists in `update()`.
-  `ControlFunctionFunctionalities` sets transmit flags from request callbacks while main processes
-  them in `update()`. None of these is locked.
+  Those lists aren't locked. `DiagnosticProtocol`, and its `ControlFunctionFunctionalities`, set atomic
+  transmit flags from request callbacks on the stack update thread, and main processes them in
+  `update()`; the diagnostic trouble codes and the waiting requests are locked.
 
 ## Also worth knowing: `get_object_by_index()` can return null
 

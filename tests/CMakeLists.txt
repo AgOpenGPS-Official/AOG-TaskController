@@ -49,6 +49,9 @@ endfunction()
 
 aog_tc_add_test(aog_packet_parser_tests SOURCES aog_packet_parser_tests.cpp)
 
+aog_tc_add_test(aog_position_tests SOURCES aog_position_tests.cpp
+                ${AOG_TC_ROOT}/src/aog_position.cpp)
+
 aog_tc_add_test(distance_counter_tests SOURCES distance_counter_tests.cpp)
 
 aog_tc_add_test(
@@ -121,6 +124,18 @@ aog_tc_add_test(
   ${AOG_TC_ROOT}/tasks/include)
 
 aog_tc_add_test(
+  office_tasks_tests
+  SOURCES
+  office_tasks_tests.cpp
+  ${AOG_TC_ROOT}/tasks/src/office_tasks.cpp
+  ${AOG_TC_ROOT}/tasks/src/office_file.cpp
+  LIBRARIES
+  ${STACK_LIBS}
+  Boost::property_tree
+  INCLUDES
+  ${AOG_TC_ROOT}/tasks/include)
+
+aog_tc_add_test(
   task_totals_tests
   SOURCES
   task_totals_tests.cpp
@@ -131,6 +146,7 @@ aog_tc_add_test(
   ${AOG_TC_ROOT}/src/async_log.cpp
   LIBRARIES
   ${STACK_LIBS}
+  Boost::property_tree
   Threads::Threads
   nlohmann_json::nlohmann_json
   INCLUDES
@@ -190,6 +206,19 @@ aog_tc_add_test(
   ${AOG_TC_ROOT}/vt/pool)
 
 aog_tc_add_test(
+  task_list_tests
+  SOURCES
+  task_list_tests.cpp
+  ${AOG_TC_ROOT}/vt/src/ui_status.cpp
+  ${AOG_TC_ROOT}/vt/src/task_list.cpp
+  LIBRARIES
+  ${STACK_LIBS}
+  INCLUDES
+  ${AOG_TC_ROOT}/vt/include
+  ${AOG_TC_ROOT}/tasks/include
+  ${AOG_TC_ROOT}/vt/pool)
+
+aog_tc_add_test(
   vt_command_cache_tests
   SOURCES
   vt_command_cache_tests.cpp
@@ -207,6 +236,31 @@ aog_tc_add_test(
   INCLUDES
   ${AOG_TC_ROOT}/vt/include
   ${AOG_TC_ROOT}/vt/pool)
+
+aog_tc_add_test(
+  vt_language_tests
+  SOURCES
+  vt_language_tests.cpp
+  ${AOG_TC_ROOT}/vt/src/vt_language.cpp
+  LIBRARIES
+  ${STACK_LIBS}
+  isobus::HardwareIntegration
+  INCLUDES
+  ${AOG_TC_ROOT}/vt/include)
+
+aog_tc_add_test(
+  settings_tests
+  SOURCES
+  settings_tests.cpp
+  ${AOG_TC_ROOT}/src/settings.cpp
+  ${AOG_TC_ROOT}/src/config_file.cpp
+  ${AOG_TC_ROOT}/src/async_log.cpp
+  LIBRARIES
+  Threads::Threads
+  nlohmann_json::nlohmann_json
+  DEFINITIONS
+  PROJECT_VERSION="${PROJECT_VERSION}"
+  PROJECT_NAME="${PROJECT_NAME}")
 
 # A stack TaskControllerClient connected to MyTCServer over a virtual CAN bus on
 # a fake clock, one parameterized case per pool shape. The TC reads its settings
@@ -227,6 +281,7 @@ aog_tc_add_test(
   ${AOG_TC_ROOT}/src/async_log.cpp
   LIBRARIES
   ${STACK_LIBS}
+  Boost::property_tree
   isobus::HardwareIntegration
   Threads::Threads
   nlohmann_json::nlohmann_json
@@ -263,6 +318,7 @@ aog_tc_add_test(
   ${AOG_TC_ROOT}/tasks/src/isoxml_export.cpp
   LIBRARIES
   ${STACK_LIBS}
+  Boost::property_tree
   INCLUDES
   ${AOG_TC_ROOT}/tasks/include
   DEFINITIONS

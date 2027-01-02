@@ -405,7 +405,7 @@ protected:
 		ASSERT_TRUE(wait_for_addresses(tcCF, clientCF)) << "control functions did not claim an address";
 
 		tc = std::make_unique<MyTCServer>(tcCF);
-		tc->initialize();
+		tc->initialize_without_language_interface(); // as the app does
 	}
 
 	// Connects the client with this pool and waits until the TC has read it (sections: what the pool declares).
@@ -601,6 +601,16 @@ namespace
 TEST_P(VirtualImplement, ConnectingSendsNoCommands)
 {
 	EXPECT_EQ(std::set<Command>{}, take_commands());
+}
+
+TEST_P(VirtualImplement, ConnectingIsToldOnce)
+{
+	EXPECT_TRUE(tc->take_client_connected());
+	EXPECT_FALSE(tc->take_client_connected());
+
+	tc->get_is_stored_device_descriptor_object_pool_by_structure_label(nullptr, {}, {});
+	EXPECT_TRUE(tc->take_client_connected()) << "a client that doesn't answer our version request";
+	EXPECT_FALSE(tc->take_client_connected());
 }
 
 TEST_P(VirtualImplement, SectionControlFollowsAutoModeAndDemand)
@@ -3257,7 +3267,17 @@ protected:
 		return implementState[{ element, ddi }];
 	}
 
-	// What the store holds for DDI 116 on the boom in the last period of the first task.
+	// Picks an office task on the open field that has this DDI 116 total for the implement
+	void pick_office_task(std::int32_t total)
+	{
+		const TaskDevice device = tc->get_task_store().devices.front();
+		tc->set_office_folder("0001_a");
+		const auto visit = tc->current_visit();
+		ASSERT_TRUE(visit.has_value());
+		ASSERT_TRUE(tc->move_visit(*visit, OfficeLink{ "0001_a", "TSK1", "Spraying", { { device.name, device.structureLabel, BOOM_ELEMENT_NUMBER, 116, total } } }));
+	}
+
+	// What the store holds for DDI 116 on the boom in the last period of the last task.
 	std::int32_t stored_116()
 	{
 		const auto tasks = tc->get_task_store().tasks;
@@ -3265,7 +3285,7 @@ protected:
 		{
 			return -1;
 		}
-		for (const auto &total : tasks.front().periods.back().values)
+		for (const auto &total : tasks.back().periods.back().values)
 		{
 			if (BOOM_ELEMENT_NUMBER == total.element && 116 == total.ddi)
 			{
@@ -3424,6 +3444,45 @@ TEST_F(TotalsImplement, BusyStatusesDontHoldTheTotalBack)
 	tc->set_command_busy(false);
 	pump(500);
 	EXPECT_TRUE(tc->take_refused_restores().empty());
+}
+
+TEST_F(TotalsImplement, PickingAnOfficeTaskMidWorkSendsNothing)
+{
+	tc->set_open_field("North");
+	pump(2000);
+	set_implement_state(BOOM_ELEMENT_NUMBER, 116, 300);
+	const auto measurements = running_measurements();
+	EXPECT_FALSE(measurements.empty());
+	take_commands_in_order();
+
+	pick_office_task(1000);
+	ASSERT_FALSE(HasFatalFailure());
+	pump(5000);
+	for (const Command &command : take_commands_in_order())
+	{
+		EXPECT_NE(116, command.ddi);
+	}
+	EXPECT_EQ(300, implement_state(BOOM_ELEMENT_NUMBER, 116));
+	EXPECT_EQ(1300, stored_116());
+	EXPECT_TRUE(totals_active_seen());
+	EXPECT_EQ(measurements, running_measurements());
+}
+
+TEST_F(TotalsImplement, PickingAnOfficeTaskBeforeTheWorkSetsItsTotals)
+{
+	tc->set_open_field("North");
+	pump(2000);
+	const auto measurements = running_measurements();
+	take_commands_in_order();
+
+	pick_office_task(1000);
+	ASSERT_FALSE(HasFatalFailure());
+	pump(5000);
+	EXPECT_EQ(1u, count(take_commands_in_order(), BOOM_ELEMENT_NUMBER, 116, 1000));
+	EXPECT_EQ(1000, implement_state(BOOM_ELEMENT_NUMBER, 116));
+	EXPECT_EQ(1000, stored_116());
+	EXPECT_TRUE(totals_active_seen());
+	EXPECT_EQ(measurements, running_measurements());
 }
 
 // All-off and the developer-mode demand on the 18-section condensed pool.
