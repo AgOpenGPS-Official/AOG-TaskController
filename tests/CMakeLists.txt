@@ -211,6 +211,10 @@ aog_tc_add_test(
   ${STACK_LIBS}
   isobus::HardwareIntegration)
 
+aog_tc_add_test(
+  nmea2000_position_tests SOURCES nmea2000_position_tests.cpp
+  ${AOG_TC_ROOT}/src/nmea2000_position.cpp LIBRARIES ${STACK_LIBS})
+
 # The VT text capacities come from the pool header.
 aog_tc_add_test(
   ui_status_tests

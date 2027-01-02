@@ -90,7 +90,7 @@ All PGNs sent **by AgIO/AgValonia to the TC** use source `0x7F`, except `0xD6` (
 |---|---|---|---|
 | `0x64` (100) | Corrected position | 16 or 24 | `[longitude f64, latitude f64, heading f64]` in degrees, little-endian. Older AOG versions send no heading. See below. |
 | `0xC9` (201) | Subnet detection | 5 | `[0xC9, 0xC9, IP0, IP1, IP2]` |
-| `0xD6` (214) | GPS/IMU data | variable (≥39 used) | `[longitude f64, latitude f64, dual-antenna heading f32, course f32]`, and the fix quality in byte 38. The rest is not used. Source `0x7C`. See below. |
+| `0xD6` (214) | GPS/IMU data | variable (≥39 used) | `[longitude f64, latitude f64, dual-antenna heading f32 (not used), course f32]`, and the fix quality in byte 38. The rest is not used. Source `0x7C`. See below. |
 | `0xE5` (229) | Section states (64 sections) | 8 | Bitfield: bit `8·j + i` of byte `j` is section `(8j + i)` ON/OFF |
 | `0xF1` (241) | Section control mode | 1 | `[mode]` where `1` = enabled, `0` = disabled |
 | `0xF2` (242) | Process data | 6 or 7 | `[DDI_lo, DDI_hi, val0, val1, val2, val3]` — DDI is little-endian `uint16`; value is little-endian `int32`. Rate setpoints add `[channel]` (see below) |
@@ -113,7 +113,14 @@ It is the antenna position, corrected for roll and the antenna's sideways offset
 
 The TC uses the same rule for every sender: the corrected position from `0x64` while it arrives, else the receiver's own from `0xD6`, else none. Each is kept for 2 s. The log says which one is in use. By default AOG with AgIO gives `0x64`, and AgOpenWeb gives `0xD6`.
 
-AOG's simulator sends `0x64` too, and nothing in the message says it is simulated.
+The TC sends it to the bus as NMEA 2000 position (PGN 129025 and 129029, see §5.2) while all of these are true:
+
+- `nmeaSendEnabled` is on and the TC's Tractor ECU runs
+- there is a valid position
+- the last fix quality from `0xD6` is not `0`. When `0xD6` doesn't arrive, the position goes out with quality `1`
+- no other device on the bus sent PGN 129025 or 129029 in the last 5 s; the TC also listens for 5 s before it starts
+
+AOG's simulator sends `0x64` too, and nothing in the message says it is simulated. A simulated position goes out like a real one.
 
 #### `0xD6` — GPS/IMU data
 
@@ -121,7 +128,7 @@ Built by AgIO's NMEA parser from the GPS receiver's NMEA sentences (serial and U
 
 AgIO always sends it to AOG over loopback, but only sends it to the module network on 8888 when the AgIO profile setting `setUDP_isSendNMEAToUDP` is on. That setting defaults to off and has had no UI since Feb 2024, so on a default AgIO install the TC never receives `0xD6`. This is tracked upstream in [AgOpenGPS#1231](https://github.com/AgOpenGPS-Official/AgOpenGPS/issues/1231). AgOpenWeb always sends it to the TC.
 
-Its position is the antenna position as the receiver gave it, without roll or antenna offset correction. The TC uses it only while no `0x64` arrives, and not when the fix quality is `0`. The heading is the dual-antenna one, or the course over ground without it.
+Its position is the antenna position as the receiver gave it, without roll or antenna offset correction. The TC uses it only while no `0x64` arrives, and not when the fix quality is `0`. The course is the receiver's course over ground. The dual-antenna heading is not used: it has no correction for how the antennas are mounted, AgOpenGPS and AgOpenWeb add that later. Without a course the TC has no heading.
 
 Byte 38 is the fix-quality code (`0`=invalid, `1`=GPS, `2`=DGPS, `3`=PPS, `4`=RTK Fixed, `5`=RTK Float, `6`=Estimated, `7`=Manual, `8`=Simulated — the NMEA 2000 GNSS Method values DDI 514 uses). Values `0`–`8` are forwarded unchanged to implements as DDI 514 (GNSSQuality) — see §5.2.
 
@@ -424,7 +431,7 @@ The TC reads `settings.json` from a per-user config directory:
 |---|---|---|---|
 | `subnet` | `int[3]` | `[192, 168, 5]` | First three octets of the LAN AgIO/AgValonia lives on. Used for NIC selection and broadcast destination. |
 | `tecuEnabled` | `bool` | `true` | `true`: the TC is the tractor's Tractor ECU, the primary at address 240 (Speed Messages, NMEA2000, Class 1 BasicTractorECUServer), stepping down if the tractor has one after all. `false`: for tractors with their own TECU; the TC's TECU is a secondary that only adds what the tractor's lacks, and everything when there is none. See §5.7. |
-| `nmeaSendEnabled` | `bool` | `true` | Enable cyclic NMEA2000 COG/SOG transmission (not while another Tractor ECU sends it, §5.7). The VT disables this control when no TECU interface exists. |
+| `nmeaSendEnabled` | `bool` | `true` | Enable cyclic NMEA2000 position and COG/SOG transmission (not while another Tractor ECU sends it, §5.7). The VT disables this control when no TECU interface exists. |
 | `aogHeartbeatEnabled` | `bool` | `true` | Send `0xF0` heartbeat to AgIO/AgValonia every 100 ms even with no implement. Disable for AOG < v6.8.2 beta 5. |
 | `vtEnabled` | `bool` | `true` | Register the Virtual Terminal client and display the TC UI when a VT is present. |
 | `tcVersion` | `integer` | `3` | Task Controller version code (`0`=DIS, `1`=FDIS.1, `2`=First Edition, `3`=Second Edition Draft, `4`=Second Published Edition). |
@@ -526,10 +533,12 @@ Common NAME fields: Industry Group `2` (Agricultural), Device Class `0`, Manufac
 | `0xFEE8` (PGN 65256 Speed/Direction) | 100 ms | TECU | Ground/Wheel/Machine-selected speed + machine direction, J1939 format. Only when TECU enabled, and not while another Tractor ECU sends it (§5.7). |
 | `0xFE48`, `0xFE49`, `0xF022` (PGN 65096, 65097, 61474) | 100 ms | TECU | Wheel-based speed, ground-based speed, machine selected speed (with distance and direction). As a secondary, only those no other Tractor ECU provides (§5.7). |
 | `0xFC8E` (Control Function Functionalities) | On request | TC | Announces TaskControllerBasicServer (v1), TaskControllerSectionControlServer (v1, 1 boom / 64 sections) and functionality 27, the Task Controller TRACK server (v1). See §5.4.2. |
-| `0xFC8E` (Control Function Functionalities) | On request | TECU | Announces Class 1 BasicTractorECUServer (no options). |
+| `0xFC8E` (Control Function Functionalities) | On request | TECU | Announces Class 1 BasicTractorECUServer, with the navigation option (Class 1N) while the position goes out. |
 | `0xFDC5` (ECU Identification), `0xFEDA` (Software Identification), `0xFC8D` (Product Identification), `0xFD32` (Diagnostic Protocol Identification), `0xFD42` (Compliance Certification) | On request | TC, TECU | Part number and product code `AOG-TC`, maker and brand `AgOpenGPS`, model `Task Controller` or `Tractor ECU`, software `AOG-TC <version> (<git hash>)`. The certification says not available: we have none. |
 | `0xFE09` (PGN 65033 Tractor Facilities) | Power-up + on request, and when it changes | TECU | 8-byte facility bitmask advertising which PGNs the TECU actually broadcasts. See §5.6. |
-| NMEA2000 COG/SOG | Periodic | TECU | Optional course/speed over ground. Not while another Tractor ECU sends it (§5.7). |
+| `0x1F802` (129026, NMEA2000 COG/SOG) | 250 ms | TECU | Speed over ground, and the course: the heading that came with the position, turned round in reverse unless it is a course already (§2.5). Without a heading the course is not available. Not while another Tractor ECU sends it (§5.7). |
+| `0x1F801` (129025, NMEA2000 position, rapid update) | 100 ms | TECU | The position from `0x64`, or from `0xD6` without it, about 1 cm resolution. Conditions in §2.5, `0x64`. |
+| `0x1F805` (129029, NMEA2000 GNSS position data) | 1 s | TECU | The same position in full resolution, with the fix quality (`1` when AgIO doesn't forward `0xD6`) and the PC's UTC time. Altitude, satellites and DOP are not available. |
 | GNSS Quality (DDI 514, via `0xCB00` Process Data) | 250 ms | TC | GPS fix quality from AgIO (PGN `0xD6`, see §2.5), sent to each client whose DDOP declares DDI 514 as settable. Falls back to `1` if `0xD6` has never arrived, and to `0` once it stops arriving (see §2.5). |
 | Guidance track data (DDI 507-513, via `0xCB00` Process Data) | 250 ms, while AOG has a valid track | TC | Track number, adjacent tracks, reference line, swath width and line deviation from AOG's PGN `0xF4`/`0xF2`, sent to each client whose DDOP declares them as settable. See §5.4.1. |
 | Track control level and state (DDI 506, 515, via `0xCB00` Process Data) | Level whenever the implement's DDI 505 changes the answer; state together with DDI 160 | TC | The track control level the TC picked, then the on/off state — only to clients that completed the negotiation. See §5.4.2. |
@@ -623,11 +632,10 @@ When the TECU is enabled, the TC responds to PGN 65033 requests (ISO 11783-7 B.2
 - Language command storage (PGN 65039) — not broadcast by the TECU.
 - Auxiliary valve commands / status — no valve interface.
 - Selected speed control — the TECU does not accept Machine Selected Speed Command (PGN 64835).
-- Navigation position data / high-output position — NMEA 2000 position PGNs are not forwarded over Fast Packet.
 - Front hitch / PTO — no front hitch or PTO sensors.
 - All reserved bits (byte 2 bits 2–1, byte 4 bits 3–1, byte 5 bit 5, byte 7, byte 8 including the reserved-bit indicator at bit 1).
 
-**Default payload** (TECU enabled as the primary): `[0x06, 0x00, 0x78, 0x00, 0x04, 0x00, 0x00, 0x00]`. The message is sent at priority 3 (ISO 11783-7 B.24.3 default).
+**Default payload** (TECU enabled as the primary): `[0x06, 0x00, 0x78, 0x00, 0x04, 0x00, 0x00, 0x00]`. While the position goes out (PGN 129025 and 129029), byte 5 is `0xC4`; the message is sent again when that starts or stops. The message is sent at priority 3 (ISO 11783-7 B.24.3 default).
 
 **PGN 65032 (Required Tractor Facilities):** When an implement broadcasts what it needs, the TC logs the request at debug level and answers with one PGN 65033 (ISO 11783-9, 4.4.2.1). Requests from several implements within 250 ms share one answer. The response is not modified based on the implement's requirements — a facility bit is set to 1 only when backed by a live broadcast.
 

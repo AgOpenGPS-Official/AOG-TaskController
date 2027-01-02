@@ -137,7 +137,7 @@ The TC reads `settings.json` from `$XDG_CONFIG_HOME/AOG-TaskController/` (typica
 |---|---|---|---|
 | `subnet` | `int[3]` | `[192, 168, 5]` | First three octets of the LAN the AgIO/AgValonia host lives on. TC accepts AOG packets only from loopback or from this /24, and broadcasts to its `.255`. AgIO can override it at runtime via the subnet-detection PGN. |
 | `tecuEnabled` | `bool` | `true` | `true`: the TC is the tractor's Tractor ECU (address 240), and steps back if the tractor turns out to have one. `false`: use when the tractor already has a TECU; the TC then only adds what it lacks. See PROTOCOL.md §5.7. Takes effect after restart. |
-| `nmeaSendEnabled` | `bool` | `true` | Whether the TECU sends cyclic NMEA2000 COG/SOG messages. As a secondary Tractor ECU, only while no other one sends them. |
+| `nmeaSendEnabled` | `bool` | `true` | Whether the TECU sends cyclic NMEA2000 position and COG/SOG messages. As a secondary Tractor ECU, only while no other one sends them. |
 | `aogHeartbeatEnabled` | `bool` | `true` | Whether the TC sends a 100 ms heartbeat UDP packet to AgIO/AgValonia even when no implement is connected. **Set to `false` if pairing with AgOpenGPS pre-v6.8.2 beta 5** — older AOG versions choke on the heartbeat. |
 | `vtEnabled` | `bool` | `true` | Whether the TC registers its Virtual Terminal UI. |
 | `tcVersion` | `integer` | `3` | Task Controller version code (`0`–`4`); `3` selects Second Edition Draft. |

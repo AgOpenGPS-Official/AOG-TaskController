@@ -596,6 +596,13 @@ void Application::setup_tecu_interfaces()
 		nmea2000MessageInterface = std::make_unique<isobus::NMEA2000MessageInterface>(
 		  tecuCF, settings->is_nmea_send_enabled() && plan.sends(TecuMessage::CogSogRapidUpdate), false, false, false, false, false, false);
 		nmea2000MessageInterface->initialize();
+		lastOtherPositionMs = isobus::SystemTiming::get_timestamp_ms();
+		nmea2000MessageInterface->get_position_rapid_update_event_publisher().add_listener([this](const std::shared_ptr<isobus::NMEA2000Messages::PositionRapidUpdate> &, bool) {
+			lastOtherPositionMs = isobus::SystemTiming::get_timestamp_ms();
+		});
+		nmea2000MessageInterface->get_gnss_position_data_event_publisher().add_listener([this](const std::shared_ptr<isobus::NMEA2000Messages::GNSSPositionData> &, bool) {
+			lastOtherPositionMs = isobus::SystemTiming::get_timestamp_ms();
+		});
 		log("Init") << "NMEA2000 Message Interface created and initialized." << std::endl;
 
 		tractorFacilities = std::make_unique<TractorFacilities>(tecuCF, settings);
@@ -674,6 +681,7 @@ void Application::teardown_tecu()
 	}
 	speedMessagesInterface.reset();
 	nmea2000MessageInterface.reset();
+	sendingPosition = false; // A rebuilt interface starts without it
 	// Like tractorFacilities: the stack thread may still be in one of its callbacks
 	if (tecuDiagnostics)
 	{
@@ -1374,6 +1382,10 @@ void Application::on_position_received(ReceivedPosition &source, const AogPositi
 	source.receivedMs = isobus::SystemTiming::get_timestamp_ms();
 
 	const ReceivedPosition *inUse = current_position_source();
+	if (inUse == &source)
+	{
+		positionSequenceIdentifier = static_cast<std::uint8_t>((positionSequenceIdentifier + 1) % 253);
+	}
 	if (!hadPosition || inUse != loggedPositionSource)
 	{
 		loggedPositionSource = inUse;
@@ -1421,8 +1433,59 @@ void Application::set_tecu_speed(std::int32_t value)
 		auto &cog_sog_message = nmea2000MessageInterface->get_cog_sog_transmit_message();
 		cog_sog_message.set_sequence_id(nmea2000SequenceIdentifier++);
 		cog_sog_message.set_speed_over_ground(speed / 10);
-		cog_sog_message.set_course_over_ground(0); // TODO: Implement course
-		cog_sog_message.set_course_over_ground_reference(isobus::NMEA2000Messages::CourseOverGroundSpeedOverGroundRapidUpdate::CourseOverGroundReference::NotApplicableOrNull);
+	}
+}
+
+std::uint8_t Application::current_gnss_quality() const
+{
+	if (0 == lastGnssQualityMs)
+	{
+		return 1;
+	}
+	return isobus::SystemTiming::time_expired_ms(lastGnssQualityMs, GNSS_QUALITY_TIMEOUT_MS) ? 0 : gnssFixQuality;
+}
+
+void Application::update_nmea2000_position()
+{
+	using CourseReference = isobus::NMEA2000Messages::CourseOverGroundSpeedOverGroundRapidUpdate::CourseOverGroundReference;
+	constexpr std::uint16_t COURSE_NOT_AVAILABLE = 0xFFFF;
+
+	const auto position = current_aog_position();
+	const bool hasCourse = position && position->headingDegrees;
+	auto &cogSog = nmea2000MessageInterface->get_cog_sog_transmit_message();
+	cogSog.set_course_over_ground(hasCourse ? course_over_ground(*position->headingDegrees, lastSpeedValue < 0 && !position->headingIsCourse) : COURSE_NOT_AVAILABLE);
+	cogSog.set_course_over_ground_reference(hasCourse ? CourseReference::True : CourseReference::NotApplicableOrNull);
+
+	// A position that still arrives after 0xD6 stopped has a fix of unknown quality, such as AOG's simulator after a real receiver
+	const bool qualityKnown = 0 != lastGnssQualityMs && !isobus::SystemTiming::time_expired_ms(lastGnssQualityMs, GNSS_QUALITY_TIMEOUT_MS);
+	const std::uint8_t quality = qualityKnown ? gnssFixQuality : 1;
+	const bool otherSender = !isobus::SystemTiming::time_expired_ms(lastOtherPositionMs, OTHER_POSITION_TIMEOUT_MS);
+	const bool send = settings->is_nmea_send_enabled() && position && (0 != quality) && !otherSender;
+	if (send)
+	{
+		fill_position(nmea2000MessageInterface->get_position_rapid_update_transmit_message(), *position);
+		auto &gnssPosition = nmea2000MessageInterface->get_gnss_position_data_transmit_message();
+		fill_position(gnssPosition, *position, quality, std::chrono::system_clock::now());
+		gnssPosition.set_sequence_id(positionSequenceIdentifier);
+	}
+	if (send != sendingPosition)
+	{
+		sendingPosition = send;
+		nmea2000MessageInterface->set_enable_sending_position_rapid_update_cyclically(send);
+		nmea2000MessageInterface->set_enable_sending_gnss_position_data_cyclically(send);
+		tractorFacilities->set_position_active(send);
+		// Class 1N while we send it (ISO 11783-9 4.4.2.5), the same as the facilities
+		tecuDiagnostics->ControlFunctionFunctionalitiesMessageInterface.set_basic_tractor_ECU_server_option_state(
+		  isobus::ControlFunctionFunctionalities::BasicTractorECUOptions::NavigationOption,
+		  send);
+		tractorFacilitiesSentOnPowerUp = false; // The facilities changed: send them again
+		std::string text = "Sending AgOpenGPS's position on the bus (NMEA 2000)";
+		if (!send)
+		{
+			text = "Position on the bus stopped: ";
+			text += !settings->is_nmea_send_enabled() ? "turned off in the settings" : (otherSender ? "another device sends its own" : "no valid position from AgOpenGPS");
+		}
+		log("GNSS") << text << std::endl;
 	}
 }
 
@@ -1587,7 +1650,10 @@ bool Application::update()
 		speedMessagesInterface->update();
 	}
 	if (nmea2000MessageInterface)
+	{
+		update_nmea2000_position();
 		nmea2000MessageInterface->update();
+	}
 
 	// The send fails until the TECU has claimed an address (or if the transmit queue rejects it),
 	// so only stop once it went out and retry once a second until then.
@@ -1770,13 +1836,7 @@ bool Application::update()
 		// quality being non-zero. Received and then stale: the NMEA stream itself stopped (e.g. the receiver cable came
 		// loose), so send 0 rather than claim a fix the tractor no longer has. This also applies when switching from a
 		// real receiver to Simulator mid-session, until the TC is restarted.
-		std::uint8_t quality = 1;
-		if (lastGnssQualityMs != 0)
-		{
-			const bool gnssQualityFresh = !isobus::SystemTiming::time_expired_ms(lastGnssQualityMs, GNSS_QUALITY_TIMEOUT_MS);
-			quality = gnssQualityFresh ? gnssFixQuality : 0;
-		}
-		tcServer->send_gnss_quality(quality);
+		tcServer->send_gnss_quality(current_gnss_quality());
 		lastGnssSendMs = isobus::SystemTiming::get_next_period_start_ms(lastGnssSendMs, 250);
 	}
 

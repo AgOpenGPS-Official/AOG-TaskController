@@ -154,6 +154,9 @@ public:
 	/// (ISO 11783-9 4.4.2.1). Until this is called, the facilities follow the speed interface.
 	void set_provided_facilities(const Facilities &facilities);
 
+	/// @brief Tell whether the TECU is sending the NMEA 2000 position (PGN 129025 and 129029).
+	void set_position_active(bool active);
+
 	/// @brief Build the 8-byte payload from the current runtime state.
 	std::array<std::uint8_t, 8> build_payload() const;
 
@@ -182,6 +185,7 @@ private:
 	/// isobus callback contexts (see docs/CONCURRENCY.md) that can run
 	/// concurrently on different threads.
 	std::atomic<bool> timeDateActive{ false };
+	std::atomic<bool> positionActive{ false }; ///< Whether we are sending PGN 129025 and 129029, atomic as above
 
 	/// Set by set_provided_facilities() on the main thread, read by build_payload() from PGN request callbacks
 	mutable std::mutex providedFacilitiesMutex;

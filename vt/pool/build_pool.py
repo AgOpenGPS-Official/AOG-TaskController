@@ -493,7 +493,7 @@ def build():
     y += 8; group('Send to the implement')
     number_list(SetTecuNumber)
     setting('Speed (Tractor ECU)', SetTecu, SetTecuDetail, 296)
-    setting('GPS course and speed (NMEA 2000)', SetNmea, label(392, 14, F_LABEL, 'Needs the Tractor ECU'))
+    setting('GPS position, speed (NMEA 2000)', SetNmea, label(392, 14, F_LABEL, 'Needs the Tractor ECU'))
     y += 8; group('About')
     settings += [(SetAbout1, 16, y + 2), (SetAbout2, 16, y + 24),
                  (out('SetHint', 448, 14, F_HINT, just=1), 16, y + 46)]

@@ -70,7 +70,6 @@ std::optional<AogPosition> parse_aog_position(std::span<const std::uint8_t> data
 
 std::optional<AogPosition> parse_receiver_position(std::span<const std::uint8_t> data)
 {
-	constexpr std::size_t DUAL_HEADING_OFFSET = 16;
 	constexpr std::size_t COURSE_OFFSET = 20;
 	constexpr std::size_t FIX_QUALITY_OFFSET = 38;
 	if (data.size() <= FIX_QUALITY_OFFSET || 0 == data[FIX_QUALITY_OFFSET])
@@ -81,13 +80,10 @@ std::optional<AogPosition> parse_receiver_position(std::span<const std::uint8_t>
 	auto position = read_position(data);
 	if (position)
 	{
-		// A heading the receiver doesn't give is the largest float
-		position->headingDegrees = valid_heading(read_float(data, DUAL_HEADING_OFFSET));
-		if (!position->headingDegrees)
-		{
-			position->headingDegrees = valid_heading(read_float(data, COURSE_OFFSET));
-			position->headingIsCourse = position->headingDegrees.has_value();
-		}
+		// Not the dual-antenna heading at 16: how the antennas are mounted is only known to AgOpenGPS or AgOpenWeb,
+		// which correct for it after this message. A course the receiver doesn't give is the largest float
+		position->headingDegrees = valid_heading(read_float(data, COURSE_OFFSET));
+		position->headingIsCourse = position->headingDegrees.has_value();
 	}
 	return position;
 }
