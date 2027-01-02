@@ -417,13 +417,16 @@ def build():
     SectionsNumber0 = out('SectionsNumber0', 24, 16, F_NUM, just=1, n=64)
     numbers = [(SectionsNumber0 + k, 16 + 75*k if k < 6 else 16, 202) for k in range(64)]
     TapButton0 = P.alloc('TapButton0', 64)
-    for k in range(64): P.add(TapButton0 + k, button(TapButton0 + k, 70, 40, WHITE, k, 0x28))
-    DeveloperTapLayer = new('DeveloperTapLayer', container, 445, 40, 1, [(TapButton0 + k, 0, 0) for k in range(64)])
+    # Button options 2-5 (transparent, no border, ...) need VT version 4; older VTs may reject the pool for them
+    # They cover the bar, so each draws its section's bar and number again. The face of a button with a border is
+    # 8 px smaller than the button: 48 high leaves room for the 40 px bar
+    for k in range(64): P.add(TapButton0 + k, button(TapButton0 + k, 70, 48, WHITE, k + 1, 0, [(section_slots[k][0], 0, 0), (SectionsNumber0 + k, 19, 12)]))
+    DeveloperTapLayer = new('DeveloperTapLayer', container, 445, 48, 1, [(TapButton0 + k, 0, 0) for k in range(64)])
     P.alloc()  # unused: was the fixed page title
     sections = ([(HEADER_BAR, 0, 0), (SectionsTitle, 12, 10), (HeaderDot, 336, 14), (HeaderStatus, 358, 12)] +
                 [(SectionsName, 16, 50), (MountDiagram, 200, 70), (SectionsBoomLine, 16, 184), (SectionsWidth, 16, 238)] + legend +
                 rows(('SectionControl', 'SectionsOn'), 294) + [(SectionsHint, 16, 408), (SectionsHidden, 16, 452)] + section_slots + numbers +
-                [(BoomRows, 16, 136), (DeveloperTapLayer, 16, 190), (ProblemBox, 16, 372)])
+                [(BoomRows, 16, 136), (DeveloperTapLayer, 16, 186), (ProblemBox, 16, 372)])
 
     EventDot0 = P.alloc('EventDot0', 8)
     for n in range(8): P.add(EventDot0 + n, ellipse(EventDot0 + n, 20, 20, FillWhite, LineSep))
@@ -525,7 +528,7 @@ def build():
     RateSourceButton0 = P.alloc('RateSourceButton0', 8)
     RateRow0 = P.alloc('RateRow0', 8)
     for k in range(8):
-        P.add(RateElementButton0 + k, button(RateElementButton0 + k, 160, 38, WHITE, 31 + k, 0x28, [(RateElement0 + k, 0, 4), (RateType0 + k, 0, 20)]))
+        P.add(RateElementButton0 + k, button(RateElementButton0 + k, 160, 38, WHITE, 31 + k, 0, [(RateElement0 + k, 0, 4), (RateType0 + k, 0, 20)]))
         P.add(RateSourceButton0 + k, button(RateSourceButton0 + k, 144, 34, LIGHT, 20 + k, 0, [(RateSource0 + k, 0, 6)]))
         P.add(RateRow0 + k, container(RateRow0 + k, 448, 40, 1, [(RateElementButton0 + k, 0, 1),
                                                                   (RateSourceButton0 + k, 160, 2), (RateNow0 + k, 312, 5), (SEP, 0, 39)]))

@@ -429,6 +429,25 @@ BarLayout layout_bar(std::uint8_t sections, std::uint16_t barWidth)
 	return layout;
 }
 
+TapLayout layout_taps(const BarLayout &bar)
+{
+	static constexpr std::int16_t NUMBER_WIDTH = 24;
+	TapLayout layout;
+	layout.barWidth = bar.width;
+	if (bar.numbersInside)
+	{
+		layout.barWidth = static_cast<std::uint16_t>(bar.width - TAP_BUTTON_BORDER);
+		layout.numberX = static_cast<std::int16_t>((layout.barWidth - NUMBER_WIDTH) / 2);
+		layout.numberY = 12;
+		layout.largeNumbers = layout.barWidth >= NUMBER_WIDTH;
+	}
+	else
+	{
+		layout.layerY = 134;
+	}
+	return layout;
+}
+
 std::size_t implement_page(const std::vector<std::uint64_t> &names, std::uint64_t shown)
 {
 	const auto found = std::find(names.begin(), names.end(), shown);

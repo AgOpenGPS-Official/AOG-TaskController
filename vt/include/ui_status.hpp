@@ -131,6 +131,24 @@ struct BarLayout
 /// @brief Places the section boxes and their numbers across the bar.
 BarLayout layout_bar(std::uint8_t sections, std::uint16_t barWidth = 445);
 
+inline constexpr std::uint16_t TAP_BUTTON_HEIGHT = 48; ///< The 40 px bar plus the border
+inline constexpr std::uint16_t TAP_BUTTON_BORDER = 8; ///< How much smaller the face of a button is than the button (ISO 11783-6 B.6)
+
+/// @brief How developer mode's tap buttons and the section bar share the Sections page.
+/// The buttons are opaque, as transparent ones need VT version 4.
+struct TapLayout
+{
+	std::int16_t layerY = 186; ///< Top of the row of buttons
+	std::uint16_t barWidth = 0; ///< Width of a section in the bar
+	std::int16_t numberX = 0; ///< Place of the section number in the button
+	std::int16_t numberY = TAP_BUTTON_HEIGHT; ///< At the button's height or below it is not visible
+	bool largeNumbers = false; ///< Whether two digits of the large font fit in the button
+};
+
+/// @brief Wide sections are drawn inside their buttons, over the bar. Narrow ones leave no room for that, so their
+/// buttons go above the bar.
+TapLayout layout_taps(const BarLayout &bar);
+
 inline constexpr std::size_t MAX_BOOM_ROWS = 6; ///< The most booms drawn
 inline constexpr std::size_t MAX_BOOM_ROW_LINES = 3; ///< The most rows: more leave no room for the names over the cells
 inline constexpr std::uint16_t BOOM_LABEL_CHAR_WIDTH = 6; ///< The small font of the boom labels
