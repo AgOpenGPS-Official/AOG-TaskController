@@ -128,7 +128,8 @@ The TC reads `settings.json` from `$XDG_CONFIG_HOME/AOG-TaskController/` (typica
     "tcNumber": 1,
     "tecuNumber": 0,
     "languageCode": "en",
-    "countryCode": "US"
+    "countryCode": "US",
+    "languageFormats": [80, 3, 0, 0]
 }
 ```
 
@@ -145,7 +146,10 @@ The TC reads `settings.json` from `$XDG_CONFIG_HOME/AOG-TaskController/` (typica
 | `tecuNumber` | `integer` | `0` | Tractor ECU number, `1`–`32` (the TECU NAME's function instance + 1). `0` picks it from `tecuEnabled` and the other Tractor ECUs on the bus. `1` is the primary, `2` or higher a secondary that only adds what lower-numbered Tractor ECUs lack; `tecuEnabled` then no longer matters. A number another Tractor ECU has already falls back to automatic. Can also be set on the Settings page on the VT. Takes effect after restart. |
 | `tcAddresses` | `object` | `{}` | Written by the program: the CAN address the TC last had with each TC number, which it claims first at the next start. Without one, TC number 1 asks for 247 and the others for 210. Some VTs reject our pages when the address of a TC number changes; another `tcNumber` helps then. |
 | `languageCode` | `string` | `"en"` | Two-character ISOBUS language code. |
-| `countryCode` | `string` | `"US"` | Two-character ISOBUS country code. |
+| `countryCode` | `string` | `"US"` | Two-character ISOBUS country code. Empty = not specified. |
+| `languageFormats` | `int[4]` | `[80, 3, 0, 0]` | Bytes 3 to 6 of the Language Command: decimal symbol and time format, date format, units. |
+
+The last three are taken from the connected VT and stored when they change, so a hand edit lasts only until a VT with another setup connects.
 
 See [PROTOCOL.md](PROTOCOL.md) for the full reference.
 

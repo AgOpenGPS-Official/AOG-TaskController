@@ -742,6 +742,25 @@ TEST_F(UiStatusTest, EventList)
 	EXPECT_TRUE(onlyAog) << "resolve clears only that key";
 }
 
+TEST_F(UiStatusTest, ImplementEventsAreResolvedSeparately)
+{
+	constexpr std::uint64_t A = 0xA00C840000200FA1;
+	constexpr std::uint64_t B = 0x1;
+	EventList list;
+	for (const std::string &key : { implement_event_key("wwd", A), implement_event_key("wwd", B), implement_event_key("lost", A) })
+	{
+		UiEvent event;
+		event.activeKey = key;
+		event.active = true;
+		list.add(event);
+	}
+
+	list.resolve(implement_event_key("wwd", A));
+	EXPECT_FALSE(list.rows()[2].active) << "A wwd";
+	EXPECT_TRUE(list.rows()[1].active) << "B wwd";
+	EXPECT_TRUE(list.rows()[0].active) << "A lost";
+}
+
 TEST_F(UiStatusTest, TextHelpers)
 {
 	EXPECT_EQ("D\xFCngerstreuer", to_latin1("D\xC3\xBCngerstreuer")) << "u with diaeresis becomes 0xFC";

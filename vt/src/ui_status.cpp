@@ -497,6 +497,11 @@ const std::deque<UiEvent> &EventList::rows() const
 	return rows_;
 }
 
+std::string implement_event_key(const std::string &kind, std::uint64_t name)
+{
+	return kind + ":" + std::to_string(name);
+}
+
 std::string to_latin1(std::string_view utf8)
 {
 	std::string out;

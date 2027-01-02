@@ -300,6 +300,9 @@ private:
 	std::deque<UiEvent> rows_;
 };
 
+/// @returns the UiEvent::activeKey of an event about one implement
+std::string implement_event_key(const std::string &kind, std::uint64_t name);
+
 /// @brief Converts UTF-8 to ISO 8859-1.
 /// @returns ISO 8859-1 bytes, '?' for a code point above 0xFF or an invalid byte
 std::string to_latin1(std::string_view utf8);

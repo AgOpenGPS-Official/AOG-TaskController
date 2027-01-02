@@ -51,6 +51,8 @@ aog_tc_add_test(aog_packet_parser_tests SOURCES aog_packet_parser_tests.cpp)
 
 aog_tc_add_test(tc_number_conflict_tests SOURCES tc_number_conflict_tests.cpp
                 LIBRARIES ${STACK_LIBS})
+aog_tc_add_test(aog_position_tests SOURCES aog_position_tests.cpp
+                ${AOG_TC_ROOT}/src/aog_position.cpp)
 
 aog_tc_add_test(distance_counter_tests SOURCES distance_counter_tests.cpp)
 
@@ -286,6 +288,17 @@ aog_tc_add_test(
   INCLUDES
   ${AOG_TC_ROOT}/vt/include
   ${AOG_TC_ROOT}/vt/pool)
+
+aog_tc_add_test(
+  vt_language_tests
+  SOURCES
+  vt_language_tests.cpp
+  ${AOG_TC_ROOT}/vt/src/vt_language.cpp
+  LIBRARIES
+  ${STACK_LIBS}
+  isobus::HardwareIntegration
+  INCLUDES
+  ${AOG_TC_ROOT}/vt/include)
 
 aog_tc_add_test(
   settings_tests
