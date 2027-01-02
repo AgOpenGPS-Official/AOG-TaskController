@@ -1340,7 +1340,7 @@ bool MyTCServer::on_value_command(std::shared_ptr<isobus::ControlFunction> partn
                                   std::uint16_t dataDescriptionIndex,
                                   std::uint16_t elementNumber,
                                   std::int32_t processDataValue,
-                                  std::uint8_t &errorCodes)
+                                  std::uint8_t & /*errorCodes*/)
 {
 	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
 	if (const auto found = clients.find(partner); found != clients.end() && is_geometry_ddi(dataDescriptionIndex))
@@ -1487,7 +1487,7 @@ bool MyTCServer::on_value_command(std::shared_ptr<isobus::ControlFunction> partn
 	return true;
 }
 
-bool MyTCServer::store_device_descriptor_object_pool(std::shared_ptr<isobus::ControlFunction> partnerCF, const std::vector<std::uint8_t> &binaryPool, bool appendToPool)
+bool MyTCServer::store_device_descriptor_object_pool(std::shared_ptr<isobus::ControlFunction> partnerCF, const std::vector<std::uint8_t> &binaryPool, bool /*appendToPool*/)
 {
 	std::lock_guard<std::recursive_mutex> lock(clientsMutex);
 	log("TC Server") << "Client " << partnerCF->get_NAME().get_full_name() << " requesting object pool transfer of " << binaryPool.size() << " bytes" << std::endl;
@@ -1716,7 +1716,10 @@ void MyTCServer::request_measurement_commands()
 				if (find_owning_element_number(client.second.get_pool(), *processDataObject, elementNumber))
 				{
 					const std::string designator = element_designator(client.second.get_pool(), elementNumber);
-					RateElement rateElement{ processDataObject->get_ddi(), elementNumber, 0, designator };
+					RateElement rateElement{};
+					rateElement.ddi = processDataObject->get_ddi();
+					rateElement.elementNumber = elementNumber;
+					rateElement.designator = designator;
 
 					// the setpoint's presentation (DVP), if declared: the implement's own unit for RateController
 					std::string dvpLog = "no DVP";
@@ -1749,8 +1752,8 @@ void MyTCServer::request_measurement_commands()
 			}
 			for (auto &element : client.second.get_rate_elements_mutable())
 			{
-				subscribe_rate_actuals(client.first, client.second, element);
-				find_rx_ddis(client.first, client.second, element);
+				subscribe_rate_actuals(client.second, element);
+				find_rx_ddis(client.second, element);
 			}
 			load_rate_assignments(client.first->get_NAME().get_full_name(), client.second);
 			match_rate_elements(client.first, client.second, true); // logged; shown on AOG only once RateController is heard
@@ -2583,7 +2586,7 @@ void MyTCServer::on_rx_value(std::shared_ptr<isobus::ControlFunction> client, Cl
 	}
 }
 
-void MyTCServer::find_rx_ddis(std::shared_ptr<isobus::ControlFunction> client, ClientState &state, RateElement &element)
+void MyTCServer::find_rx_ddis(ClientState &state, RateElement &element)
 {
 	using Trigger = isobus::task_controller_object::DeviceProcessDataObject::AvailableTriggerMethods;
 	constexpr std::uint16_t DDI_RX_STATE = 158;
@@ -3184,7 +3187,7 @@ void MyTCServer::update_rate_subscriptions(std::shared_ptr<isobus::ControlFuncti
 	}
 }
 
-void MyTCServer::subscribe_rate_actuals(std::shared_ptr<isobus::ControlFunction> client, ClientState &state, RateElement &element)
+void MyTCServer::subscribe_rate_actuals(ClientState &state, RateElement &element)
 {
 	using Trigger = isobus::task_controller_object::DeviceProcessDataObject::AvailableTriggerMethods;
 	auto &pool = state.get_pool();
