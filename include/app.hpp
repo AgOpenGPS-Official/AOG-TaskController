@@ -29,6 +29,7 @@
 #include "isobus/isobus/nmea2000_message_interface.hpp"
 
 #include "aog_position.hpp"
+#include "bus_identity.hpp"
 #include "developer_mode.hpp"
 #include "distance_counter.hpp"
 #include "field_registry.hpp"
@@ -182,6 +183,7 @@ private:
 	std::unique_ptr<isobus::SpeedMessagesInterface> speedMessagesInterface;
 	std::unique_ptr<isobus::NMEA2000MessageInterface> nmea2000MessageInterface;
 	std::unique_ptr<TractorFacilities> tractorFacilities;
+	std::unique_ptr<BusIdentityLogger> busIdentityLogger;
 	std::unique_ptr<isobus::DiagnosticProtocol> tecuDiagnostics;
 	std::unique_ptr<isobus::DiagnosticProtocol> tcDiagnostics;
 	std::shared_ptr<isobus::PartneredControlFunction> partnerVT; ///< The VT we connect to; its language and units are followed also when the VT UI is off
