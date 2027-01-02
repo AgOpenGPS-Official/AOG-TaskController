@@ -121,6 +121,19 @@ TEST(TecuCoexistence, PgnFromCanIdentifier)
 	EXPECT_EQ(129026u, tecu_message_pgn(TecuMessage::CogSogRapidUpdate));
 }
 
+// A lower TECU that answered a Time/Date request keeps providing it until it leaves, however long the gap
+TEST(TecuCoexistence, TimeDateProviders)
+{
+	TimeDateProviders providers;
+	EXPECT_FALSE(providers.any()) << "nobody provides time/date at first";
+	providers.mark_sent(0x80);
+	EXPECT_TRUE(providers.any()) << "a TECU that sent time/date provides it";
+	providers.forget(0x81);
+	EXPECT_TRUE(providers.any()) << "another address leaving changes nothing";
+	providers.forget(0x80);
+	EXPECT_FALSE(providers.any()) << "the provider leaving the bus ends it";
+}
+
 TEST(TecuClaim, AutomaticIsPrimaryOnlyWhenEnabledAndAlone)
 {
 	const TecuClaim alone = choose_tecu_claim(0, true, {});
