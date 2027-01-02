@@ -49,6 +49,9 @@ endfunction()
 
 aog_tc_add_test(aog_packet_parser_tests SOURCES aog_packet_parser_tests.cpp)
 
+aog_tc_add_test(tc_number_conflict_tests SOURCES tc_number_conflict_tests.cpp
+                LIBRARIES ${STACK_LIBS})
+
 aog_tc_add_test(aog_position_tests SOURCES aog_position_tests.cpp
                 ${AOG_TC_ROOT}/src/aog_position.cpp)
 

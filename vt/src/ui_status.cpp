@@ -260,7 +260,7 @@ UiStatus compute_ui_status(const UiInputs &in)
 
 	if (!in.tcAddressOk)
 	{
-		out.problem = "This task controller could not\nclaim address 247. Another device\nmay use it.\nSee the Devices page.";
+		out.problem = "This task controller could not\nclaim an address. Implements\ncannot connect to it.\nSee the Devices page.";
 	}
 	else if (lostAlarm && reportedOnAnywhere > 0)
 	{

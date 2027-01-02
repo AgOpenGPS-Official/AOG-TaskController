@@ -965,7 +965,7 @@ UiInputs Application::gather_ui_inputs(ClientState *implement, std::uint64_t imp
 	inputs.officeTasks = officeTasksToPick;
 	inputs.sectionDemandArriving = sectionDemand.is_arriving();
 	inputs.xteRaw = lastXteValue;
-	inputs.tcAddressOk = tcCF && tcCF->get_address_valid() && (tcCF->get_address() == PREFERRED_TC_ADDRESS);
+	inputs.tcAddressOk = tcCF && tcCF->get_address_valid();
 	inputs.tecuClaimFailed = tecuClaimFailed;
 	inputs.developerMode = developerMode.is_on();
 	inputs.aogSubnet = subnet_text(settings->get_subnet());
