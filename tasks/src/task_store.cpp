@@ -3,6 +3,7 @@
 #include "config_file.hpp"
 #include "logging_utils.hpp"
 
+#include <algorithm>
 #include <charconv>
 #include <ctime>
 #include <fstream>
@@ -44,6 +45,30 @@ namespace
 		}
 	}
 
+	json office_to_json(const OfficeLink &office)
+	{
+		json totals = json::array();
+		for (const OfficeTotal &total : office.totals)
+		{
+			totals.push_back({ { "client", name_to_hex(total.client) }, { "structureLabel", total.structureLabel }, { "element", total.element }, { "ddi", total.ddi }, { "value", total.value } });
+		}
+		return { { "folder", office.folder }, { "task", office.task }, { "name", office.name }, { "totals", totals } };
+	}
+
+	OfficeLink office_from_json(const json &data)
+	{
+		OfficeLink office{ data.at("folder").get<std::string>(), data.at("task").get<std::string>(), data.at("name").get<std::string>(), {} };
+		for (const json &total : data.at("totals"))
+		{
+			office.totals.push_back({ name_from_hex(total.at("client").get<std::string>()),
+			                          total.at("structureLabel").get<std::string>(),
+			                          total.at("element").get<std::uint16_t>(),
+			                          total.at("ddi").get<std::uint16_t>(),
+			                          total.at("value").get<std::int32_t>() });
+		}
+		return office;
+	}
+
 	json to_json(const TaskStore &store, const std::string &localTime)
 	{
 		json devices = json::array();
@@ -52,6 +77,7 @@ namespace
 			devices.push_back({ { "name", name_to_hex(device.name) }, { "structureLabel", device.structureLabel }, { "xml", device.xml } });
 		}
 
+		const bool hasOffice = std::any_of(store.tasks.begin(), store.tasks.end(), [](const Task &task) { return task.office.has_value(); });
 		json tasks = json::array();
 		for (const Task &task : store.tasks)
 		{
@@ -68,9 +94,23 @@ namespace
 				{
 					allocations.push_back({ { "device", allocation.device }, { "start", allocation.start }, { "stop", allocation.stop } });
 				}
-				periods.push_back({ { "start", period.start }, { "stop", period.stop }, { "allocations", allocations }, { "values", values } });
+				json savedPeriod = { { "start", period.start }, { "stop", period.stop }, { "allocations", allocations }, { "values", values } };
+				if (task.office)
+				{
+					savedPeriod["field"] = period.field;
+				}
+				if (hasOffice)
+				{
+					savedPeriod["number"] = period.number;
+				}
+				periods.push_back(savedPeriod);
 			}
-			tasks.push_back({ { "field", task.field }, { "finished", task.finished }, { "periods", periods } });
+			json savedTask = { { "field", task.field }, { "finished", task.finished }, { "periods", periods } };
+			if (task.office)
+			{
+				savedTask["office"] = office_to_json(*task.office);
+			}
+			tasks.push_back(savedTask);
 		}
 		return { { "saved", localTime }, { "devices", devices }, { "tasks", tasks } };
 	}
@@ -91,11 +131,17 @@ namespace
 			Task &loaded = store.tasks.emplace_back();
 			loaded.field = task.at("field").get<std::string>();
 			loaded.finished = task.at("finished").get<bool>();
+			if (task.contains("office"))
+			{
+				loaded.office = office_from_json(task.at("office"));
+			}
 			for (const json &period : task.at("periods"))
 			{
 				TaskPeriod &loadedPeriod = loaded.periods.emplace_back();
 				loadedPeriod.start = period.at("start").get<std::string>();
 				loadedPeriod.stop = period.at("stop").get<std::string>();
+				loadedPeriod.field = period.value("field", "");
+				loadedPeriod.number = period.value("number", std::uint32_t{ 0 });
 				for (const json &allocation : period.value("allocations", json::array()))
 				{
 					const std::size_t device = allocation.at("device").get<std::size_t>();
@@ -109,7 +155,7 @@ namespace
 					loadedPeriod.values.push_back({ device,
 					                                value.at("element").get<std::uint16_t>(),
 					                                value.at("ddi").get<std::uint16_t>(),
-					                                value.at("value").get<std::int32_t>(),
+					                                value.at("value").get<std::int64_t>(),
 					                                value.value("settable", true) });
 				}
 			}

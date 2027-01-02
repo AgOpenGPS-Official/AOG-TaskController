@@ -42,6 +42,8 @@ public:
 	Result import_folder();
 	/// @returns the current office file, nothing when there is none
 	const std::optional<isoxml::OfficeFile> &get_current() const;
+	/// @returns the folder name of the newest office file, also while it can't be read yet; empty when there is none
+	const std::string &get_current_folder() const;
 
 private:
 	/// @brief Reads the newest kept file that isn't refused. One that can't be opened now is not skipped: an older one has the wrong tasks
@@ -52,6 +54,7 @@ private:
 	std::filesystem::path officeDirectory;
 	std::optional<isoxml::OfficeFile> current;
 	std::filesystem::path currentOriginal;
+	std::string currentFolder;
 	bool unread = false; ///< The newest kept file couldn't be opened yet
 	std::set<std::string> loggedErrors; ///< So that trying again doesn't repeat them
 };
