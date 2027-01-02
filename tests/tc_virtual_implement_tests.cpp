@@ -74,6 +74,8 @@ namespace
 		std::map<std::uint16_t, std::int32_t> boomValues; ///< Values the implement reports for boom DDIs from the start
 		std::set<Command> negotiation; ///< What the TC writes while negotiating the track control level
 		bool negotiated = false; ///< Whether the implement's echo completes the negotiation
+		std::optional<std::int32_t> levelsProperty; ///< DDI 505 as a property, in front of the boom's process data
+		std::set<std::uint16_t> withoutTrigger; ///< Boom DDIs that are only reported when asked for
 	};
 
 	void PrintTo(const PoolCase &c, std::ostream *os)
@@ -141,10 +143,17 @@ namespace
 		auto add_process_data = [&](std::uint16_t ddi, bool settable, std::uint16_t parentId) {
 			const std::uint16_t id = nextId++;
 			const std::uint8_t properties = settable ? static_cast<std::uint8_t>(Properties::Settable) : 0;
-			ok = ok && pool->add_device_process_data("PD", ddi, isobus::NULL_OBJECT_ID, properties, static_cast<std::uint8_t>(Trigger::OnChange), id);
+			const std::uint8_t triggers = (0 == c.withoutTrigger.count(ddi)) ? static_cast<std::uint8_t>(Trigger::OnChange) : 0;
+			ok = ok && pool->add_device_process_data("PD", ddi, isobus::NULL_OBJECT_ID, properties, triggers, id);
 			std::static_pointer_cast<Element>(pool->get_object_by_id(parentId))->add_reference_to_child_object(id);
 		};
 
+		if (c.levelsProperty)
+		{
+			const std::uint16_t id = nextId++;
+			ok = ok && pool->add_device_property("Levels", *c.levelsProperty, 505, isobus::NULL_OBJECT_ID, id);
+			std::static_pointer_cast<Element>(pool->get_object_by_id(BOOM_ID))->add_reference_to_child_object(id);
+		}
 		for (const auto ddi : c.boomSettable)
 		{
 			add_process_data(ddi, true, BOOM_ID);
@@ -964,6 +973,89 @@ TEST_P(TrackControl, LateLoopSendsTheMeasurementsAfterTheStatus)
 	pump(1000);
 	EXPECT_TRUE(totals_active_seen());
 	EXPECT_EQ(measurements, running_measurements());
+}
+
+// The implement declares DDI 505 as a property, in front of the boom's process data (#223)
+static std::shared_ptr<isobus::DeviceDescriptorObjectPool> pool_with_levels_property(PoolCase c, const isobus::NAME &name, std::int32_t levels)
+{
+	c.levelsProperty = levels;
+	return build_pool(c, name);
+}
+
+TEST_F(ImplementOnBus, TrackLevelsAsPropertyAreNegotiated)
+{
+	const PoolCase plough = { .name = "levels_property", .sections = 2, .boomSettable = { 290, 506, 515 } };
+	connect(pool_with_levels_property(plough, clientNAME, 1), plough.sections);
+	EXPECT_EQ((std::set<Command>{ { 1, 506, 1 } }), only_ddi(take_commands(), 506));
+	EXPECT_TRUE(tc->get_clients().begin()->second.is_track_negotiation_complete());
+
+	tc->update_section_control_enabled(true);
+	pump(1000);
+	EXPECT_EQ((std::set<Command>{ { 1, 515, 1 } }), only_ddi(take_commands(), 515));
+}
+
+TEST_F(ImplementOnBus, TrackLevelsPropertyWithoutLevel1IsAnsweredWithNone)
+{
+	const PoolCase plough = { .name = "levels_property_2", .sections = 2, .boomSettable = { 290, 506, 515 } };
+	connect(pool_with_levels_property(plough, clientNAME, 2), plough.sections);
+	EXPECT_EQ((std::set<Command>{ { 1, 506, 0 } }), only_ddi(take_commands(), 506));
+	EXPECT_FALSE(tc->get_clients().begin()->second.is_track_negotiation_complete());
+}
+
+TEST_F(ImplementOnBus, SentTrackLevelsReplaceTheProperty)
+{
+	const PoolCase plough = { .name = "levels_property_and_value", .sections = 2, .boomSettable = { 290, 506, 515 }, .boomReadOnly = { 505 } };
+	set_implement_state(BOOM_ELEMENT_NUMBER, 505, 2);
+	connect(pool_with_levels_property(plough, clientNAME, 1), plough.sections);
+	const auto state = tc->get_clients().begin()->second;
+	EXPECT_EQ(2, state.get_supported_track_control_levels());
+	EXPECT_EQ(0, state.get_written_track_control_level());
+	EXPECT_FALSE(state.is_track_negotiation_complete());
+}
+
+// DDI 505 as process data without a trigger is only reported when asked for, and the negotiation starts with it
+TEST_F(ImplementOnBus, TrackLevelsWithoutTriggerAreAskedForOnce)
+{
+	const PoolCase seeder = { .name = "levels_without_trigger", .sections = 2, .boomSettable = { 290, 506, 515 }, .boomReadOnly = { 505 }, .withoutTrigger = { 505 } };
+	set_implement_state(BOOM_ELEMENT_NUMBER, 505, 1);
+	connect(build_pool(seeder, clientNAME), seeder.sections);
+	EXPECT_EQ((std::set<Command>{ { 1, 506, 1 } }), only_ddi(take_commands(), 506));
+	EXPECT_TRUE(tc->get_clients().begin()->second.is_track_negotiation_complete());
+	pump(2000);
+	EXPECT_EQ(1u, requests_seen(BOOM_ELEMENT_NUMBER, 505));
+}
+
+// Some seeders declare DDI 506 settable but without a trigger, so it is only reported when asked for
+TEST_F(ImplementOnBus, TrackLevelWithoutTriggerIsAskedFor)
+{
+	constexpr std::uint16_t LEVEL_ID = 900;
+	const PoolCase seeder = { .name = "level_without_trigger", .sections = 2, .boomSettable = { 290, 515 }, .boomReadOnly = { 505 } };
+	auto pool = build_pool(seeder, clientNAME);
+	ASSERT_TRUE(pool->add_device_process_data("Level", 506, isobus::NULL_OBJECT_ID, static_cast<std::uint8_t>(Properties::Settable), 0, LEVEL_ID));
+	std::static_pointer_cast<Element>(pool->get_object_by_id(BOOM_ID))->add_reference_to_child_object(LEVEL_ID);
+	set_implement_state(BOOM_ELEMENT_NUMBER, 505, 1);
+	connect(pool, seeder.sections);
+	EXPECT_EQ((std::set<Command>{ { 1, 506, 1 } }), only_ddi(take_commands(), 506));
+	EXPECT_TRUE(tc->get_clients().begin()->second.is_track_negotiation_complete());
+	const auto requests = [this]() {
+		std::lock_guard<std::mutex> lock(commandsMutex);
+		return requestsSeen[{ BOOM_ELEMENT_NUMBER, 506 }];
+	};
+	EXPECT_EQ(1u, requests()) << "not asked again after the answer";
+
+	tc->update_section_control_enabled(true);
+	pump(1000);
+	EXPECT_EQ((std::set<Command>{ { 1, 515, 1 } }), only_ddi(take_commands(), 515));
+
+	// An implement that never answers is not asked forever
+	set_implement_silent(BOOM_ELEMENT_NUMBER, 506, true);
+	set_implement_state(BOOM_ELEMENT_NUMBER, 505, 2);
+	pump(1000);
+	const auto before = requests();
+	set_implement_state(BOOM_ELEMENT_NUMBER, 505, 1);
+	pump(10000);
+	EXPECT_EQ(before + 5, requests());
+	EXPECT_FALSE(tc->get_clients().begin()->second.is_track_negotiation_complete());
 }
 
 INSTANTIATE_TEST_SUITE_P(TrackShapes, TrackControl, testing::ValuesIn(TRACK_CASES), [](const testing::TestParamInfo<PoolCase> &info) {

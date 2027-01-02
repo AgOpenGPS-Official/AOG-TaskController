@@ -98,6 +98,10 @@ static bool is_guidance_data_ddi(std::uint16_t ddi)
 	}
 }
 
+// How often DDI 506 is asked for after writing it, when the implement does not report it by itself
+static constexpr std::uint32_t TRACK_LEVEL_REQUEST_INTERVAL_MS = 500;
+static constexpr std::uint8_t TRACK_LEVEL_REQUESTS = 5;
+
 // The DDIs used to negotiate a track control level and report the control state.
 static bool is_track_control_ddi(std::uint16_t ddi)
 {
@@ -609,6 +613,29 @@ std::optional<std::int32_t> ClientState::get_written_track_control_level() const
 void ClientState::set_written_track_control_level(std::int32_t level)
 {
 	writtenTrackControlLevel = level;
+}
+
+void ClientState::schedule_track_level_requests(std::uint32_t dueMs)
+{
+	trackLevelRequestDueMs = dueMs;
+	trackLevelRequestsLeft = TRACK_LEVEL_REQUESTS;
+}
+
+void ClientState::cancel_track_level_requests()
+{
+	trackLevelRequestsLeft = 0;
+}
+
+bool ClientState::take_due_track_level_request(std::uint32_t nowMs)
+{
+	// Signed difference so the comparison survives timestamp wrap-around
+	if ((0 == trackLevelRequestsLeft) || static_cast<std::int32_t>(nowMs - trackLevelRequestDueMs) < 0)
+	{
+		return false;
+	}
+	trackLevelRequestsLeft--;
+	trackLevelRequestDueMs = nowMs + TRACK_LEVEL_REQUEST_INTERVAL_MS;
+	return true;
 }
 
 bool ClientState::are_track_control_ddis_mapped() const
@@ -1420,31 +1447,7 @@ bool MyTCServer::on_value_command(std::shared_ptr<isobus::ControlFunction> partn
 
 		case static_cast<std::uint16_t>(isobus::DataDescriptionIndex::SupportedTrackControlLevels):
 		{
-			// DDI 505 is a BITMASK: bit 0 = Level 1, bit 1 = Level 2, bit 2 = Level 3, so a value
-			// of 3 means Level 1 and 2 are supported (not "Level 3"). DDI 506, which the TC writes
-			// in answer, is an ENUM instead: 0 = no common level, 1 = Level 1, 2 = Level 2, 3 = Level 3.
-			log("TC") << "Implement reports supported track control levels=" << processDataValue
-			          << " (L1=" << ((processDataValue & static_cast<int>(TrackControlLevel::Level1)) ? "yes" : "no")
-			          << " L2=" << ((processDataValue & static_cast<int>(TrackControlLevel::Level2)) ? "yes" : "no")
-			          << " L3=" << ((processDataValue & static_cast<int>(TrackControlLevel::Level3)) ? "yes" : "no") << ")" << std::endl;
-			auto &state = clients[partner];
-			state.set_supported_track_control_levels(processDataValue);
-
-			// Only Level 1 is implemented, so ask for it whenever the implement supports it, even if it
-			// also advertises Level 2 or 3. DDI 505 can change while connected, so write DDI 506 again
-			// whenever the answer changes; the negotiation is open until the implement echoes the new level.
-			const std::int32_t requestedLevel = (processDataValue & static_cast<int>(TrackControlLevel::Level1)) ? 1 : 0;
-			if ((state.get_written_track_control_level() != requestedLevel) &&
-			    state.has_element_number_for_ddi(isobus::DataDescriptionIndex::SetpointTrackControlLevel))
-			{
-				send_set_value(partner,
-				               static_cast<std::uint16_t>(isobus::DataDescriptionIndex::SetpointTrackControlLevel),
-				               state.get_element_number_for_ddi(isobus::DataDescriptionIndex::SetpointTrackControlLevel),
-				               requestedLevel);
-				state.set_written_track_control_level(requestedLevel);
-				state.set_track_negotiation_complete(false);
-				log("TC") << "Wrote track control level " << requestedLevel << std::endl;
-			}
+			answer_track_control_levels(partner, clients[partner], processDataValue);
 		}
 		break;
 
@@ -1458,6 +1461,10 @@ bool MyTCServer::on_value_command(std::shared_ptr<isobus::ControlFunction> partn
 			          << (agreed ? " — negotiation complete" : " — no common level") << std::endl;
 			const bool newlyAgreed = agreed && !state.is_track_negotiation_complete();
 			state.set_track_negotiation_complete(agreed);
+			if (agreed)
+			{
+				state.cancel_track_level_requests();
+			}
 
 			// DDI 160 may have gone out before the negotiation completed, so send this implement's state now,
 			// off as well: the one DDI 160 gave it, which follows sectionControlOnConnect, and not AOG's Auto.
@@ -1509,6 +1516,45 @@ std::map<std::shared_ptr<isobus::ControlFunction>, ClientState> MyTCServer::get_
 	return clients; // copy, taken while locked — see the declaration's comment
 }
 
+void MyTCServer::answer_track_control_levels(std::shared_ptr<isobus::ControlFunction> client, ClientState &state, std::int32_t levels)
+{
+	// DDI 505 is a BITMASK: bit 0 = Level 1, bit 1 = Level 2, bit 2 = Level 3, so a value
+	// of 3 means Level 1 and 2 are supported (not "Level 3"). DDI 506, which the TC writes
+	// in answer, is an ENUM instead: 0 = no common level, 1 = Level 1, 2 = Level 2, 3 = Level 3.
+	log("TC") << "Implement reports supported track control levels=" << levels
+	          << " (L1=" << ((levels & static_cast<int>(TrackControlLevel::Level1)) ? "yes" : "no")
+	          << " L2=" << ((levels & static_cast<int>(TrackControlLevel::Level2)) ? "yes" : "no")
+	          << " L3=" << ((levels & static_cast<int>(TrackControlLevel::Level3)) ? "yes" : "no") << ")" << std::endl;
+	state.set_supported_track_control_levels(levels);
+
+	// Only Level 1 is implemented, so ask for it whenever the implement supports it, even if it
+	// also advertises Level 2 or 3. DDI 505 can change while connected, so write DDI 506 again
+	// whenever the answer changes; the negotiation is open until the implement echoes the new level.
+	const std::int32_t requestedLevel = (levels & static_cast<int>(TrackControlLevel::Level1)) ? 1 : 0;
+	if ((state.get_written_track_control_level() != requestedLevel) &&
+	    state.has_element_number_for_ddi(isobus::DataDescriptionIndex::SetpointTrackControlLevel))
+	{
+		send_set_value(client,
+		               static_cast<std::uint16_t>(isobus::DataDescriptionIndex::SetpointTrackControlLevel),
+		               state.get_element_number_for_ddi(isobus::DataDescriptionIndex::SetpointTrackControlLevel),
+		               requestedLevel);
+		state.set_written_track_control_level(requestedLevel);
+		state.set_track_negotiation_complete(false);
+		log("TC") << "Wrote track control level " << requestedLevel << std::endl;
+
+		// Without a subscription the implement does not report the level back, which would leave the negotiation open
+		const auto &subscriptions = state.get_measurement_subscriptions();
+		const bool subscribed = std::any_of(subscriptions.begin(), subscriptions.end(), [](const RateSubscription &subscription) {
+			return static_cast<std::uint16_t>(isobus::DataDescriptionIndex::SetpointTrackControlLevel) == subscription.ddi;
+		});
+		state.cancel_track_level_requests();
+		if (!subscribed && (1 == requestedLevel))
+		{
+			state.schedule_track_level_requests(isobus::SystemTiming::get_timestamp_ms() + TRACK_LEVEL_REQUEST_INTERVAL_MS);
+		}
+	}
+}
+
 void MyTCServer::map_track_control_ddis(std::shared_ptr<isobus::ControlFunction> client, ClientState &state)
 {
 	// Unlike the guidance data, the implement reports these (supported levels, the echo of the level
@@ -1544,6 +1590,23 @@ void MyTCServer::map_track_control_ddis(std::shared_ptr<isobus::ControlFunction>
 		else
 		{
 			log() << "Mapped (no OnChange) DDI " << ddi << " (" << entry.to_string() << ") to element " << elementNumber << std::endl;
+			if (static_cast<std::uint16_t>(isobus::DataDescriptionIndex::SupportedTrackControlLevels) == ddi)
+			{
+				// The implement does not report it by itself, and the negotiation starts with it
+				send_request_value(client, ddi, elementNumber);
+			}
+		}
+	}
+
+	// Older AEF guidelines have DDI 505 as a property (#223). It is in the pool and never sent, so answer it here,
+	// now that DDI 506 is mapped. A level the implement sends later replaces it.
+	for (std::uint32_t i = 0; i < state.get_pool().size(); i++)
+	{
+		auto property = std::dynamic_pointer_cast<isobus::task_controller_object::DevicePropertyObject>(state.get_pool().get_object_by_index(i));
+		if (property && (static_cast<std::uint16_t>(isobus::DataDescriptionIndex::SupportedTrackControlLevels) == property->get_ddi()))
+		{
+			answer_track_control_levels(client, state, property->get_value());
+			break;
 		}
 	}
 }
@@ -1775,6 +1838,12 @@ void MyTCServer::request_measurement_commands()
 		{
 			map_track_control_ddis(client.first, client.second);
 			client.second.mark_track_control_ddis_mapped();
+		}
+		if (client.second.take_due_track_level_request(isobus::SystemTiming::get_timestamp_ms()))
+		{
+			send_request_value(client.first,
+			                   static_cast<std::uint16_t>(isobus::DataDescriptionIndex::SetpointTrackControlLevel),
+			                   client.second.get_element_number_for_ddi(isobus::DataDescriptionIndex::SetpointTrackControlLevel));
 		}
 		if (client.second.take_due_initial_section_control(isobus::SystemTiming::get_timestamp_ms()))
 		{

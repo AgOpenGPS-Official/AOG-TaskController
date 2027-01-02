@@ -400,6 +400,12 @@ public:
 	void mark_track_control_ddis_mapped();
 	bool is_track_negotiation_complete() const;
 	void set_track_negotiation_complete(bool complete);
+	/// @brief Plans to ask for DDI 506, for an implement that does not report it by itself. It is asked a few times
+	/// from dueMs on, until cancelled: an implement can answer a request before it has handled our write.
+	void schedule_track_level_requests(std::uint32_t dueMs);
+	void cancel_track_level_requests();
+	/// @brief Returns true when DDI 506 has to be asked for now.
+	bool take_due_track_level_request(std::uint32_t nowMs);
 
 private:
 	isobus::DeviceDescriptorObjectPool pool; ///< The device descriptor object pool (DDOP) for the TC
@@ -434,6 +440,8 @@ private:
 	int supportedTrackControlLevels = 0; ///< Raw DDI 505 bitmask from the implement (bit 0 = Level 1, bit 1 = Level 2, bit 2 = Level 3)
 	std::optional<std::int32_t> writtenTrackControlLevel; ///< The level last written to DDI 506; written again when the answer to DDI 505 changes
 	bool trackNegotiationComplete = false; ///< Whether the implement confirmed the level written to DDI 506
+	std::uint32_t trackLevelRequestDueMs = 0; ///< When to ask for DDI 506, while trackLevelRequestsLeft is not 0
+	std::uint8_t trackLevelRequestsLeft = 0;
 	bool trackControlDdisMapped = false; ///< Whether DDI 505/506/515 were mapped and subscribed to; independent of sections
 	std::vector<RateElement> rateElements; ///< Elements with a settable rate DDI (an element may appear more than once)
 	std::map<std::uint16_t, RxGroup> rxGroups; ///< DDI 158 groups, by the element that has the 158
@@ -764,6 +772,8 @@ private:
 	void send_all_section_setpoint_states(std::shared_ptr<isobus::ControlFunction> client);
 	/// @brief Maps DDI 505/506/515 to their elements and subscribes to them. Caller must hold clientsMutex.
 	void map_track_control_ddis(std::shared_ptr<isobus::ControlFunction> client, ClientState &state);
+	/// @brief Stores the supported levels (DDI 505) and writes DDI 506 when the answer changed. Caller must hold clientsMutex.
+	void answer_track_control_levels(std::shared_ptr<isobus::ControlFunction> client, ClientState &state, std::int32_t levels);
 	void send_section_setpoint_states(std::shared_ptr<isobus::ControlFunction> client, std::uint8_t ddiOffset, bool forceWorkState = false);
 	void send_section_control_state(std::shared_ptr<isobus::ControlFunction> client, bool enabled);
 	/// @brief Sets the local auto/manual flag and commands DDI 160 if the client supports it, and DDI 515 through
