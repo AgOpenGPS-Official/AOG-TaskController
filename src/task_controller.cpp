@@ -1571,6 +1571,11 @@ void MyTCServer::map_track_control_ddis(std::shared_ptr<isobus::ControlFunction>
 		else
 		{
 			log() << "Mapped (no OnChange) DDI " << ddi << " (" << entry.to_string() << ") to element " << elementNumber << std::endl;
+			if (static_cast<std::uint16_t>(isobus::DataDescriptionIndex::SupportedTrackControlLevels) == ddi)
+			{
+				// The implement does not report it by itself, and the negotiation starts with it
+				send_request_value(client, ddi, elementNumber);
+			}
 		}
 	}
 
