@@ -61,7 +61,7 @@ struct UiInputs
 	bool sectionControlOn = false;
 	std::uint32_t otherSectionsOn = 0; ///< sections that report on at the implements not shown, those with section control on
 	bool workingWithoutDemand = false;
-	bool tcAddressOk = true;
+	bool tcAddressOk = true; ///< we have an address; it needn't be 247, another TC may hold that
 	bool tecuClaimFailed = false;
 	bool developerMode = false; ///< AOG is ignored on purpose
 	std::string aogSubnet; ///< first three octets, e.g. "192.168.5"
@@ -130,6 +130,24 @@ struct BarLayout
 
 /// @brief Places the section boxes and their numbers across the bar.
 BarLayout layout_bar(std::uint8_t sections, std::uint16_t barWidth = 445);
+
+inline constexpr std::uint16_t TAP_BUTTON_HEIGHT = 48; ///< The 40 px bar plus the border
+inline constexpr std::uint16_t TAP_BUTTON_BORDER = 8; ///< How much smaller the face of a button is than the button (ISO 11783-6 B.6)
+
+/// @brief How developer mode's tap buttons and the section bar share the Sections page.
+/// The buttons are opaque, as transparent ones need VT version 4.
+struct TapLayout
+{
+	std::int16_t layerY = 186; ///< Top of the row of buttons
+	std::uint16_t barWidth = 0; ///< Width of a section in the bar
+	std::int16_t numberX = 0; ///< Place of the section number in the button
+	std::int16_t numberY = TAP_BUTTON_HEIGHT; ///< At the button's height or below it is not visible
+	bool largeNumbers = false; ///< Whether two digits of the large font fit in the button
+};
+
+/// @brief Wide sections are drawn inside their buttons, over the bar. Narrow ones leave no room for that, so their
+/// buttons go above the bar.
+TapLayout layout_taps(const BarLayout &bar);
 
 inline constexpr std::size_t MAX_BOOM_ROWS = 6; ///< The most booms drawn
 inline constexpr std::size_t MAX_BOOM_ROW_LINES = 3; ///< The most rows: more leave no room for the names over the cells
@@ -309,7 +327,7 @@ const char *device_class_name(std::uint8_t deviceClass);
 std::string implement_name_without_designator(const std::string &softwareVersion, std::uint8_t deviceClass);
 
 inline constexpr std::size_t DEVICE_ROWS_PER_PAGE = 6;
-inline constexpr std::uint8_t PRIMARY_TECU_ADDRESS = 240; ///< the only address a Tractor ECU can have
+inline constexpr std::uint8_t PRIMARY_TECU_ADDRESS = 240; ///< the primary Tractor ECU's address; a secondary claims another one
 
 enum class DevicePicture : std::uint8_t
 {
@@ -350,7 +368,9 @@ enum class OwnTecu : std::uint8_t
 	Running,
 	TurnedOff,
 	ClaimFailed,
-	LostAddress ///< it had address 240, then another Tractor ECU took it
+	LostAddress, ///< it had address 240, then another Tractor ECU took it
+	Claiming, ///< claiming an address, at start-up or after stepping down to a secondary
+	Secondary ///< the tractor has its own Tractor ECU; ours only sends what that one lacks (ISO 11783-9 4.4.2.1)
 };
 
 struct DevicesInputs
@@ -359,6 +379,7 @@ struct DevicesInputs
 	std::uint8_t tcFunctionInstance = 0; ///< ours; 0 is the primary task controller (ISO 11783-10)
 	std::uint8_t tcVersion = 4;
 	OwnTecu tecu = OwnTecu::Running;
+	std::uint8_t tecuAddress = PRIMARY_TECU_ADDRESS; ///< ours, used when it is a secondary
 	std::string speedText; ///< what our Tractor ECU sends
 	std::optional<std::uint8_t> vtAddress; ///< the VT we use
 	std::string vtVersion;
@@ -372,7 +393,11 @@ struct DeviceRow
 	DevicePicture picture = DevicePicture::Implement;
 	UiColour colour = UiColour::Grey;
 	std::string name, lineA, lineB; ///< UTF-8
+	std::optional<std::uint8_t> address = std::nullopt; ///< nullopt: not on the bus
 };
+
+/// @returns the maker with this ISOBUS manufacturer code, empty when we have not seen one of its devices
+std::string manufacturer_name(std::uint16_t manufacturer);
 
 /// @brief One row per device: this task controller, its Tractor ECU, the implements and the VT first, then the
 /// other task controllers, Tractor ECUs, VTs and ECUs on the bus. The primary task controller and Tractor ECU
@@ -382,3 +407,16 @@ std::vector<DeviceRow> device_rows(const DevicesInputs &in);
 std::size_t device_page_count(std::size_t rows);
 /// @returns "Devices", or "Devices 1/2" when there is more than one page
 std::string devices_title(std::size_t page, std::size_t pages);
+
+/// @brief The line under the number list on the Settings page
+/// @param setting The number set now, 0 for automatic
+/// @param settingAtStart The number set when the task controller started
+/// @param inUse The number it has on the bus (1-32)
+std::string bus_number_text(std::uint8_t setting, std::uint8_t settingAtStart, std::uint8_t inUse);
+
+/// @brief The line under the Tractor ECU settings
+/// @param changed Its number or checkbox was changed since the task controller started
+/// @param number The number our Tractor ECU has on the bus (1-32), nullopt when it has none
+std::string tecu_setting_text(bool changed, std::optional<std::uint8_t> number);
+/// @param automaticNext The number the automatic setting uses first at the next start
+std::string bus_number_text(std::uint8_t setting, std::uint8_t settingAtStart, std::uint8_t inUse, std::uint8_t automaticNext);

@@ -80,12 +80,17 @@ TEST(ReceiverPositionTest, ReadsPositionAndCourse)
 	EXPECT_TRUE(position->headingIsCourse);
 }
 
-TEST(ReceiverPositionTest, PrefersTheDualAntennaHeading)
+TEST(ReceiverPositionTest, IgnoresTheUncorrectedDualAntennaHeading)
 {
 	const auto position = parse_receiver_position(receiver_payload(19.0, 47.0, 90.0F, 270.0F, 4));
 	ASSERT_TRUE(position && position->headingDegrees);
-	EXPECT_DOUBLE_EQ(90.0, *position->headingDegrees);
-	EXPECT_FALSE(position->headingIsCourse);
+	EXPECT_DOUBLE_EQ(270.0, *position->headingDegrees);
+	EXPECT_TRUE(position->headingIsCourse);
+
+	const auto withoutCourse = parse_receiver_position(receiver_payload(19.0, 47.0, 90.0F, NO_HEADING, 4));
+	ASSERT_TRUE(withoutCourse);
+	EXPECT_FALSE(withoutCourse->headingDegrees);
+	EXPECT_FALSE(withoutCourse->headingIsCourse);
 }
 
 TEST(ReceiverPositionTest, KeepsThePositionWithoutAnyHeading)

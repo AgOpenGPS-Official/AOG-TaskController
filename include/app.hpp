@@ -16,6 +16,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <vector>
@@ -29,17 +30,20 @@
 #include "isobus/isobus/nmea2000_message_interface.hpp"
 
 #include "aog_position.hpp"
+#include "bus_identity.hpp"
 #include "developer_mode.hpp"
 #include "distance_counter.hpp"
 #include "field_registry.hpp"
 #include "guidance_track_context.hpp"
 #include "logging_utils.hpp"
+#include "nmea2000_position.hpp"
 #include "office_import.hpp"
 #include "office_tasks.hpp"
 #include "section_demand.hpp"
 #include "settings.hpp"
 #include "task_controller.hpp"
 #include "tc_quiet_period.hpp"
+#include "tecu_coexistence.hpp"
 #include "tractor_facilities.hpp"
 #include "udp_connections.hpp"
 #include "ui_status.hpp"
@@ -48,8 +52,6 @@
 
 // git.h defines a non-inline function, so only main.cpp can include it
 extern "C" const char *git_Describe();
-
-static constexpr std::uint8_t PREFERRED_TC_ADDRESS = isobus::preferred_addresses::IndustryGroup2::TaskController_MappingComputer;
 
 class Application
 {
@@ -86,6 +88,8 @@ private:
 	void log_section_demand();
 	/// @brief Warns about implements working while AOG asks for none of their sections. Call every second.
 	void check_section_demand();
+	/// @brief Tells the operator once when another TC has our TC number, and once when that ends
+	void check_tc_number_conflict();
 	/// @brief Lists the interrupted task as an active event while there is one. Call every second.
 	void check_interrupted_task();
 	/// @brief Says once per visit that the open field has office tasks. Call every second.
@@ -99,6 +103,24 @@ private:
 	bool setup_control_functions();
 	void setup_task_controller_server();
 	void setup_tecu_interfaces();
+
+	/// Our TECU's place among the Tractor ECUs on the bus (ISO 11783-9 4.4.2.1)
+	enum class TecuRole
+	{
+		None, ///< No TECU (disabled, or it could not claim an address)
+		Primary, ///< Function instance 0 at address 0xF0: sends everything
+		Secondary ///< Another Tractor ECU is on the bus: we only add what it lacks
+	};
+	/// @brief Create the TECU control function and start its address claim (does not wait for it)
+	void start_tecu_claim(TecuRole role, std::uint8_t functionInstance);
+	/// @brief Finishes a pending claim, and once a second checks for other Tractor ECUs:
+	/// steps down from primary when one appears, and as a secondary sends only what they lack.
+	void update_tecu();
+	/// @brief Destroy the TECU interfaces and control function, so it can be claimed again with another NAME
+	void teardown_tecu();
+	/// @brief Start or stop our TECU messages to match the plan, and advertise them in PGN 65033
+	void apply_tecu_plan(const TecuMessagePlan &plan);
+	void create_speed_messages_interface(const TecuMessagePlan &plan);
 	void setup_udp_connections();
 	void set_tecu_speed(std::int32_t value);
 	void enter_developer_mode();
@@ -159,6 +181,8 @@ private:
 	void update_vt_task_list();
 	/// @param clients the snapshot update_vt_pages() took, which implement points into
 	void update_vt_devices(const UiStatus &status, std::map<std::shared_ptr<isobus::ControlFunction>, ClientState> &clients, const ClientState *implement);
+	void update_vt_device_details(const std::map<std::shared_ptr<isobus::ControlFunction>, ClientState> &clients);
+	void open_device_details(std::size_t row);
 	void update_vt_settings();
 
 	void send_hardware_message(const std::string &text, std::uint8_t duration, std::uint8_t color);
@@ -179,10 +203,19 @@ private:
 	std::shared_ptr<MyTCServer> tcServer;
 	std::shared_ptr<isobus::InternalControlFunction> tcCF = nullptr;
 	std::shared_ptr<isobus::InternalControlFunction> tecuCF = nullptr;
+	std::uint8_t tecuNumberAtStart = 0; ///< The tecuNumber and tecuEnabled settings this run started with
+	bool tecuEnabledAtStart = false;
+	std::uint8_t tcNumberAtStart = 0; ///< The tcNumber setting this run started with; a later change needs a restart
+	std::uint32_t lastTcNumberCheckMs = 0;
 	std::unique_ptr<isobus::SpeedMessagesInterface> speedMessagesInterface;
 	std::unique_ptr<isobus::NMEA2000MessageInterface> nmea2000MessageInterface;
 	std::unique_ptr<TractorFacilities> tractorFacilities;
-	std::unique_ptr<isobus::DiagnosticProtocol> tecuDiagnostics;
+	/// The last shut-down instance, kept alive for a PGN 65032 callback the stack may still run (see teardown_tecu())
+	std::unique_ptr<TractorFacilities> retiredTractorFacilities;
+	std::unique_ptr<BusIdentityLogger> busIdentityLogger;
+	std::unique_ptr<isobus::DiagnosticProtocol> tecuDiagnostics; ///< Also holds the TECU's functionalities; rebuilt with the TECU
+	/// The last shut-down one, kept alive for a callback the stack may still run (see teardown_tecu())
+	std::unique_ptr<isobus::DiagnosticProtocol> retiredTecuDiagnostics;
 	std::unique_ptr<isobus::DiagnosticProtocol> tcDiagnostics;
 	std::shared_ptr<isobus::PartneredControlFunction> partnerVT; ///< The VT we connect to; its language and units are followed also when the VT UI is off
 	std::shared_ptr<isobus::VirtualTerminalClient> vtClient;
@@ -220,6 +253,8 @@ private:
 	std::uint8_t gnssFixQuality = 0; ///< AOG fix quality (NMEA 2000 GNSS Method): 0=invalid, 1=GPS, 2=DGPS, 3=PPS, 4=RTK Fix, 5=Float, 6=Estimated, 7=Manual, 8=Simulated
 	std::uint32_t lastGnssQualityMs = 0; ///< Timestamp of last PGN 0xD6 fix-quality update (0 = never received)
 	static constexpr std::uint32_t GNSS_QUALITY_TIMEOUT_MS = 2000; ///< No PGN 0xD6 for this long = fix quality unknown
+	/// @brief The fix quality to tell implements, see update() for what a missing PGN 0xD6 means
+	std::uint8_t current_gnss_quality() const;
 	/// @brief The last position from one kind of message, however old
 	struct ReceivedPosition
 	{
@@ -237,6 +272,14 @@ private:
 	const ReceivedPosition *current_position_source() const;
 	/// @returns The position to use, nothing when there is none or it is too old
 	std::optional<AogPosition> current_aog_position() const;
+	/// When another device last sent its position, set on the stack update thread. Starts as the time we began to
+	/// listen, so a receiver already on the bus is heard before we send
+	std::atomic<std::uint32_t> lastOtherPositionMs{ 0 };
+	static constexpr std::uint32_t OTHER_POSITION_TIMEOUT_MS = 5000; ///< PGN 129029 comes once a second
+	bool sendingPosition = false;
+	std::uint8_t positionSequenceIdentifier = 0;
+	/// @brief Puts AOG's position in the NMEA 2000 messages, and turns them off while there is none or another device sends its own
+	void update_nmea2000_position();
 	static constexpr std::uint32_t AOG_CONNECTION_TIMEOUT_MS = 3000; ///< No AOG packet for this long = disconnected
 
 	// Guidance track context — real data from AOG PGN 0xF4, as AOG reported it: the reference line ID is
@@ -296,6 +339,10 @@ private:
 	/// @brief Sends the implement list to RateController (PGN 0xF6, one message per rate element): at once when it
 	/// changed, else every IMPLEMENT_LIST_RESEND_MS
 	void send_implement_list();
+	/// @brief With the automatic TC number, picks another one for the next start when a TC with ours comes on the bus
+	void check_automatic_tc_number();
+	void remember_tc_address(); ///< Saves the address when the TC got a new one
+	void remember_automatic_tc_number(std::uint8_t number);
 	/// @brief RateController's rate source choice for an element (PGN 0xF7)
 	void on_rate_assignment(std::span<const std::uint8_t> data);
 	std::vector<std::vector<std::uint8_t>> implementRows; ///< The list last sent, each row from byte 4 on
@@ -308,6 +355,27 @@ private:
 	static constexpr std::size_t IMPLEMENT_TEXT_MAX = 32; ///< Designator and implement name, bytes
 
 	bool tractorFacilitiesSentOnPowerUp = false;
+
+	static constexpr std::uint32_t TECU_CLAIM_TIMEOUT_MS = 5000;
+	static constexpr std::uint32_t TECU_CHECK_INTERVAL_MS = 1000;
+	/// As a secondary, send nothing until the other TECUs answered PGN 65033, or this long has passed
+	static constexpr std::uint32_t TECU_PLAN_SETTLE_MS = 2500;
+	/// ...but always watch the bus at least this long, for messages they send without advertising
+	static constexpr std::uint32_t TECU_PLAN_MIN_SETTLE_MS = 1000;
+	static constexpr std::uint8_t SECONDARY_TECU_PREFERRED_ADDRESS = 0x80; ///< Arbitrary range; never 0xF0
+	static constexpr std::uint8_t ALL_FUNCTION_INSTANCES = 31; ///< Highest NAME function instance (5 bits)
+	isobus::NAME tecuNameTemplate{ 0 }; ///< Our NAME fields, set in setup_control_functions()
+	OtherTecuMonitor otherTecus;
+	TecuRole tecuRole = TecuRole::None;
+	std::uint8_t tecuFunctionInstance = 0;
+	std::uint32_t tecuClaimStartedMs = 0;
+	std::uint32_t tecuClaimedMs = 0; ///< 0 while the claim is pending
+	bool tecuInterfacesReady = false;
+	std::uint32_t tecuInterfacesReadyMs = 0;
+	std::uint32_t lastTecuCheckMs = 0;
+	bool tecuPlanSettled = false;
+	TecuMessagePlan tecuPlan; ///< What our TECU sends now
+	std::set<std::uint8_t> knownOtherTecuAddresses; ///< To log other TECUs appearing and leaving
 
 	/// @brief AOG opened a field: switch section control on, as if AOG's SC button was pressed (if enabled in settings)
 	/// @param how What showed the field opening, for the log
@@ -322,11 +390,21 @@ private:
 	SectionDemand sectionDemand;
 	std::uint32_t vtDisconnectedSinceMs = 0;
 	std::uint32_t lastVtStatusUpdateMs = 0;
-	bool tcAddressConflictActive = false;
+	std::uint64_t tcNumberConflict = 0; ///< NAME of the other TC with our TC number, 0 = none
 	bool tecuAddressClaimFailed = false;
-	bool tecuClaimFailed = false; ///< Stays set for the VT; tecuAddressClaimFailed is cleared once the banner went out
+	bool tecuClaimFailed = false; ///< Stays set for the VT until a later claim succeeds; tecuAddressClaimFailed is cleared once the banner went out
 	std::map<std::uint64_t, ImplementSnapshot> implementSnapshots;
 	std::uint16_t vtDataMask = 0; ///< The data mask to show when no alarm is up
+	struct ShownDevice
+	{
+		std::optional<std::uint8_t> address;
+		std::string name; ///< UTF-8
+		std::string info; ///< UTF-8
+	};
+	std::vector<ShownDevice> devicesShown; ///< The rows on the Devices page now
+	std::uint64_t detailsName = 0; ///< NAME of the device on the details page: its address can change
+	std::string detailsTitle, detailsInfo;
+	std::size_t detailsPage = 0; ///< Wraps around
 	std::size_t devicesPage = 0; ///< The Devices page shown, wraps around
 	std::uint64_t sectionsImplement = 0; ///< NAME of the implement the Sections page and Home show, 0 until one with sections connects
 	std::uint64_t pickedImplement = 0; ///< NAME of the implement to go back to when it was away: the one turned to, or the first that connected
@@ -334,6 +412,7 @@ private:
 	bool sectionsBoomRows = false; ///< The Sections page shows one row per boom instead of the single bar
 	bool barBoomRows = false; ///< sectionsBoomRows when the bars were last laid out
 	std::uint8_t barSections = 0xFF; ///< The section count the bars are laid out for, 0xFF = not laid out
+	bool barDeveloper = false; ///< Whether the bars are laid out for developer mode
 	std::uint16_t barMask = 0; ///< The data mask whose bar was last brought up to date
 	std::uint32_t lastBarUpdateMs = 0;
 	bool alarmShown = false;

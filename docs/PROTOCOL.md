@@ -90,7 +90,7 @@ All PGNs sent **by AgIO/AgValonia to the TC** use source `0x7F`, except `0xD6` (
 |---|---|---|---|
 | `0x64` (100) | Corrected position | 16 or 24 | `[longitude f64, latitude f64, heading f64]` in degrees, little-endian. Older AOG versions send no heading. See below. |
 | `0xC9` (201) | Subnet detection | 5 | `[0xC9, 0xC9, IP0, IP1, IP2]` |
-| `0xD6` (214) | GPS/IMU data | variable (≥39 used) | `[longitude f64, latitude f64, dual-antenna heading f32, course f32]`, and the fix quality in byte 38. The rest is not used. Source `0x7C`. See below. |
+| `0xD6` (214) | GPS/IMU data | variable (≥39 used) | `[longitude f64, latitude f64, dual-antenna heading f32 (not used), course f32]`, and the fix quality in byte 38. The rest is not used. Source `0x7C`. See below. |
 | `0xE5` (229) | Section states (64 sections) | 8 | Bitfield: bit `8·j + i` of byte `j` is section `(8j + i)` ON/OFF |
 | `0xF1` (241) | Section control mode | 1 | `[mode]` where `1` = enabled, `0` = disabled |
 | `0xF2` (242) | Process data | 6 or 7 | `[DDI_lo, DDI_hi, val0, val1, val2, val3]` — DDI is little-endian `uint16`; value is little-endian `int32`. Rate setpoints add `[channel]` (see below) |
@@ -113,7 +113,14 @@ It is the antenna position, corrected for roll and the antenna's sideways offset
 
 The TC uses the same rule for every sender: the corrected position from `0x64` while it arrives, else the receiver's own from `0xD6`, else none. Each is kept for 2 s. The log says which one is in use. By default AOG with AgIO gives `0x64`, and AgOpenWeb gives `0xD6`.
 
-AOG's simulator sends `0x64` too, and nothing in the message says it is simulated.
+The TC sends it to the bus as NMEA 2000 position (PGN 129025 and 129029, see §5.2) while all of these are true:
+
+- `nmeaSendEnabled` is on and the TC's Tractor ECU runs
+- there is a valid position
+- the last fix quality from `0xD6` is not `0`. When `0xD6` doesn't arrive, the position goes out with quality `1`
+- no other device on the bus sent PGN 129025 or 129029 in the last 5 s; the TC also listens for 5 s before it starts
+
+AOG's simulator sends `0x64` too, and nothing in the message says it is simulated. A simulated position goes out like a real one.
 
 #### `0xD6` — GPS/IMU data
 
@@ -121,7 +128,7 @@ Built by AgIO's NMEA parser from the GPS receiver's NMEA sentences (serial and U
 
 AgIO always sends it to AOG over loopback, but only sends it to the module network on 8888 when the AgIO profile setting `setUDP_isSendNMEAToUDP` is on. That setting defaults to off and has had no UI since Feb 2024, so on a default AgIO install the TC never receives `0xD6`. This is tracked upstream in [AgOpenGPS#1231](https://github.com/AgOpenGPS-Official/AgOpenGPS/issues/1231). AgOpenWeb always sends it to the TC.
 
-Its position is the antenna position as the receiver gave it, without roll or antenna offset correction. The TC uses it only while no `0x64` arrives, and not when the fix quality is `0`. The heading is the dual-antenna one, or the course over ground without it.
+Its position is the antenna position as the receiver gave it, without roll or antenna offset correction. The TC uses it only while no `0x64` arrives, and not when the fix quality is `0`. The course is the receiver's course over ground. The dual-antenna heading is not used: it has no correction for how the antennas are mounted, AgOpenGPS and AgOpenWeb add that later. Without a course the TC has no heading.
 
 Byte 38 is the fix-quality code (`0`=invalid, `1`=GPS, `2`=DGPS, `3`=PPS, `4`=RTK Fixed, `5`=RTK Float, `6`=Estimated, `7`=Manual, `8`=Simulated — the NMEA 2000 GNSS Method values DDI 514 uses). Values `0`–`8` are forwarded unchanged to implements as DDI 514 (GNSSQuality) — see §5.2.
 
@@ -372,11 +379,11 @@ Messages the TC currently emits:
 |---|---|---|---|
 | `Implement: <name> (<n> sections, <w> m)` | Info | 5 | An implement with sections registers. The `, <w> m` clause is omitted when the DDOP has no usable geometry. |
 | `Implement lost: <name>` | Alert | 10 | A previously seen implement disappears from the client list. |
-| `TC address conflict: preferred address in use` | Alert | 20 | Another control function claiming `NAME::Function::TaskController` holds address `0xF7`. Re-sent every 15 s while true. |
-| `TC address conflict resolved` | Info | 5 | The above clears. |
+| `TC number <n> is also used by maker <code> at address <a>` | Alert | 20 | Another task controller on the bus has our TC number (NAME function instance + 1, ISO 11783-10). Sent once per conflict. Another TC merely holding address `0xF7` is not a conflict: ours then runs on another address. |
+| `TC number conflict resolved` | Info | 5 | The above clears. |
 | `TECU failed to claim address 240` | Alert | 10 | Once at startup, when the TECU is enabled but could not claim its fixed address. |
 
-The conflict messages surface on the operator's screen what the TC already writes to its console log; the console warning remains and keeps its own 30 s throttle.
+The conflict messages are also written to the console log, and the conflict is listed on the VT's Events page while it lasts.
 
 #### `0xF0` — Section heartbeat / state
 
@@ -412,6 +419,8 @@ The TC reads `settings.json` from a per-user config directory:
     "aogHeartbeatEnabled": true,
     "vtEnabled": true,
     "tcVersion": 3,
+    "tcNumber": 1,
+    "tecuNumber": 0,
     "languageCode": "en",
     "countryCode": "US",
     "languageFormats": [80, 3, 0, 0]
@@ -421,11 +430,15 @@ The TC reads `settings.json` from a per-user config directory:
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `subnet` | `int[3]` | `[192, 168, 5]` | First three octets of the LAN AgIO/AgValonia lives on. Used for NIC selection and broadcast destination. |
-| `tecuEnabled` | `bool` | `true` | If `true`, the TC also impersonates a Tractor ECU on the CAN bus (claims address 240, broadcasts Speed Messages/NMEA2000, announces Class 1 BasicTractorECUServer). Set `false` when the tractor already has a TECU. |
-| `nmeaSendEnabled` | `bool` | `true` | Enable cyclic NMEA2000 COG/SOG transmission. Requires `tecuEnabled`; the VT disables this control when no TECU interface exists. |
+| `tecuEnabled` | `bool` | `true` | `true`: the TC is the tractor's Tractor ECU, the primary at address 240 (Speed Messages, NMEA2000, Class 1 BasicTractorECUServer), stepping down if the tractor has one after all. `false`: for tractors with their own TECU; the TC's TECU is a secondary that only adds what the tractor's lacks, and everything when there is none. See §5.7. |
+| `nmeaSendEnabled` | `bool` | `true` | Enable cyclic NMEA2000 position and COG/SOG transmission (not while another Tractor ECU sends it, §5.7). The VT disables this control when no TECU interface exists. |
 | `aogHeartbeatEnabled` | `bool` | `true` | Send `0xF0` heartbeat to AgIO/AgValonia every 100 ms even with no implement. Disable for AOG < v6.8.2 beta 5. |
 | `vtEnabled` | `bool` | `true` | Register the Virtual Terminal client and display the TC UI when a VT is present. |
 | `tcVersion` | `integer` | `3` | Task Controller version code (`0`=DIS, `1`=FDIS.1, `2`=First Edition, `3`=Second Edition Draft, `4`=Second Published Edition). |
+| `tcNumber` | `integer` | `1` | Task Controller number, `1`–`32` (ISO 11783-10: the TC NAME's function instance + 1). Set `2` or higher when the tractor already has a TC, so implements can tell the two apart; the TC then asks for CAN address 210 instead of 247, which it could lose to that TC. `0` uses the number of the last start, or the first one no other TC on the bus has when that is taken, which adds about 1.4 s to startup. When a TC with our number comes on the bus later, another number is saved for the next start. Can also be set on the Settings page on the VT. Takes effect after restart. |
+| `lastAutomaticTcNumber` | `integer` | `0` | Written by the program: the number `tcNumber` `0` tries first at the next start. `0`: none yet. |
+| `tecuNumber` | `integer` | `0` | Tractor ECU number, `1`–`32` (the TECU NAME's function instance + 1). `0` picks it from `tecuEnabled` and the other Tractor ECUs on the bus. `1` is the primary, `2` or higher a secondary that only adds what lower-numbered Tractor ECUs lack; `tecuEnabled` then no longer matters. A number another Tractor ECU has already falls back to automatic. Can also be set on the Settings page on the VT. Takes effect after restart. |
+| `tcAddresses` | `object` | `{}` | Written by the program: the CAN address the TC last had with each TC number, which it claims first at the next start. Without one, TC number 1 asks for 247 and the others for 210. Some VTs reject our pages when the address of a TC number changes; another `tcNumber` helps then. |
 | `languageCode` | `string` | `"en"` | Two-character language code advertised through the ISOBUS language interface. |
 | `countryCode` | `string` | `"US"` | Two-character country code advertised through the ISOBUS language interface. Empty = not specified. |
 | `languageFormats` | `int[4]` | `[80, 3, 0, 0]` | Bytes 3 to 6 of the Language Command: decimal symbol and time format, date format, units. |
@@ -489,8 +502,9 @@ AOG-TaskController [options]
 |---|---|---|
 | `--help` | — | Print usage and exit. |
 | `--version` | — | Print git-describe version (with `-dirty` suffix on a dirty tree) and exit. |
-| `--can_adapter=<name>` | none | CAN driver. One of: `peak-pcan`, `innomaker-usb2can`, `rusoku-toucan`, `sys-tec-usb2can`, `candlelight` (alias `gs_usb`; candleLight/gs_usb firmware over WinUSB) (all Windows), `kvaser` (Kvaser interfaces through CANlib, needs the Kvaser driver, Windows), `socketcan` (Linux), `proemion` (Proemion CANlink WiFi-CAN devices over TCP, Windows and Linux; the TC keeps trying for 60 s when it can't be reached at the start). **Required** — the TC will not start without a driver. |
-| `--can_channel=<id>` | — | Driver-specific channel. Numeric (`1`, `2`, ...) for Windows USB adapters (for `candlelight`, which adapter when several are plugged in; empty = `1`; for `kvaser`, `1` = CANlib channel 0); interface name (`can0`, `vcan0`) for SocketCAN; `<ip-or-host>[:port]` for `proemion` (port defaults to 30000). |
+| `--can_adapter=<name>` | none | CAN driver. One of: `peak-pcan`, `innomaker-usb2can`, `rusoku-toucan`, `sys-tec-usb2can`, `candlelight` (alias `gs_usb`; candleLight/gs_usb firmware over WinUSB) (all Windows), `kvaser` (Kvaser interfaces through CANlib, needs the Kvaser driver, Windows), `socketcan` (Linux), `proemion` (Proemion CANlink WiFi-CAN devices over TCP, Windows and Linux; the TC keeps trying for 60 s when it can't be reached at the start), `isobridge` (Teensy ISOBridge over UDP, see [ISOBRIDGE_TESTING.md](ISOBRIDGE_TESTING.md)). **Required** — the TC will not start without a driver. |
+| `--can_channel=<id>` | — | Driver-specific channel. Numeric (`1`, `2`, ...) for Windows USB adapters (for `candlelight`, which adapter when several are plugged in; empty = `1`; for `kvaser`, `1` = CANlib channel 0); interface name (`can0`, `vcan0`) for SocketCAN; `<ip-or-host>[:port]` for `proemion` (port defaults to 30000); the Teensy's IPv4 address for `isobridge`. |
+| `--tecu_enabled=<true\|false>` | — | Saves the `tecuEnabled` setting (§5.7) before the start, as from the VT. |
 | `--log_level=<lvl>` | — | One of `debug`, `info`, `warning`, `error`, `critical`. Filters AgIsoStack log output. |
 | `--log2file` | off | Also write all output to `<config>/logs/AOG-TaskController_YYYY-M-D_H-M.log`. |
 
@@ -506,8 +520,8 @@ Two control functions, both claiming addresses via standard J1939-81 address cla
 
 | CF | NAME function | Address | Notes |
 |---|---|---|---|
-| Task Controller | `TaskController` (function code 61) | Preferred `247` (ISO 11783-10 MappingComputer). Walks if claimed. | Always present. |
-| Tractor ECU | `TractorECU` (function code 132) | Fixed `240` (non-arbitrary-address-capable per ISO 11783-9). | Only present if `tecuEnabled: true`. |
+| Task Controller | `TaskController` (function code 61) | Its last address with this TC number, at first `247` for TC number 1 (ISO 11783-10 MappingComputer) and `210` for the others. Walks if claimed, and keeps the new address (ISO 11783-5). | Always present. |
+| Tractor ECU | `TractorECU` (function code 134) | `240` as the primary; an arbitrary address (preferred `128`) as a secondary, see §5.7. | Primary with `tecuEnabled: true`, secondary with `false`. |
 
 Common NAME fields: Industry Group `2` (Agricultural), Device Class `0`, Manufacturer Code `1407`, Identity `20`. Override these in `app.cpp` if you fork.
 
@@ -517,16 +531,21 @@ Common NAME fields: Industry Group `2` (Agricultural), Device Class `0`, Manufac
 |---|---|---|---|
 | `0xCB00` (Process Data) | 2 s, and when the status changes | TC | ISO 11783-10 B.8.1 Task Controller Status, sent by the stack's TC server. Status byte bit 1 = task totals active. |
 | `0x1F903` (NMEA2000 XTE) | 1 Hz | TC | Cross-track error, derived from AOG's guidance-line deviation PGN. Starts with the first deviation AOG sends. Without a distance to the line, or when AOG disconnects, Navigation Terminated is `1` and the error is `0x7FFFFFFF` (not available). |
-| `0xFEE8` (PGN 65256 Speed/Direction) | 100 ms | TECU | Ground/Wheel/Machine-selected speed + machine direction, J1939 format. Only when TECU enabled. |
+| `0xFEE8` (PGN 65256 Speed/Direction) | 100 ms | TECU | Ground/Wheel/Machine-selected speed + machine direction, J1939 format. Only when TECU enabled, and not while another Tractor ECU sends it (§5.7). |
+| `0xFE48`, `0xFE49`, `0xF022` (PGN 65096, 65097, 61474) | 100 ms | TECU | Wheel-based speed, ground-based speed, machine selected speed (with distance and direction). As a secondary, only those no other Tractor ECU provides (§5.7). |
 | `0xFC8E` (Control Function Functionalities) | On request | TC | Announces TaskControllerBasicServer (v1), TaskControllerSectionControlServer (v1, 1 boom / 64 sections) and functionality 27, the Task Controller TRACK server (v1). See §5.4.2. |
-| `0xFC8E` (Control Function Functionalities) | On request | TECU | Announces Class 1 BasicTractorECUServer (no options). |
+| `0xFC8E` (Control Function Functionalities) | On request | TECU | Announces Class 1 BasicTractorECUServer, with the navigation option (Class 1N) while the position goes out. |
 | `0xFDC5` (ECU Identification), `0xFEDA` (Software Identification), `0xFC8D` (Product Identification), `0xFD32` (Diagnostic Protocol Identification), `0xFD42` (Compliance Certification) | On request | TC, TECU | Part number and product code `AOG-TC`, maker and brand `AgOpenGPS`, model `Task Controller` or `Tractor ECU`, software `AOG-TC <version> (<git hash>)`. The certification says not available: we have none. |
-| `0xFE09` (PGN 65033 Tractor Facilities) | Power-up + on request | TECU | 8-byte facility bitmask advertising which PGNs the TECU actually broadcasts. See §5.6. |
-| NMEA2000 COG/SOG | Periodic | TECU | Optional course/speed over ground. |
+| `0xFE09` (PGN 65033 Tractor Facilities) | Power-up + on request, and when it changes | TECU | 8-byte facility bitmask advertising which PGNs the TECU actually broadcasts. See §5.6. |
+| `0xFEE6` (PGN 65254 Time/Date) | On request only (ISO 11783-7 B.1) | TECU | UTC from the PC clock plus the local offset, including daylight saving time. A secondary TECU leaves requests to a Tractor ECU that provides it. |
+| `0x1F802` (129026, NMEA2000 COG/SOG) | 250 ms | TECU | Speed over ground, and the course: the heading that came with the position, turned round in reverse unless it is a course already (§2.5). Without a heading the course is not available. Not while another Tractor ECU sends it (§5.7). |
+| `0x1F801` (129025, NMEA2000 position, rapid update) | 100 ms | TECU | The position from `0x64`, or from `0xD6` without it, about 1 cm resolution. Conditions in §2.5, `0x64`. |
+| `0x1F805` (129029, NMEA2000 GNSS position data) | 1 s | TECU | The same position in full resolution, with the fix quality (`1` when AgIO doesn't forward `0xD6`) and the PC's UTC time. Altitude, satellites and DOP are not available. |
 | GNSS Quality (DDI 514, via `0xCB00` Process Data) | 250 ms | TC | GPS fix quality from AgIO (PGN `0xD6`, see §2.5), sent to each client whose DDOP declares DDI 514 as settable. Falls back to `1` if `0xD6` has never arrived, and to `0` once it stops arriving (see §2.5). |
 | Guidance track data (DDI 507-513, via `0xCB00` Process Data) | 250 ms, while AOG has a valid track | TC | Track number, adjacent tracks, reference line, swath width and line deviation from AOG's PGN `0xF4`/`0xF2`, sent to each client whose DDOP declares them as settable. See §5.4.1. |
 | Track control level and state (DDI 506, 515, via `0xCB00` Process Data) | Level whenever the implement's DDI 505 changes the answer; state together with DDI 160 | TC | The track control level the TC picked, then the on/off state — only to clients that completed the negotiation. See §5.4.2. |
 | Task totals (via `0xCB00` Process Data) | While a field is open: once a minute, at its start and after its end | TC | Requests each total with the Total trigger method, and on a resume sets the settable ones to their stored values. See `0xF3`. |
+| `0xEA00` (Request) | Up to twice per item, once per device and run | TC | Asks every other TC and Tractor ECU for its functionalities (`0xFC8E`), product (`0xFC8D`), software (`0xFEDA`) and ECU (`0xFDC5`) identification and compliance certification (`0xFD42`), a Tractor ECU also for its facilities (`0xFE09`). The answers, and whether another TC sends TC Status, only go to the log, tagged `[Bus ID]`. |
 
 The TC also receives all ISOBUS Process Data (PGN 0xCB00) and Section Control commands from connected implements.
 
@@ -571,9 +590,9 @@ On request, PGN 64654 (Control Function Functionalities, source = the TC's own a
 
 For each client whose DDOP declares DDI 505 and 506 the TC negotiates a level:
 
-1. The implement reports DDI 505 (`SupportedTrackControlLevels`) as a **bitmask** (bit 0 = Level 1, bit 1 = Level 2, bit 2 = Level 3).
+1. The implement reports DDI 505 (`SupportedTrackControlLevels`) as a **bitmask** (bit 0 = Level 1, bit 1 = Level 2, bit 2 = Level 3). A DDI 505 property (DPT) in the DDOP counts as the first report; a value the implement sends later replaces it.
 2. The TC writes DDI 506 (`SetpointTrackControlLevel`) back as an **enum** (`0` = no common level, `1` = Level 1, `2` = Level 2, `3` = Level 3). Only Level 1 is implemented, so this is `1` whenever the implement supports Level 1, even if it also advertises Level 2 or 3.
-3. The implement's DDI 506 echo completes the negotiation, if it echoes `1`.
+3. The implement's DDI 506 echo completes the negotiation, if it echoes `1`. When DDI 506 has no on-change trigger in the DDOP, the TC asks for its value after writing `1`: every 500 ms until the implement answers `1`, at most 5 times.
 
 DDI 505 can change while the implement is connected. Whenever the answer it gives changes (for example the implement reports Level 1 only after a first report without it), the TC writes DDI 506 again and the negotiation stays open until the implement echoes the new level.
 
@@ -598,16 +617,16 @@ When the TECU is enabled, the TC responds to PGN 65033 requests (ISO 11783-7 B.2
 | Byte | Bit(s) | Facility | Condition |
 |---|---|---|---|
 | 1 | 8,7 | TECU class | Always `00` (Class 1). |
-| 1 | 2 | Ground-based speed (PGN 65097) | `speedMessagesInterface` exists (always true when TECU is enabled). |
-| 1 | 3 | Wheel-based speed (PGN 65096) | `speedMessagesInterface` exists (always true when TECU is enabled). |
+| 1 | 2 | Ground-based speed (PGN 65097) | The TECU sends it: always as the primary; as a secondary only if no other Tractor ECU provides it (§5.7). |
+| 1 | 3 | Wheel-based speed (PGN 65096) | Same rule. |
+| 3 | 8 | Time/date (PGN 65254) | Our TECU answers requests for it: as the primary always, as a secondary only when no lower Tractor ECU advertises or sends it. |
 | 3 | 7,6 | Ground-based distance + direction | Same as ground-based speed. |
 | 3 | 5,4 | Wheel-based distance + direction | Same as wheel-based speed. |
-| 5 | 3 | Selected speed (Machine Selected Speed, PGN 61474) | `speedMessagesInterface` is sending Machine Selected Speed (always true when TECU is enabled). |
+| 5 | 3 | Selected speed (machine selected speed, PGN 61474) | Same rule. |
 
 **Facilities NOT advertised (bits always 0):**
 
 - Engine speed — no engine CAN access.
-- Time/date (PGN 65254) — the TC does not broadcast it.
 - Power management — no key switch or power timer signals.
 - Hitch position / in-work / draft — the hydraulic lift output is a command we issue, not measured feedback; implements would trust it for work-state logic.
 - PTO shaft speed / engagement — no PTO sensor.
@@ -615,13 +634,23 @@ When the TECU is enabled, the TC responds to PGN 65033 requests (ISO 11783-7 B.2
 - Language command storage (PGN 65039) — not broadcast by the TECU.
 - Auxiliary valve commands / status — no valve interface.
 - Selected speed control — the TECU does not accept Machine Selected Speed Command (PGN 64835).
-- Navigation position data / high-output position — NMEA 2000 position PGNs are not forwarded over Fast Packet.
 - Front hitch / PTO — no front hitch or PTO sensors.
 - All reserved bits (byte 2 bits 2–1, byte 4 bits 3–1, byte 5 bit 5, byte 7, byte 8 including the reserved-bit indicator at bit 1).
 
-**Default payload** (TECU enabled, speed broadcasts active): `[0x06, 0x00, 0x78, 0x00, 0x04, 0x00, 0x00, 0x00]`. The message is sent at priority 3 (ISO 11783-7 B.24.3 default).
+**Default payload** (TECU enabled as the primary): `[0x06, 0x00, 0xF8, 0x00, 0x04, 0x00, 0x00, 0x00]`. While the position goes out (PGN 129025 and 129029), byte 5 is `0xC4`; the message is sent again when that starts or stops. The message is sent at priority 3 (ISO 11783-7 B.24.3 default).
 
 **PGN 65032 (Required Tractor Facilities):** When an implement broadcasts what it needs, the TC logs the request at debug level and answers with one PGN 65033 (ISO 11783-9, 4.4.2.1). Requests from several implements within 250 ms share one answer. The response is not modified based on the implement's requirements — a facility bit is set to 1 only when backed by a live broadcast.
+
+### 5.7 Sharing the bus with a tractor's Tractor ECU
+
+ISO 11783-9:2012 §4.4.2.1 allows several Tractor ECUs on the implement bus. The one with function instance 0 is the primary; one with a higher instance "shall not provide any messages which are provided by a Tractor ECU with a lower function instance", requests PGN 65033 from those, and sets only the facility bits they lack (the standard's example is a display adding ground-based speed from GNSS to a tractor without radar).
+
+- **`tecuEnabled` picks the role.** `true`: AOG is the tractor's TECU. At startup the TC's own address claim makes every control function on the bus announce itself; if no other Tractor ECU (function code 134) is there, our TECU claims `240` as the primary (function instance 0) and sends everything in §5.2, otherwise it starts as a secondary. `false` ("the tractor has its own TECU"): always a secondary at an arbitrary address, with a function instance above every Tractor ECU on the bus. With no other Tractor ECU there, every message is a gap and it sends them all; once the tractor's appears, it cuts back to what that one lacks.
+- **`tecuNumber` overrides that.** With a number set (1–32, function instance + 1), `1` is the primary and anything higher a secondary with that number, whatever `tecuEnabled` says. If another Tractor ECU has the number already, it is picked automatically as above.
+- **Never taking `240` from a tractor:** our TECU NAME is arbitrary-address-capable in both roles. That is the most significant NAME bit, so in an address claim contest for `240` our primary loses to a fixed-address Tractor ECU and moves elsewhere, instead of knocking the tractor's ECU off the bus.
+- **Stepping down at runtime** (`tecuEnabled: true`): once a second the TC checks for other Tractor ECUs. If another one with function instance 0 appears while ours is the primary, or ours lost `240`, our TECU is rebuilt as a secondary above every Tractor ECU's function instance. Another secondary appearing is no reason to step down. The operator sees a hardware message ("Tractor ECU found: AOG adds only missing data").
+- **What a secondary sends:** nothing until the other Tractor ECUs have answered PGN 65033 (and at least 1 s has passed) or 2.5 s have passed. Then each of ground-based speed, wheel-based speed, machine selected speed, J1939 vehicle direction/speed and NMEA 2000 COG/SOG is sent only if no Tractor ECU with a lower function instance advertises it in PGN 65033 *and* none has sent it in the last 3 s. Answering requests for time/date follows the same rule, except that a lower Tractor ECU that has sent time/date counts as providing it until it leaves the bus: it may only send it when asked, so no time window would do. Time/date is advertised only while it can be answered (request handler registered, PC clock between 1985 and 2235). Only lower instances count, so two secondaries never wait on each other. Its PGN 65033 advertises exactly what it sends, and is re-sent when that changes.
+- A secondary does not step back up to primary if the tractor's Tractor ECU leaves; it then sends everything, still as a secondary.
 
 ---
 

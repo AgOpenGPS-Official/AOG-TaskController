@@ -125,6 +125,8 @@ The TC reads `settings.json` from `$XDG_CONFIG_HOME/AOG-TaskController/` (typica
     "aogHeartbeatEnabled": true,
     "vtEnabled": true,
     "tcVersion": 3,
+    "tcNumber": 1,
+    "tecuNumber": 0,
     "languageCode": "en",
     "countryCode": "US",
     "languageFormats": [80, 3, 0, 0]
@@ -134,11 +136,15 @@ The TC reads `settings.json` from `$XDG_CONFIG_HOME/AOG-TaskController/` (typica
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `subnet` | `int[3]` | `[192, 168, 5]` | First three octets of the LAN the AgIO/AgValonia host lives on. TC accepts AOG packets only from loopback or from this /24, and broadcasts to its `.255`. AgIO can override it at runtime via the subnet-detection PGN. |
-| `tecuEnabled` | `bool` | `true` | Whether the TC also impersonates a Tractor ECU on the bus (Speed Messages, NMEA2000 COG/SOG, BasicTractorECUServer announce). Set `false` if the tractor already has a TECU on the harness. |
-| `nmeaSendEnabled` | `bool` | `true` | Whether the TECU sends cyclic NMEA2000 COG/SOG messages. Has no effect when `tecuEnabled` is `false`. |
+| `tecuEnabled` | `bool` | `true` | `true`: the TC is the tractor's Tractor ECU (address 240), and steps back if the tractor turns out to have one. `false`: use when the tractor already has a TECU; the TC then only adds what it lacks. See PROTOCOL.md §5.7. Takes effect after restart. |
+| `nmeaSendEnabled` | `bool` | `true` | Whether the TECU sends cyclic NMEA2000 position and COG/SOG messages. As a secondary Tractor ECU, only while no other one sends them. |
 | `aogHeartbeatEnabled` | `bool` | `true` | Whether the TC sends a 100 ms heartbeat UDP packet to AgIO/AgValonia even when no implement is connected. **Set to `false` if pairing with AgOpenGPS pre-v6.8.2 beta 5** — older AOG versions choke on the heartbeat. |
 | `vtEnabled` | `bool` | `true` | Whether the TC registers its Virtual Terminal UI. |
 | `tcVersion` | `integer` | `3` | Task Controller version code (`0`–`4`); `3` selects Second Edition Draft. |
+| `tcNumber` | `integer` | `1` | Task Controller number, `1`–`32` (ISO 11783-10: the TC NAME's function instance + 1). Set `2` or higher when the tractor already has a TC, so implements can tell the two apart; the TC then asks for CAN address 210 instead of 247, which it could lose to that TC. `0` uses the number of the last start, or the first one no other TC on the bus has when that is taken, which adds about 1.4 s to startup. When a TC with our number comes on the bus later, another number is saved for the next start. Can also be set on the Settings page on the VT. Takes effect after restart. |
+| `lastAutomaticTcNumber` | `integer` | `0` | Written by the program: the number `tcNumber` `0` tries first at the next start. `0`: none yet. |
+| `tecuNumber` | `integer` | `0` | Tractor ECU number, `1`–`32` (the TECU NAME's function instance + 1). `0` picks it from `tecuEnabled` and the other Tractor ECUs on the bus. `1` is the primary, `2` or higher a secondary that only adds what lower-numbered Tractor ECUs lack; `tecuEnabled` then no longer matters. A number another Tractor ECU has already falls back to automatic. Can also be set on the Settings page on the VT. Takes effect after restart. |
+| `tcAddresses` | `object` | `{}` | Written by the program: the CAN address the TC last had with each TC number, which it claims first at the next start. Without one, TC number 1 asks for 247 and the others for 210. Some VTs reject our pages when the address of a TC number changes; another `tcNumber` helps then. |
 | `languageCode` | `string` | `"en"` | Two-character ISOBUS language code. |
 | `countryCode` | `string` | `"US"` | Two-character ISOBUS country code. Empty = not specified. |
 | `languageFormats` | `int[4]` | `[80, 3, 0, 0]` | Bytes 3 to 6 of the Language Command: decimal symbol and time format, date format, units. |
@@ -216,8 +222,8 @@ Something else is already on UDP 8888. The TC sets `SO_REUSEADDR` so two TCs on 
 **TC claims address 247 instead of the preferred 233**
 The address-claim arbitration walked up because either (a) the bus is empty and AgIsoStack's fallback range was used, or (b) something else has the preferred address. Look for an address-claim NACK in `--log_level=debug` output.
 
-**TECU collisions**
-If the tractor's factory TECU is on the bus, set `tecuEnabled: false` to avoid duplicate Speed Messages and NMEA2000 broadcasts. The TC will log `[Info] Tractor ECU disabled in settings...` at startup.
+**Tractors with their own Tractor ECU**
+No setting is needed: the TC finds the tractor's Tractor ECU and becomes a secondary one that only sends what the tractor's lacks. Set `tecuEnabled: false` if the tractor's Tractor ECU can start later than the TC, so ours never claims address 240. The log shows `Claiming an address as the secondary Tractor ECU` at startup.
 
 **VT is detected but the UI never appears**
 The VT pool is embedded in the executable, so no external `.iop` file or service working directory is required. The pool scales from a 480-pixel data mask and 80-pixel softkey designator, and it uses six virtual navigation softkeys. Check the logged screen/softkey dimensions and softkey counts; a terminal with fewer than six physical keys must support paging. If the client remains disconnected for 30 seconds, the TC emits a detailed warning. Clear the VT's stored/cached object pools, then restart the TC and VT before retrying.

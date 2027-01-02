@@ -86,14 +86,18 @@ AOG-TaskController reads its configuration from a `settings.json` file located i
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `subnet` | `int[3]` | `[192, 168, 5]` | LAN prefix used to select the AOG-facing NIC and broadcast address. |
-| `tecuEnabled` | `bool` | `true` | Enables the internal Tractor ECU. Disable it when the tractor already has a TECU. A change made from the VT takes effect after restart. |
-| `nmeaSendEnabled` | `bool` | `true` | Enables cyclic NMEA2000 COG/SOG transmission. Requires `tecuEnabled`. |
+| `tecuEnabled` | `bool` | `true` | `true`: AOG is the tractor's Tractor ECU (address 240), and steps back if the tractor turns out to have one. `false`: use when the tractor already has a TECU; AOG then only adds what it lacks, such as ground-based speed from GNSS (ISO 11783-9 §4.4.2.1). A change made from the VT takes effect after restart. |
+| `nmeaSendEnabled` | `bool` | `true` | Enables cyclic NMEA2000 position and COG/SOG transmission (not while the tractor's TECU sends it). |
 | `aogHeartbeatEnabled` | `bool` | `true` | Sends the 100 ms zero-section heartbeat when no implement is connected. Disable for AgOpenGPS versions before v6.8.2 beta 5. |
 | `vtEnabled` | `bool` | `true` | Enables the ISOBUS Virtual Terminal UI. |
 | `sectionControlOnConnect` | `bool` | `true` | Switches section control on 2 s after an implement connects, as if AOG's SC button was pressed. |
 | `sectionControlOnFieldOpen` | `bool` | `true` | Switches section control on when AOG opens a field (a new field name, PGN 0xF3; with AOG versions that do not send the field name, section states, PGN 229, starting after a gap of more than 2 s), as if AOG's SC button was pressed. |
 | `announceTcGeo` | `bool` | `false` | Announces TC-GEO without position-based control (TC version option bit 1, and TC-GEO in PGN 64654, no polygon maps): the TC sends the rate setpoints from RateController. Some implements only take rates from a TC that announces it. Takes effect after restart. |
 | `tcVersion` | `integer` | `3` | Task Controller version code, from `0` through `4`; `3` is Second Edition Draft. |
+| `tcNumber` | `integer` | `1` | Task Controller number, `1`–`32` (ISO 11783-10: the TC NAME's function instance + 1). Set `2` or higher when the tractor already has a TC, so implements can tell the two apart; the TC then asks for CAN address 210 instead of 247, which it could lose to that TC. `0` uses the number of the last start, or the first one no other TC on the bus has when that is taken, which adds about 1.4 s to startup. When a TC with our number comes on the bus later, another number is saved for the next start. Can also be set on the Settings page on the VT. Takes effect after restart. |
+| `lastAutomaticTcNumber` | `integer` | `0` | Written by the program: the number `tcNumber` `0` tries first at the next start. `0`: none yet. |
+| `tecuNumber` | `integer` | `0` | Tractor ECU number, `1`–`32` (the TECU NAME's function instance + 1). `0` picks it from `tecuEnabled` and the other Tractor ECUs on the bus. `1` is the primary, `2` or higher a secondary that only adds what lower-numbered Tractor ECUs lack; `tecuEnabled` then no longer matters. A number another Tractor ECU has already falls back to automatic. Can also be set on the Settings page on the VT. Takes effect after restart. |
+| `tcAddresses` | `object` | `{}` | Written by the program: the CAN address the TC last had with each TC number, which it claims first at the next start. Without one, TC number 1 asks for 247 and the others for 210. Some VTs reject our pages when the address of a TC number changes; another `tcNumber` helps then. |
 | `languageCode` | `string` | `"en"` | Two-character language code advertised on ISOBUS. |
 | `countryCode` | `string` | `"US"` | Two-character country code advertised on ISOBUS. Empty = not specified. |
 | `languageFormats` | `int[4]` | `[80, 3, 0, 0]` | Bytes 3 to 6 of the Language Command: decimal symbol and time format, date format, units. |
@@ -110,6 +114,8 @@ AOG-TaskController reads its configuration from a `settings.json` file located i
   "aogHeartbeatEnabled": true,
   "vtEnabled": true,
   "tcVersion": 3,
+  "tcNumber": 1,
+  "tecuNumber": 0,
   "languageCode": "en",
   "countryCode": "US",
   "languageFormats": [80, 3, 0, 0]

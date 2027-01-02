@@ -49,10 +49,29 @@ endfunction()
 
 aog_tc_add_test(aog_packet_parser_tests SOURCES aog_packet_parser_tests.cpp)
 
+aog_tc_add_test(tc_number_conflict_tests SOURCES tc_number_conflict_tests.cpp
+                LIBRARIES ${STACK_LIBS})
 aog_tc_add_test(aog_position_tests SOURCES aog_position_tests.cpp
                 ${AOG_TC_ROOT}/src/aog_position.cpp)
 
 aog_tc_add_test(distance_counter_tests SOURCES distance_counter_tests.cpp)
+
+aog_tc_add_test(
+  tc_address_settings_tests
+  SOURCES
+  tc_address_settings_tests.cpp
+  ${AOG_TC_ROOT}/src/settings.cpp
+  ${AOG_TC_ROOT}/src/config_file.cpp
+  ${AOG_TC_ROOT}/src/async_log.cpp
+  LIBRARIES
+  Threads::Threads
+  nlohmann_json::nlohmann_json
+  DEFINITIONS
+  PROJECT_VERSION="${PROJECT_VERSION}"
+  PROJECT_NAME="${PROJECT_NAME}")
+
+aog_tc_add_test(tc_number_choice_tests SOURCES tc_number_choice_tests.cpp
+                LIBRARIES ${STACK_LIBS})
 
 aog_tc_add_test(
   guidance_track_tests
@@ -166,11 +185,51 @@ aog_tc_add_test(
   ${STACK_LIBS}
   isobus::HardwareIntegration)
 
+aog_tc_add_test(
+  bus_identity_tests
+  SOURCES
+  bus_identity_tests.cpp
+  timer_resolution.cpp
+  ${AOG_TC_ROOT}/src/bus_identity.cpp
+  ${AOG_TC_ROOT}/src/tractor_facilities.cpp
+  LIBRARIES
+  ${STACK_LIBS}
+  isobus::HardwareIntegration
+  Threads::Threads)
+if(WIN32)
+  target_link_libraries(bus_identity_tests PRIVATE winmm)
+endif()
+
+# Sharing the bus with other Tractor ECUs (ISO 11783-9 4.4.2.1)
+aog_tc_add_test(
+  tecu_coexistence_tests
+  SOURCES
+  tecu_coexistence_tests.cpp
+  ${AOG_TC_ROOT}/src/tecu_coexistence.cpp
+  ${AOG_TC_ROOT}/src/tractor_facilities.cpp
+  LIBRARIES
+  ${STACK_LIBS}
+  isobus::HardwareIntegration)
+
+aog_tc_add_test(
+  nmea2000_position_tests SOURCES nmea2000_position_tests.cpp
+  ${AOG_TC_ROOT}/src/nmea2000_position.cpp LIBRARIES ${STACK_LIBS})
+
 # The VT text capacities come from the pool header.
 aog_tc_add_test(
   ui_status_tests
   SOURCES
   ui_status_tests.cpp
+  ${AOG_TC_ROOT}/vt/src/ui_status.cpp
+  INCLUDES
+  ${AOG_TC_ROOT}/vt/include
+  ${AOG_TC_ROOT}/vt/pool)
+
+aog_tc_add_test(
+  device_details_tests
+  SOURCES
+  device_details_tests.cpp
+  ${AOG_TC_ROOT}/vt/src/device_details.cpp
   ${AOG_TC_ROOT}/vt/src/ui_status.cpp
   INCLUDES
   ${AOG_TC_ROOT}/vt/include

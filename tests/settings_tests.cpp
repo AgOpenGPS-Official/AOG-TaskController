@@ -152,3 +152,16 @@ TEST_F(SettingsFile, BadLanguageValuesFallBackOneByOne)
 	EXPECT_EQ("de", settings.get_language_code());
 	EXPECT_EQ(defaults.get_language_formats(), settings.get_language_formats());
 }
+
+TEST_F(SettingsFile, TcNumberIsLoadedAndFallsBack)
+{
+	write(R"({"tcNumber": 5})");
+	Settings settings;
+	EXPECT_TRUE(settings.load(path));
+	EXPECT_EQ(5, settings.get_tc_number());
+
+	write(R"({"tcNumber": "five", "tcVersion": 2})");
+	EXPECT_TRUE(settings.load(path));
+	EXPECT_EQ(1, settings.get_tc_number());
+	EXPECT_EQ(2, settings.get_tc_version());
+}

@@ -75,6 +75,8 @@ def boolean(i, w, font, value):
     ref(font); return h(i,7) + struct.pack('<BHHHBBB', LIGHT, w, font, NULL, value, 1, 0)
 def inum(i, w, ht, font, value, mx, scale, decimals):
     ref(font); return h(i,9) + struct.pack('<HHBHBHIIIifBBBBB', w, ht, LIGHT, font, 0, NULL, value, 0, mx, 0, scale, decimals, 0, 2, 1, 0)
+def ilist(i, w, ht, items):
+    ref(*items); return h(i,10) + struct.pack('<HHHBBBB', w, ht, NULL, 0, len(items), 1, 0) + b''.join(struct.pack('<H', k) for k in items)
 def text(i, w, ht, font, s, just, opts):
     ref(font); v = s.encode('latin-1')
     return h(i,11) + struct.pack('<HHBHBHBH', w, ht, WHITE, font, opts, NULL, just, len(v)) + v + b'\x00'
@@ -417,13 +419,16 @@ def build():
     SectionsNumber0 = out('SectionsNumber0', 24, 16, F_NUM, just=1, n=64)
     numbers = [(SectionsNumber0 + k, 16 + 75*k if k < 6 else 16, 202) for k in range(64)]
     TapButton0 = P.alloc('TapButton0', 64)
-    for k in range(64): P.add(TapButton0 + k, button(TapButton0 + k, 70, 40, WHITE, k, 0x28))
-    DeveloperTapLayer = new('DeveloperTapLayer', container, 445, 40, 1, [(TapButton0 + k, 0, 0) for k in range(64)])
+    # Button options 2-5 (transparent, no border, ...) need VT version 4; older VTs may reject the pool for them
+    # They cover the bar, so each draws its section's bar and number again. The face of a button with a border is
+    # 8 px smaller than the button: 48 high leaves room for the 40 px bar
+    for k in range(64): P.add(TapButton0 + k, button(TapButton0 + k, 70, 48, WHITE, k + 1, 0, [(section_slots[k][0], 0, 0), (SectionsNumber0 + k, 19, 12)]))
+    DeveloperTapLayer = new('DeveloperTapLayer', container, 445, 48, 1, [(TapButton0 + k, 0, 0) for k in range(64)])
     P.alloc()  # unused: was the fixed page title
     sections = ([(HEADER_BAR, 0, 0), (SectionsTitle, 12, 10), (HeaderDot, 336, 14), (HeaderStatus, 358, 12)] +
                 [(SectionsName, 16, 50), (MountDiagram, 200, 70), (SectionsBoomLine, 16, 184), (SectionsWidth, 16, 238)] + legend +
                 rows(('SectionControl', 'SectionsOn'), 294) + [(SectionsHint, 16, 408), (SectionsHidden, 16, 452)] + section_slots + numbers +
-                [(BoomRows, 16, 136), (DeveloperTapLayer, 16, 190), (ProblemBox, 16, 372)])
+                [(BoomRows, 16, 136), (DeveloperTapLayer, 16, 186), (ProblemBox, 16, 372)])
 
     EventDot0 = P.alloc('EventDot0', 8)
     for n in range(8): P.add(EventDot0 + n, ellipse(EventDot0 + n, 20, 20, FillWhite, LineSep))
@@ -448,45 +453,56 @@ def build():
     DevName0 = out('DevName0', 348, 20, F_VALUE, n=DEV_ROWS)
     DevLineA0 = out('DevLineA0', 376, 14, F_LABEL, n=DEV_ROWS)
     DevLineB0 = out('DevLineB0', 376, 14, F_LABEL, n=DEV_ROWS)
+    DevButtonGroup0 = P.alloc('DevButtonGroup0', DEV_ROWS, fixed=10900)  # Fixed, so the IDs below do not move
     # One line per gap, so the app can hide the one under the last row of a page
     DevSeparator0 = P.alloc('DevSeparator0', DEV_ROWS - 1)
     for k in range(DEV_ROWS - 1): P.add(DevSeparator0 + k, hline(DevSeparator0 + k, 448, 1, LineSep))
     for k in range(DEV_ROWS):
         y = DEV_TOP + k * DEV_ROW_H
-        devices += [(DevPicture0 + k, 16, y + 4), (DevDot0 + k, 88, y), (DevName0 + k, 116, y + 1),
+        devices += [(DevButtonGroup0 + k, 16, y), (DevDot0 + k, 88, y), (DevName0 + k, 116, y + 1),
                     (DevLineA0 + k, 88, y + 24), (DevLineB0 + k, 88, y + 40)]
         if k < DEV_ROWS - 1:
             devices.append((DevSeparator0 + k, 16, y + DEV_ROW_H - 2))
-    devices.append((label(448, 40, F_HINT, 'Give these addresses and versions\nwhen you ask for help.', 1, True), 16, DEV_TOP + DEV_ROWS * DEV_ROW_H + 4))
+    devices.append((label(448, 40, F_HINT, 'Tap a picture for all data of that device.\nIt helps when you ask for help.', 1, True), 16, DEV_TOP + DEV_ROWS * DEV_ROW_H + 4))
 
     SetScOnConnect = new('SetScOnConnect', boolean, 40, F_VALUE, 0); SetScOnField = new('SetScOnField', boolean, 40, F_VALUE, 0)
     SetTecu = new('SetTecu', boolean, 40, F_VALUE, 0); SetNmea = new('SetNmea', boolean, 40, F_VALUE, 0)
-    SetTecuDetail = out('SetTecuDetail', 392, 14, F_LABEL)
+    SetTecuDetail = out('SetTecuDetail', 296, 14, F_LABEL)
     SetAbout1 = out('SetAbout1', 448, 20, F_VALUE); SetAbout2 = out('SetAbout2', 448, 14, F_LABEL)
+    # Item 0 is automatic and item n is number n, so the list's value is the setting itself
+    number_items = [label(92, 20, F_VALUE, 'Auto' if n == 0 else str(n), 1) for n in range(33)]
+    SetTecuNumber = new('SetTecuNumber', ilist, 92, 20, number_items)
+    SetTcNumber = new('SetTcNumber', ilist, 92, 20, number_items); SetTcNumberDetail = out('SetTcNumberDetail', 296, 14, F_LABEL)
     settings = hdr('Settings'); y = 52
     def group(title):
         nonlocal y
         settings.append((label(448, 14, F_GROUP, title), 16, y)); y += 18
-    def setting(title, box, detail=None):
+    def setting(title, box, detail=None, w=392):
         nonlocal y
-        settings.extend([(label(392, 20, F_VALUE, title), 16, y + 5), (box, 424, y + 2)])
+        settings.extend([(label(w, 20, F_VALUE, title), 16, y + 5), (box, 424, y + 2)])
         if detail: settings.append((detail, 16, y + 27))
         y += 46; settings.append((SEP, 16, y - 1))
-    group('Section control')
-    setting('On when an implement connects', SetScOnConnect)
-    setting('On when AgOpenGPS opens a field', SetScOnField)
+    def number_list(box):  # An Input List has no frame of its own
+        settings.extend([(new(None, rect, 100, 32, FillWhite, LineGrey2, 0), 316, y + 6), (box, 320, y + 12)])
+    group('Task controller')
+    number_list(SetTcNumber)
+    settings.extend([(label(296, 20, F_VALUE, 'Number on the bus'), 16, y + 5), (SetTcNumberDetail, 16, y + 27)])
+    y += 46; settings.append((SEP, 16, y - 1))
+    setting('Section control on connect', SetScOnConnect, label(392, 14, F_LABEL, 'When an implement connects'))
+    setting('Section control on field', SetScOnField, label(392, 14, F_LABEL, 'When AgOpenGPS opens a field'))
     y += 8; group('Send to the implement')
-    setting('Speed (Tractor ECU)', SetTecu, SetTecuDetail)
-    setting('GPS course and speed (NMEA 2000)', SetNmea, label(392, 14, F_LABEL, 'Needs the Tractor ECU'))
+    number_list(SetTecuNumber)
+    setting('Speed (Tractor ECU)', SetTecu, SetTecuDetail, 296)
+    setting('GPS position, speed (NMEA 2000)', SetNmea, label(392, 14, F_LABEL, 'Needs the Tractor ECU'))
     y += 8; group('About')
     settings += [(SetAbout1, 16, y + 2), (SetAbout2, 16, y + 24),
-                 (out('SetHint', 448, 14, F_HINT, just=1), 16, y + 50)]
+                 (out('SetHint', 448, 14, F_HINT, just=1), 16, y + 46)]
     TestSpeed = new('TestSpeed', inum, 80, 22, F_VALUE, 0, 300, 0.1, 1)
     DeveloperGroup = new('DeveloperGroup', container, 448, 62, 1, [
         (label(448, 14, F_GROUP, 'Developer mode'), 0, 0), (label(280, 20, F_VALUE, 'Test speed'), 0, 23), (TestSpeed, 300, 20),
         (label(48, 20, F_VALUE, 'km/h'), 388, 23),
         (label(448, 14, F_LABEL, 'Hold Settings 5 s to leave.'), 0, 45)])
-    settings.append((DeveloperGroup, 16, 384))
+    settings.append((DeveloperGroup, 16, 416))
 
     AlarmText = out('AlarmText', 448, 120, F_VALUE, just=1, multi=True)
     alarm_ch = [(new(None, rect, 480, 44, FillRed, LineSep), 0, 0), (label(400, 28, F_TITLE, 'Alarm'), 12, 9),
@@ -525,7 +541,7 @@ def build():
     RateSourceButton0 = P.alloc('RateSourceButton0', 8)
     RateRow0 = P.alloc('RateRow0', 8)
     for k in range(8):
-        P.add(RateElementButton0 + k, button(RateElementButton0 + k, 160, 38, WHITE, 31 + k, 0x28, [(RateElement0 + k, 0, 4), (RateType0 + k, 0, 20)]))
+        P.add(RateElementButton0 + k, button(RateElementButton0 + k, 160, 38, WHITE, 31 + k, 0, [(RateElement0 + k, 0, 4), (RateType0 + k, 0, 20)]))
         P.add(RateSourceButton0 + k, button(RateSourceButton0 + k, 144, 34, LIGHT, 20 + k, 0, [(RateSource0 + k, 0, 6)]))
         P.add(RateRow0 + k, container(RateRow0 + k, 448, 40, 1, [(RateElementButton0 + k, 0, 1),
                                                                   (RateSourceButton0 + k, 160, 2), (RateNow0 + k, 312, 5), (SEP, 0, 39)]))
@@ -612,6 +628,29 @@ def build():
     new('MaskTaskList', mask, WHITE, 4000, taskList, fixed=1007)
     assert P.nxt <= 10800, P.nxt  # Taken from there on by other pages
 
+    # The picture in a device row is a button; the container hides it on an empty row
+    P.nxt = 10900 + DEV_ROWS
+    DevButton0 = P.alloc('DevButton0', DEV_ROWS)
+    for k in range(DEV_ROWS):
+        P.add(DevButton0 + k, button(DevButton0 + k, 68, 60, WHITE, 56 + k, 0, [(DevPicture0 + k, 2, -2)]))
+        P.add(DevButtonGroup0 + k, container(DevButtonGroup0 + k, 68, 60, 1, [(DevButton0 + k, 0, 0)]))
+
+    # Everything known about one device, as lines of a label and a text
+    DETAIL_ROWS = 21
+    DetailsTitle = out('DetailsTitle', 320, 28, F_TITLE, initial='Device')
+    DetailLabel0 = out('DetailLabel0', 104, 14, F_GROUP, n=DETAIL_ROWS)
+    DetailValue0 = out('DetailValue0', 344, 14, F_LABEL, n=DETAIL_ROWS)
+    DetailsBack = new('DetailsBack', button, 104, 40, LIGHT, 62, 0, [(label(96, 20, F_VALUE, 'Back', 1), 0, 6)])
+    DetailsNext = new('DetailsNext', button, 104, 40, LIGHT, 63, 0, [(label(96, 20, F_VALUE, 'More', 1), 0, 6)])
+    DetailsNextGroup = new('DetailsNextGroup', container, 104, 40, 1, [(DetailsNext, 0, 0)])
+    DetailsPageText = out('DetailsPageText', 100, 20, F_VALUE, just=1)
+    details = [(HEADER_BAR, 0, 0), (DetailsTitle, 12, 10), (HeaderDot, 336, 14), (HeaderStatus, 358, 12)]
+    for k in range(DETAIL_ROWS):
+        details += [(DetailLabel0 + k, 16, 50 + 18*k), (DetailValue0 + k, 120, 50 + 18*k)]
+    details += [(DetailsBack, 16, 434), (DetailsPageText, 190, 444), (DetailsNextGroup, 360, 434)]
+    masks['MaskDeviceDetails'] = details
+    new('MaskDeviceDetails', mask, WHITE, 4000, details, fixed=1008)
+
     check(P, masks)
     return P
 
@@ -626,9 +665,10 @@ HomeSectionsCount HomeSpeed HomeWidth HomeHint HomeSlot0 SectionsTitle SectionsN
 SectionsBoomLine LineDark MountDiagram MountTractor MountBox MountHitch MountLine1 MountLine2 MountLine3 MountWheel MountText1 MountText2 MountText3
 BoomRows BoomLabel0 BoomGap0 BoomSep0 BoomCell0 SectionsHidden
 SectionsNumber0 DeveloperTapLayer TapButton0 HeaderBar FillDeveloper SetHint EventDot0 EventTime0 EventTitle0 EventDetail0 EventActive0
+MaskDeviceDetails DetailsTitle DetailLabel0 DetailValue0 DetailsBack DetailsNext DetailsNextGroup DetailsPageText DevButtonGroup0 DevButton0
 DevicesTitle DevDot0 DevPicture0 DevName0 DevLineA0 DevLineB0 DevSeparator0 PicTractor PicTaskController PicTerminal
 PicSeeder PicSprayer PicSpreader PicCultivator PicImplement
-SetScOnConnect SetScOnField SetTecu SetTecuDetail SetNmea SetAbout1 SetAbout2 DeveloperGroup TestSpeed AlarmText
+SetTcNumber SetTcNumberDetail SetScOnConnect SetScOnField SetTecu SetTecuNumber SetTecuDetail SetNmea SetAbout1 SetAbout2 DeveloperGroup TestSpeed AlarmText
 MaskRate SoftKeyMaskRate RateElement0 RateType0 RateSource0 RateNow0 RateElementButton0 RateSourceButton0 RateRow0 RatePrev RateNext RatePageText RatePaging RateAskAgain RateAskAgainGroup RateWarning
 MaskTask KeyTask TaskTitle TaskField TaskState TaskStarted TaskImplement TaskTotal0 TaskValue0 TaskTotalRow0 TaskFinish TaskFinishText TaskFinishGroup
 TaskImport TaskImportText TaskImportStatus FontButtonOff FontButtonOn
@@ -638,6 +678,7 @@ for _p in ('Home', 'Sections'):
     REQUIRED += [_p + 'GlyphShouldOnMark', _p + 'GlyphShouldOffMark']
 ARRAYS = {'BoomLabel0': 6, 'BoomGap0': 5, 'BoomSep0': 5, 'BoomCell0': 64, 'HomeSlot0': 64, 'SectionsSlot0': 64, 'SectionsNumber0': 64, 'TapButton0': 64,
           'EventDot0': 8, 'EventTime0': 8, 'EventTitle0': 8, 'EventDetail0': 8, 'EventActive0': 8,
+          'DevButtonGroup0': 6, 'DevButton0': 6, 'DetailLabel0': 21, 'DetailValue0': 21,
           'DevDot0': 6, 'DevPicture0': 6, 'DevName0': 6, 'DevLineA0': 6, 'DevLineB0': 6, 'DevSeparator0': 5,
           'RateElement0': 8, 'RateType0': 8, 'RateSource0': 8, 'RateNow0': 8, 'RateElementButton0': 8, 'RateSourceButton0': 8, 'RateRow0': 8,
           'TaskTotal0': 10, 'TaskValue0': 10, 'TaskTotalRow0': 10,

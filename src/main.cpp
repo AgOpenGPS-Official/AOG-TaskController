@@ -1,6 +1,7 @@
 #include "app.hpp"
 #include "async_log.hpp"
 #include "crash_handler.hpp"
+#include "isobridge_can_plugin.hpp"
 #include "logging.cpp"
 #include "settings.hpp"
 
@@ -17,6 +18,7 @@
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -135,6 +137,7 @@ enum class CANAdapter
 	ADAPTER_PROEMION_CANLINK,
 	ADAPTER_KVASER_CANLIB,
 	ADAPTER_SOCKETCAN,
+	ADAPTER_ISOBRIDGE,
 };
 
 class ArgumentProcessor
@@ -166,6 +169,12 @@ public:
 		return canChannel;
 	}
 
+	/// Nothing when it is not given on the command line
+	std::optional<bool> get_tecu_enabled() const
+	{
+		return tecuEnabled;
+	}
+
 	bool is_file_logging() const
 	{
 		return fileLogging;
@@ -180,8 +189,9 @@ private:
 			std::cout << "Options:\n";
 			std::cout << "  --help\t\tShow this help message\n";
 			std::cout << "  --version\t\tShow the version of the application\n";
-			std::cout << "  --can_adapter=<driver>\tSelect the CAN driver (peak-pcan, innomaker-usb2can, rusoku-toucan, sys-tec-usb2can, candlelight, proemion, kvaser, socketcan)\n";
-			std::cout << "  --can_channel=<channel>\tSelect the CAN channel (numeric, interface name e.g. can0 for socketcan, or IP address[:port] for proemion)\n";
+			std::cout << "  --can_adapter=<driver>\tSelect the CAN driver (peak-pcan, innomaker-usb2can, rusoku-toucan, sys-tec-usb2can, candlelight, proemion, kvaser, socketcan, isobridge)\n";
+			std::cout << "  --can_channel=<channel>\tSelect the CAN channel (numeric, interface name e.g. can0 for socketcan, IP address[:port] for proemion, or the Teensy IPv4 address for isobridge)\n";
+			std::cout << "  --tecu_enabled=<true|false>\tSave the tecuEnabled setting, as from the VT\n";
 			std::cout << "  --log_level=<level>\tSet the log level (debug, info, warning, error, critical)\n";
 			std::cout << "  --log2file\t\tLog to file\n";
 			std::exit(0);
@@ -224,6 +234,7 @@ private:
 				{ "proemion", CANAdapter::ADAPTER_PROEMION_CANLINK },
 				{ "kvaser", CANAdapter::ADAPTER_KVASER_CANLIB },
 				{ "socketcan", CANAdapter::ADAPTER_SOCKETCAN },
+				{ "isobridge", CANAdapter::ADAPTER_ISOBRIDGE },
 			};
 
 			auto it = adapterMap.find(value);
@@ -268,6 +279,22 @@ private:
 				return false;
 			}
 		}
+		else if ("--tecu_enabled" == key)
+		{
+			if (("true" == value) || ("1" == value))
+			{
+				tecuEnabled = true;
+			}
+			else if (("false" == value) || ("0" == value))
+			{
+				tecuEnabled = false;
+			}
+			else
+			{
+				std::cout << "Invalid TECU value: " << value << " (expected true or false)" << std::endl;
+				return false;
+			}
+		}
 		else
 		{
 			return false;
@@ -279,6 +306,7 @@ private:
 	CANAdapter canAdapter = CANAdapter::NONE;
 	std::string canChannel;
 	bool fileLogging = false;
+	std::optional<bool> tecuEnabled;
 };
 
 static std::shared_ptr<isobus::CANHardwarePlugin> create_can_driver(const ArgumentProcessor &args)
@@ -303,6 +331,15 @@ static std::shared_ptr<isobus::CANHardwarePlugin> create_can_driver(const Argume
 			return std::make_shared<isobus::SysTecWindowsPlugin>(static_cast<std::uint8_t>(std::stoi(args.get_can_channel())));
 		}
 #endif
+		case CANAdapter::ADAPTER_ISOBRIDGE:
+		{
+			if (args.get_can_channel().empty())
+			{
+				std::cout << "ISOBridge requires --can_channel=<Teensy IPv4 address>" << std::endl;
+				return nullptr;
+			}
+			return std::make_shared<ISOBridgeCANPlugin>(args.get_can_channel());
+		}
 #if defined(ISOBUS_WINDOWSCANDLELIGHT_AVAILABLE)
 		case CANAdapter::ADAPTER_CANDLELIGHT:
 		{
@@ -391,6 +428,18 @@ static std::shared_ptr<isobus::CANHardwarePlugin> prepare_application(const std:
 		return nullptr;
 	}
 #endif
+
+	if (const auto tecuEnabled = argumentProcessor.get_tecu_enabled())
+	{
+		// Stored before the application loads its settings, so it applies to this run
+		Settings settings;
+		settings.load();
+		if (settings.is_tecu_enabled() != *tecuEnabled)
+		{
+			settings.set_tecu_enabled(*tecuEnabled);
+		}
+		std::cout << "tecuEnabled: " << (*tecuEnabled ? "true" : "false") << " (--tecu_enabled)" << std::endl;
+	}
 
 	return create_can_driver(argumentProcessor);
 }

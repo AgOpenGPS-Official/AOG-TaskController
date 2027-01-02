@@ -129,6 +129,76 @@ bool Settings::load(const std::filesystem::path &path)
 		tcVersion = DEFAULT_TC_VERSION; // Key not found, use default
 	}
 
+	tecuNumber = 0;
+	if (data.contains("tecuNumber"))
+	{
+		const auto &value = data["tecuNumber"];
+		const int number = value.is_number_integer() ? value.get<int>() : -1;
+		if (number >= 0 && number <= MAX_TECU_NUMBER)
+		{
+			tecuNumber = static_cast<std::uint8_t>(number);
+		}
+		else
+		{
+			std::cout << "[" << get_timestamp() << "] Invalid tecuNumber " << value.dump() << " (1-" << static_cast<int>(MAX_TECU_NUMBER) << ", or 0 for automatic), using automatic" << std::endl;
+		}
+	}
+
+	tcNumber = DEFAULT_TC_NUMBER;
+	if (data.contains("tcNumber"))
+	{
+		try
+		{
+			int number = data["tcNumber"].get<int>();
+			if (number >= TC_NUMBER_AUTOMATIC && number <= MAX_TC_NUMBER)
+			{
+				tcNumber = static_cast<std::uint8_t>(number);
+			}
+			else
+			{
+				std::cout << "[" << get_timestamp() << "] Invalid tcNumber " << number << " (1-" << static_cast<int>(MAX_TC_NUMBER) << ", or 0 for automatic), using default " << static_cast<int>(DEFAULT_TC_NUMBER) << std::endl;
+			}
+		}
+		catch (const nlohmann::json::exception &e)
+		{
+			std::cout << "[" << get_timestamp() << "] Error parsing 'tcNumber': " << e.what() << std::endl;
+		}
+	}
+
+	lastAutomaticTcNumber = 0;
+	if (data.contains("lastAutomaticTcNumber"))
+	{
+		try
+		{
+			const int number = data["lastAutomaticTcNumber"].get<int>();
+			lastAutomaticTcNumber = (number >= 1 && number <= MAX_TC_NUMBER) ? static_cast<std::uint8_t>(number) : 0;
+		}
+		catch (const nlohmann::json::exception &e)
+		{
+			std::cout << "[" << get_timestamp() << "] Error parsing 'lastAutomaticTcNumber': " << e.what() << std::endl;
+		}
+	}
+
+	tcAddresses.clear();
+	if (data.contains("tcAddresses"))
+	{
+		try
+		{
+			for (const auto &[key, value] : data["tcAddresses"].get<std::map<std::string, int>>())
+			{
+				const int number = std::atoi(key.c_str());
+				if (number >= 1 && number <= MAX_TC_NUMBER && value >= 128 && value <= 247) // Self-configurable addresses
+				{
+					tcAddresses[static_cast<std::uint8_t>(number)] = static_cast<std::uint8_t>(value);
+				}
+			}
+		}
+		catch (const nlohmann::json::exception &e)
+		{
+			std::cout << "[" << get_timestamp() << "] Error parsing 'tcAddresses': " << e.what() << std::endl;
+		}
+	}
+
 	auto loadCode = [&data](const char *key, const std::string &defaultValue, bool mayBeEmpty) {
 		// Not isalpha: it depends on the locale, and is undefined for a negative char
 		const auto isLetter = [](char c) { return ((c >= 'A') && (c <= 'Z')) || ((c >= 'a') && (c <= 'z')); };
@@ -170,6 +240,14 @@ bool Settings::save() const
 	data["sectionControlOnFieldOpen"] = sectionControlOnFieldOpen;
 	data["announceTcGeo"] = announceTcGeo;
 	data["tcVersion"] = tcVersion;
+	data["tcNumber"] = tcNumber;
+	data["tecuNumber"] = tecuNumber;
+	data["lastAutomaticTcNumber"] = lastAutomaticTcNumber;
+	data["tcAddresses"] = json::object();
+	for (const auto &[number, address] : tcAddresses)
+	{
+		data["tcAddresses"][std::to_string(number)] = address;
+	}
 	data["languageCode"] = languageCode;
 	data["countryCode"] = countryCode;
 	data["languageFormats"] = languageFormats;
@@ -313,6 +391,88 @@ bool Settings::set_tc_version(std::uint8_t version, bool save)
 		return this->save();
 	}
 	return true;
+}
+
+std::uint8_t Settings::get_tc_number() const
+{
+	std::scoped_lock lock(settingsMutex);
+	return tcNumber;
+}
+
+bool Settings::is_tc_number_automatic() const
+{
+	return TC_NUMBER_AUTOMATIC == get_tc_number();
+}
+
+bool Settings::set_tc_number(std::uint8_t number, bool save)
+{
+	std::scoped_lock lock(settingsMutex);
+	const std::uint8_t previousNumber = tcNumber;
+	if (number > MAX_TC_NUMBER)
+	{
+		std::cout << "[" << get_timestamp() << "] Invalid TC number " << static_cast<int>(number) << " (1-" << static_cast<int>(MAX_TC_NUMBER) << ", or 0 for automatic), using default " << static_cast<int>(DEFAULT_TC_NUMBER) << std::endl;
+		tcNumber = DEFAULT_TC_NUMBER;
+	}
+	else
+	{
+		tcNumber = number;
+	}
+	if (!save || this->save())
+	{
+		return true;
+	}
+	tcNumber = previousNumber;
+	return false;
+}
+
+std::uint8_t Settings::get_tecu_number() const
+{
+	std::scoped_lock lock(settingsMutex);
+	return tecuNumber;
+}
+
+bool Settings::set_tecu_number(std::uint8_t number, bool save)
+{
+	std::scoped_lock lock(settingsMutex);
+	if (number > MAX_TECU_NUMBER)
+	{
+		return false;
+	}
+	const std::uint8_t previousNumber = tecuNumber;
+	tecuNumber = number;
+	if (!save || this->save())
+	{
+		return true;
+	}
+	tecuNumber = previousNumber;
+	return false;
+}
+
+std::uint8_t Settings::get_last_automatic_tc_number() const
+{
+	std::scoped_lock lock(settingsMutex);
+	return lastAutomaticTcNumber;
+}
+
+bool Settings::set_last_automatic_tc_number(std::uint8_t number)
+{
+	std::scoped_lock lock(settingsMutex);
+	lastAutomaticTcNumber = number;
+	return save();
+}
+
+std::optional<std::uint8_t> Settings::get_tc_address(std::uint8_t number) const
+{
+	std::scoped_lock lock(settingsMutex);
+	const auto found = tcAddresses.find(number);
+	return tcAddresses.end() == found ? std::nullopt : std::optional<std::uint8_t>(found->second);
+}
+
+bool Settings::set_tc_address(std::uint8_t number, std::uint8_t address)
+{
+	std::scoped_lock lock(settingsMutex);
+	tcAddresses[number] = address;
+	return save();
 }
 
 std::string Settings::get_language_code() const

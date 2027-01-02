@@ -305,7 +305,7 @@ TEST_F(UiStatusTest, ProblemOrder)
 	in.sections[1] = SectionView::On;
 	EXPECT_EQ("AgOpenGPS stopped sending.\nImplement reports 2 sections on.\nCheck AgIO and the cable.", compute_ui_status(in).problem) << "lost with two sections on";
 	in.tcAddressOk = false;
-	EXPECT_EQ("This task controller could not\nclaim address 247. Another device\nmay use it.\nSee the Devices page.", compute_ui_status(in).problem) << "TC address beats everything";
+	EXPECT_EQ("This task controller could not\nclaim an address. Implements\ncannot connect to it.\nSee the Devices page.", compute_ui_status(in).problem) << "TC address beats everything";
 
 	in = working_inputs();
 	in.aogSilentMs.reset();
@@ -407,6 +407,10 @@ TEST_F(UiStatusTest, Hint)
 	status = compute_ui_status(in);
 	EXPECT_EQ(off, status.homeHint) << "section control off, home";
 	EXPECT_EQ(off, status.sectionsHint) << "section control off, sections";
+
+	in.sectionCount = 0;
+	EXPECT_EQ("It has no sections to control.", compute_ui_status(in).homeHint) << "a tractor, home";
+	in.sectionCount = 6;
 
 	const std::string noImplement = "Waiting for an implement to connect.";
 	in.implementPresent = false;
@@ -643,6 +647,36 @@ TEST_F(UiStatusTest, Tracker)
 	SectionMismatchTracker shortSetpoint;
 	const auto views = shortSetpoint.update({}, { true, false }, true, 0);
 	EXPECT_TRUE(2 == views.size() && SectionView::On == views[0] && SectionView::Off == views[1]) << "a missing setpoint counts as off";
+}
+
+TEST_F(UiStatusTest, LayoutTaps)
+{
+	// Wide sections: the bar and its number fit in the face of the button
+	TapLayout taps = layout_taps(layout_bar(6));
+	EXPECT_EQ(186, taps.layerY);
+	EXPECT_EQ(62, taps.barWidth);
+	EXPECT_EQ(19, taps.numberX);
+	EXPECT_EQ(12, taps.numberY);
+	EXPECT_TRUE(taps.largeNumbers);
+
+	// Just wide enough: two large digits no longer fit
+	taps = layout_taps(layout_bar(17));
+	EXPECT_EQ(186, taps.layerY);
+	EXPECT_EQ(16, taps.barWidth);
+	EXPECT_EQ(-4, taps.numberX);
+	EXPECT_FALSE(taps.largeNumbers);
+
+	// Narrow sections: the buttons go above the bar, which keeps its width
+	for (const std::uint8_t sections : { 18, 64 })
+	{
+		const BarLayout bar = layout_bar(sections);
+		taps = layout_taps(bar);
+		EXPECT_LE(taps.layerY + TAP_BUTTON_HEIGHT, 184) << int{ sections };
+		EXPECT_EQ(bar.width, taps.barWidth) << int{ sections };
+		EXPECT_EQ(TAP_BUTTON_HEIGHT, taps.numberY) << int{ sections };
+	}
+
+	EXPECT_EQ(0, layout_taps(layout_bar(0)).barWidth) << "no sections";
 }
 
 TEST_F(UiStatusTest, LayoutBar)
@@ -958,10 +992,10 @@ TEST(DeviceRows, AnotherTaskControllerIsPrimary)
 	const auto rows = device_rows(in);
 	EXPECT_EQ(UiColour::Red, rows[0].colour);
 	EXPECT_EQ("This program · address 128 · TC version 4", rows[0].lineA);
-	EXPECT_EQ("Not primary: TC number 1 is maker 33 at 247", rows[0].lineB);
+	EXPECT_EQ("Not primary: TC number 1 is John Deere at 247", rows[0].lineB);
 	ASSERT_EQ(5u, rows.size());
 	EXPECT_EQ("Other task controller", rows[4].name);
-	EXPECT_EQ("Address 247 · maker 33 · TC number 1", rows[4].lineA);
+	EXPECT_EQ("Address 247 · John Deere · TC number 1", rows[4].lineA);
 	EXPECT_EQ("Primary task controller", rows[4].lineB);
 	EXPECT_EQ(UiColour::Amber, rows[4].colour);
 }
@@ -974,7 +1008,7 @@ TEST(DeviceRows, TractorEcuOfTheTractorIsPrimary)
 	const auto rows = device_rows(in);
 	EXPECT_EQ(UiColour::Grey, rows[1].colour);
 	EXPECT_EQ("This program: turned off in Settings", rows[1].lineA);
-	EXPECT_EQ("Primary: maker 33 at address 240", rows[1].lineB);
+	EXPECT_EQ("Primary: John Deere at address 240", rows[1].lineB);
 	EXPECT_EQ("Other Tractor ECU", rows.back().name);
 	EXPECT_EQ("Primary Tractor ECU", rows.back().lineB);
 
@@ -982,6 +1016,23 @@ TEST(DeviceRows, TractorEcuOfTheTractorIsPrimary)
 	EXPECT_EQ("No primary Tractor ECU on the bus", device_rows(in)[1].lineB);
 	in.tecu = OwnTecu::ClaimFailed;
 	EXPECT_EQ(UiColour::Red, device_rows(in)[1].colour);
+}
+
+TEST(DeviceRows, OurTractorEcuAsSecondary)
+{
+	DevicesInputs in = one_implement_bus();
+	in.tecu = OwnTecu::Secondary;
+	in.tecuAddress = 128;
+	in.others.push_back({ 240, 134, 0, 0, 33 });
+	const auto rows = device_rows(in);
+	EXPECT_EQ(UiColour::Green, rows[1].colour);
+	EXPECT_EQ("This program · address 128 · fills in gaps", rows[1].lineA);
+	EXPECT_LE(to_latin1(rows[1].lineA).size(), static_cast<std::size_t>(DevLineA0_LEN));
+	EXPECT_EQ("Primary: John Deere at address 240", rows[1].lineB);
+
+	in.tecu = OwnTecu::Claiming;
+	EXPECT_EQ(UiColour::Grey, device_rows(in)[1].colour);
+	EXPECT_EQ("This program: claiming an address", device_rows(in)[1].lineA);
 }
 
 TEST(DeviceRows, OtherDevicesGoAfterOursAndTurnThePage)
@@ -998,10 +1049,53 @@ TEST(DeviceRows, OtherDevicesGoAfterOursAndTurnThePage)
 	EXPECT_EQ("Not primary", rows[5].lineB);
 	EXPECT_EQ(UiColour::Grey, rows[5].colour);
 	EXPECT_EQ("Not used by this task controller", rows[6].lineB);
-	EXPECT_EQ("Address 135 · maker 89 · function 128", rows[7].lineA);
+	EXPECT_EQ("Address 135 · Kverneland · function 128", rows[7].lineA);
 	EXPECT_EQ("Not connected to this task controller", rows[7].lineB);
 	EXPECT_EQ(2u, device_page_count(rows.size()));
 	EXPECT_EQ("Devices 2/2", devices_title(1, 2));
+}
+
+TEST(BusNumberText, SaysWhichNumberIsUsed)
+{
+	EXPECT_EQ("In use", bus_number_text(1, 1, 1, 0));
+	EXPECT_EQ("Picked number 2", bus_number_text(0, 0, 2, 2));
+	EXPECT_EQ("Number 1 is used until a restart", bus_number_text(2, 1, 1, 0));
+	EXPECT_EQ("Number 32 is used until a restart", bus_number_text(1, 0, 32, 32));
+	EXPECT_EQ("Number 1 is taken, restart for 2", bus_number_text(0, 0, 1, 2));
+	EXPECT_EQ("In use", bus_number_text(1, 1, 1, 2)) << "a number picked by hand ignores the automatic one";
+	EXPECT_LE(bus_number_text(0, 0, 31, 32).size(), static_cast<std::size_t>(SetTcNumberDetail_LEN));
+	EXPECT_LE(bus_number_text(1, 0, 32, 32).size(), static_cast<std::size_t>(SetTcNumberDetail_LEN));
+}
+
+TEST(TecuSettingText, SaysTheNumberAndRole)
+{
+	EXPECT_EQ("Applies after a restart", tecu_setting_text(true, 1));
+	EXPECT_EQ("Not running", tecu_setting_text(false, std::nullopt));
+	EXPECT_EQ("Number 1: the primary", tecu_setting_text(false, 1));
+	EXPECT_EQ("Number 32: adds what is missing", tecu_setting_text(false, 32));
+	EXPECT_LE(tecu_setting_text(false, 32).size(), static_cast<std::size_t>(SetTecuDetail_LEN));
+}
+
+TEST(DeviceRows, MakerWithoutANameShowsItsNumber)
+{
+	DevicesInputs in = one_implement_bus();
+	in.others.push_back({ 135, 128, 0, 4, 2047 });
+	EXPECT_EQ("Address 135 · maker 2047 · function 128", device_rows(in).back().lineA);
+	EXPECT_EQ("Claas", manufacturer_name(104));
+	EXPECT_EQ("Amazone", manufacturer_name(348));
+}
+
+// The Claas tractor connects its Tractor ECU to the task controller
+TEST(DeviceRows, ConnectedTractorShowsAsATractor)
+{
+	DevicesInputs in = one_implement_bus();
+	in.implements.push_back({ 240, "CLAAS___CT08000", 0, 0, "01.00.00", "" });
+	in.others.push_back({ 240, 134, 0, 0, 104 });
+	const auto rows = device_rows(in);
+	EXPECT_EQ("CLAAS___CT08000", rows[3].name);
+	EXPECT_EQ(DevicePicture::Tractor, rows[3].picture);
+	EXPECT_EQ("Tractor · 0 sections · software 01.00.00", rows[3].lineB);
+	EXPECT_EQ("Primary: Claas at address 240", [&] { in.tecu = OwnTecu::TurnedOff; return device_rows(in); }()[1].lineB);
 }
 
 TEST(DeviceRows, TextsFit)
@@ -1045,9 +1139,9 @@ TEST(DeviceRows, PrimaryGoesByFunctionInstance)
 	in.others.push_back({ 128, 130, 0, 0, 33 });
 	auto rows = device_rows(in);
 	EXPECT_EQ(UiColour::Red, rows[0].colour);
-	EXPECT_EQ("Not primary: TC number 1 is maker 33 at 128", rows[0].lineB);
+	EXPECT_EQ("Not primary: TC number 1 is John Deere at 128", rows[0].lineB);
 	ASSERT_EQ("Other task controller", rows.back().name);
-	EXPECT_EQ("Address 128 · maker 33 · TC number 1", rows.back().lineA);
+	EXPECT_EQ("Address 128 · John Deere · TC number 1", rows.back().lineA);
 	EXPECT_EQ("Primary task controller", rows.back().lineB);
 	EXPECT_EQ(UiColour::Amber, rows.back().colour);
 
@@ -1061,7 +1155,7 @@ TEST(DeviceRows, PrimaryGoesByFunctionInstance)
 	rows = device_rows(in);
 	EXPECT_EQ(UiColour::Green, rows[0].colour);
 	EXPECT_EQ("Primary task controller", rows[0].lineB);
-	EXPECT_EQ("Address 247 · maker 33 · TC number 2", rows.back().lineA);
+	EXPECT_EQ("Address 247 · John Deere · TC number 2", rows.back().lineA);
 	EXPECT_EQ("Not primary", rows.back().lineB);
 	EXPECT_EQ(UiColour::Grey, rows.back().colour);
 
@@ -1080,15 +1174,18 @@ TEST(DeviceRows, AnotherTaskControllerNumber1MakesOursRed)
 	in.others.push_back({ 247, 130, 0, 0, 33 });
 	auto rows = device_rows(in);
 	EXPECT_EQ(UiColour::Red, rows[0].colour);
-	EXPECT_EQ("TC number 1 is also used by maker 33 at 247", rows[0].lineB);
+	EXPECT_EQ("TC number 1 is also used by John Deere at 247", rows[0].lineB);
 	ASSERT_EQ("Other task controller", rows.back().name);
 	EXPECT_EQ("Primary task controller", rows.back().lineB);
 	EXPECT_EQ(UiColour::Amber, rows.back().colour);
 
-	// The longest maker code and address still fit line 2
-	in.others.back() = { 253, 130, 0, 0, 2047 };
-	const std::string longest = device_rows(in)[0].lineB;
-	EXPECT_LE(to_latin1(longest).size(), static_cast<std::size_t>(DevLineB0_LEN)) << longest;
+	// The longest makers and address still fit line 2
+	for (const std::uint16_t manufacturer : { 2047, 33, 89 })
+	{
+		in.others.back() = { 253, 130, 0, 0, manufacturer };
+		const std::string longest = device_rows(in)[0].lineB;
+		EXPECT_LE(to_latin1(longest).size(), static_cast<std::size_t>(DevLineB0_LEN)) << longest;
+	}
 }
 
 TEST(DeviceRows, LostTractorEcuAddressIsNotPrimary)
@@ -1099,7 +1196,7 @@ TEST(DeviceRows, LostTractorEcuAddressIsNotPrimary)
 	const auto rows = device_rows(in);
 	EXPECT_EQ(UiColour::Red, rows[1].colour);
 	EXPECT_EQ("This program: lost address 240 to another ECU", rows[1].lineA);
-	EXPECT_EQ("Primary: maker 33 at address 240", rows[1].lineB);
+	EXPECT_EQ("Primary: John Deere at address 240", rows[1].lineB);
 	EXPECT_EQ("Other Tractor ECU", rows.back().name);
 	EXPECT_EQ("Primary Tractor ECU", rows.back().lineB);
 }
@@ -1114,8 +1211,8 @@ TEST(DeviceRows, FunctionCodesAbove127NeedDeviceClass0)
 	in.others.push_back({ 141, 134, 0, 0, 33, 1 }); // industry group 1 (on-highway)
 	const auto rows = device_rows(in);
 	EXPECT_EQ((std::vector<std::string>{ "Task controller", "Tractor ECU", "Seeder", "Sprayer", "Virtual terminal", "Tractor", "Implement" }), names(rows));
-	EXPECT_EQ("Address 140 · maker 33 · function 130", rows[5].lineA);
-	EXPECT_EQ("Address 141 · maker 33 · function 134", rows[6].lineA);
+	EXPECT_EQ("Address 140 · John Deere · function 130", rows[5].lineA);
+	EXPECT_EQ("Address 141 · John Deere · function 134", rows[6].lineA);
 }
 
 namespace

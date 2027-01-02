@@ -400,6 +400,12 @@ public:
 	void mark_track_control_ddis_mapped();
 	bool is_track_negotiation_complete() const;
 	void set_track_negotiation_complete(bool complete);
+	/// @brief Plans to ask for DDI 506, for an implement that does not report it by itself. It is asked a few times
+	/// from dueMs on, until cancelled: an implement can answer a request before it has handled our write.
+	void schedule_track_level_requests(std::uint32_t dueMs);
+	void cancel_track_level_requests();
+	/// @brief Returns true when DDI 506 has to be asked for now.
+	bool take_due_track_level_request(std::uint32_t nowMs);
 
 private:
 	isobus::DeviceDescriptorObjectPool pool; ///< The device descriptor object pool (DDOP) for the TC
@@ -434,6 +440,8 @@ private:
 	int supportedTrackControlLevels = 0; ///< Raw DDI 505 bitmask from the implement (bit 0 = Level 1, bit 1 = Level 2, bit 2 = Level 3)
 	std::optional<std::int32_t> writtenTrackControlLevel; ///< The level last written to DDI 506; written again when the answer to DDI 505 changes
 	bool trackNegotiationComplete = false; ///< Whether the implement confirmed the level written to DDI 506
+	std::uint32_t trackLevelRequestDueMs = 0; ///< When to ask for DDI 506, while trackLevelRequestsLeft is not 0
+	std::uint8_t trackLevelRequestsLeft = 0;
 	bool trackControlDdisMapped = false; ///< Whether DDI 505/506/515 were mapped and subscribed to; independent of sections
 	std::vector<RateElement> rateElements; ///< Elements with a settable rate DDI (an element may appear more than once)
 	std::map<std::uint16_t, RxGroup> rxGroups; ///< DDI 158 groups, by the element that has the 158
@@ -504,6 +512,14 @@ public:
 	/// @brief Commands every section off on every client in automatic. Clients in manual are left alone.
 	/// @details AOG's next section demand turns sections on again.
 	void turn_all_sections_off();
+	/// @brief Turns every section off once when AOG's section demand stops arriving (field closed, AOG stopped). Implements
+	/// in automatic would otherwise keep the last setpoint. Call every update.
+	void check_section_demand_lost();
+	/// @brief Turns every section off, then switches section control off, on every client in automatic. For when the TC stops.
+	/// @details In this order: setpoints only apply in automatic, and an implement that only went to manual could keep its
+	/// sections on. Clients in manual are left alone.
+	/// @returns true if a client was in automatic, so the messages need time to go out before CAN is closed
+	bool release_implements();
 
 	/// @brief Sets whether implements are switched to section control when they connect (settings: sectionControlOnConnect).
 	/// @details When on, section control starts enabled for implements that connect before AOG asks for a state.
@@ -764,6 +780,8 @@ private:
 	void send_all_section_setpoint_states(std::shared_ptr<isobus::ControlFunction> client);
 	/// @brief Maps DDI 505/506/515 to their elements and subscribes to them. Caller must hold clientsMutex.
 	void map_track_control_ddis(std::shared_ptr<isobus::ControlFunction> client, ClientState &state);
+	/// @brief Stores the supported levels (DDI 505) and writes DDI 506 when the answer changed. Caller must hold clientsMutex.
+	void answer_track_control_levels(std::shared_ptr<isobus::ControlFunction> client, ClientState &state, std::int32_t levels);
 	void send_section_setpoint_states(std::shared_ptr<isobus::ControlFunction> client, std::uint8_t ddiOffset, bool forceWorkState = false);
 	void send_section_control_state(std::shared_ptr<isobus::ControlFunction> client, bool enabled);
 	/// @brief Sets the local auto/manual flag and commands DDI 160 if the client supports it, and DDI 515 through
@@ -774,6 +792,9 @@ private:
 	void apply_track_control_state(std::shared_ptr<isobus::ControlFunction> client, ClientState &state, bool enabled);
 	/// @brief Whether AOG's last section demand is newer than SECTION_DEMAND_TIMEOUT_MS. Caller must hold clientsMutex.
 	bool is_section_demand_current() const;
+	/// @brief Sets every section setpoint from AOG's demand (all off when it is not current) and sends them all, changed or
+	/// not. Caller must hold clientsMutex.
+	void send_setpoints_from_demand(std::shared_ptr<isobus::ControlFunction> client, ClientState &state);
 	/// @brief Sends the sections that differ from demand (missing entries count as off). Caller must hold clientsMutex.
 	void send_changed_setpoints(const std::vector<bool> &demand);
 	bool is_ddi_settable(std::shared_ptr<isobus::ControlFunction> client, std::uint16_t ddi);
@@ -797,6 +818,7 @@ private:
 	static constexpr std::uint32_t SECTION_DEMAND_TIMEOUT_MS = 2000; ///< AOG sends PGN 229 every frame while a field is open
 	std::vector<bool> aogSectionDemand; ///< Last section states from AOG (PGN 229). Guarded by clientsMutex
 	std::uint32_t lastSectionDemandMs = 0; ///< When AOG's section demand was last received, 0 = never. Guarded by clientsMutex
+	bool sectionDemandArriving = false; ///< For check_section_demand_lost(): the demand was current at the last check. Guarded by clientsMutex
 	std::array<RateChannel, MAX_RATE_CHANNELS> rateChannels; ///< Rate setpoints from RateController, index = channel - 1. Guarded by clientsMutex
 	std::vector<std::string> pendingRateMessages; ///< Element-to-channel changes for AOG's hardware message. Guarded by clientsMutex
 	std::vector<std::string> pendingRateAlerts; ///< Refused / no reply / fallback, for AOG's alarm hardware message. Guarded by clientsMutex

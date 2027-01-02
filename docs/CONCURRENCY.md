@@ -64,6 +64,22 @@ from main, it runs on main. Read the code, not the comments around it.
 - **`Settings`**: every accessor takes `settingsMutex`. Saves hold that mutex across the disk
   write; they all run on main.
 
+- **`OtherTecuMonitor`** (`tecu_coexistence.hpp`/`.cpp`) — `on_frame()` (frame-received event) and its
+  PGN 65033 callback run on the background thread, `refresh()` and the queries on the main thread. The
+  per-address and per-message flags are atomics; the facility map is under its own mutex. It lives as long
+  as `Application` because the stack calls global PGN callbacks from a copy of the list, so one can still run
+  once after `remove_global_parameter_group_number_callback()` returns.
+- **Rebuilding the TECU at runtime** (`Application::teardown_tecu()`, when stepping down to a secondary Tractor
+  ECU) destroys `TractorFacilities`, `SpeedMessagesInterface`, `NMEA2000MessageInterface` and the functionalities
+  object before `deactivate_control_function()`. The PGN request protocol and the "any control function"
+  callbacks are invoked under the same locks their removal takes, so they cannot run against a destroyed
+  object. `TractorFacilities`' PGN 65032 callback may still run once after removal, and it can send PGN
+  65033. So `teardown_tecu()` calls `shutdown()`, after which the callback returns at once, and keeps the
+  shut-down object alive in `retiredTractorFacilities` until the next teardown. `TractorFacilities::providedFacilities` is under its own mutex
+  (set on the main thread, read when answering a PGN 65033 request).
+- **`TractorFacilities::timeDateActive`** — atomic: set on the main thread from the TECU plan, read on the
+  background thread when answering a request for PGN 65033 or PGN 65254.
+
 ## What's *not* protected yet: known gaps
 
 - **`vtClient` is used from both threads with no lock.** Main calls `update()`, the string sends and
@@ -74,7 +90,7 @@ from main, it runs on main. Read the code, not the comments around it.
   correlates with VT activity rather than DDOP upload, look here first.
 - **Some stack interfaces are shared the same way.** The speed and NMEA 2000 interfaces add received
   messages to their lists on the stack update thread, and main prunes those lists in `update()`.
-  Those lists aren't locked. `DiagnosticProtocol`, and its `ControlFunctionFunctionalities`, set atomic
+  Those lists aren't locked. The position listeners in `app.cpp` only store an atomic timestamp. `DiagnosticProtocol`, and its `ControlFunctionFunctionalities`, set atomic
   transmit flags from request callbacks on the stack update thread, and main processes them in
   `update()`; the diagnostic trouble codes and the waiting requests are locked.
 

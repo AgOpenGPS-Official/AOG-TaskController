@@ -2,6 +2,7 @@
  * @brief The Virtual Terminal side of the main application class
  */
 #include "app.hpp"
+#include "device_details.hpp"
 
 #include "AOG_TC_iop_data.hpp"
 #include "isobus/isobus/can_network_manager.hpp"
@@ -334,7 +335,7 @@ void Application::setup_vt_client()
 		}
 	});
 	vtClient->get_vt_change_numeric_value_event_dispatcher().add_listener([this](const isobus::VirtualTerminalClient::VTChangeNumericValueEvent &event) {
-		if (SetNmea == event.objectID || SetTecu == event.objectID || SetScOnConnect == event.objectID || SetScOnField == event.objectID || TestSpeed == event.objectID)
+		if (SetNmea == event.objectID || SetTecu == event.objectID || SetScOnConnect == event.objectID || SetScOnField == event.objectID || SetTcNumber == event.objectID || SetTecuNumber == event.objectID || TestSpeed == event.objectID)
 		{
 			const std::lock_guard<std::mutex> lock(vtEventsMutex);
 			pendingVtValues[event.objectID] = event.value;
@@ -464,8 +465,17 @@ void Application::handle_vt_soft_key(std::uint16_t objectID)
 			break;
 		case KeyDevices:
 			// Pressed again on the Devices page, it turns to the next page
-			devicesPage = (MaskDevices == vtDataMask) ? devicesPage + 1 : 0;
+			if (MaskDeviceDetails != vtDataMask) // From the details it goes back to the page they were opened from
+			{
+				devicesPage = (MaskDevices == vtDataMask) ? devicesPage + 1 : 0;
+			}
 			vtDataMask = MaskDevices;
+			break;
+		case DetailsBack:
+			vtDataMask = MaskDevices;
+			break;
+		case DetailsNext:
+			++detailsPage;
 			break;
 		case KeyEvents:
 			vtDataMask = MaskEvents;
@@ -553,6 +563,10 @@ void Application::handle_vt_soft_key(std::uint16_t objectID)
 					log("VT") << "Developer mode: section " << section + 1 << (developerMode.demand()[section] ? " on" : " off") << std::endl;
 				}
 			}
+			else if (objectID >= DevButton0 && objectID < DevButton0 + DEVICE_ROWS_PER_PAGE)
+			{
+				open_device_details(objectID - DevButton0);
+			}
 			else if (objectID >= RateElementButton0 && objectID < RateElementButton0 + RATE_ROWS_PER_PAGE)
 			{
 				const std::size_t row = objectID - RateElementButton0;
@@ -591,6 +605,20 @@ void Application::handle_vt_numeric_value(std::uint16_t objectID, std::uint32_t 
 		}
 		return;
 	}
+	if (SetTcNumber == objectID || SetTecuNumber == objectID)
+	{
+		// The list's item index is the setting: 0 is automatic. A VT reports 255 when no item is chosen.
+		const bool isTc = SetTcNumber == objectID;
+		if (value <= (isTc ? Settings::MAX_TC_NUMBER : Settings::MAX_TECU_NUMBER))
+		{
+			const auto number = static_cast<std::uint8_t>(value);
+			const bool saved = isTc ? settings->set_tc_number(number) : settings->set_tecu_number(number);
+			log("VT") << (saved ? "Saved " : "Failed to save ") << (isTc ? "TC" : "Tractor ECU") << " number " << value << (0 == value ? " (automatic)" : "") << ", used after a restart" << std::endl;
+		}
+		vtCommands->remember_number(objectID, value);
+		vtCommands->number(objectID, isTc ? settings->get_tc_number() : settings->get_tecu_number());
+		return;
+	}
 	const bool enabled = (value != 0);
 	bool handled = true;
 	bool saved = true;
@@ -603,7 +631,7 @@ void Application::handle_vt_numeric_value(std::uint16_t objectID, std::uint32_t 
 				saved = settings->set_nmea_send_enabled(enabled);
 				if (saved)
 				{
-					nmea2000MessageInterface->set_enable_sending_cog_sog_cyclically(enabled);
+					nmea2000MessageInterface->set_enable_sending_cog_sog_cyclically(enabled && tecuPlan.sends(TecuMessage::CogSogRapidUpdate));
 				}
 			}
 			else
@@ -760,9 +788,11 @@ void Application::handle_vt_disconnected()
 	    isobus::SystemTiming::time_expired_ms(vtDisconnectedSinceMs, 30000))
 	{
 		log("VT") << "WARNING: VT address was detected, but the client did not connect within 30 seconds. "
-		          << "Reported VT capabilities: " << describe_vt(*vtClient)
-		          << ". The pool requires six navigation softkeys. Check VT paging support and clear the terminal's cached/stored object pool before retrying."
+		          << "Reported VT version " << vt_version_text(*vtClient) << ", capabilities: " << describe_vt(*vtClient)
+		          << ". If the VT rejected the object pool, the faulty object is logged above. The pool requires six navigation softkeys. Check VT paging support and clear the terminal's cached/stored object pool before retrying. "
+		          << "If the VT rejected the pool, set another tcNumber in settings.json: some VTs reject our NAME after its address changed."
 		          << std::endl;
+		send_hardware_message("VT did not load our pages. Upload error? Change the TC number", 20, HW_MSG_ALERT);
 		vtConnectionWarningLogged = true;
 	}
 
@@ -965,7 +995,7 @@ UiInputs Application::gather_ui_inputs(ClientState *implement, std::uint64_t imp
 	inputs.officeTasks = officeTasksToPick;
 	inputs.sectionDemandArriving = sectionDemand.is_arriving();
 	inputs.xteRaw = lastXteValue;
-	inputs.tcAddressOk = tcCF && tcCF->get_address_valid() && (tcCF->get_address() == PREFERRED_TC_ADDRESS);
+	inputs.tcAddressOk = tcCF && tcCF->get_address_valid();
 	inputs.tecuClaimFailed = tecuClaimFailed;
 	inputs.developerMode = developerMode.is_on();
 	inputs.aogSubnet = subnet_text(settings->get_subnet());
@@ -1034,7 +1064,7 @@ void Application::update_vt_pages(bool full)
 	vtCommands->active_mask(alarmShown ? MaskAlarm : vtDataMask);
 	if (0 != lastRateControllerMs)
 	{
-		for (const std::uint16_t dataMask : { MaskHome, MaskSections, MaskDevices, MaskEvents, MaskSettings, MaskRate, MaskTask, MaskTaskList })
+		for (const std::uint16_t dataMask : { MaskHome, MaskSections, MaskDevices, MaskDeviceDetails, MaskEvents, MaskSettings, MaskRate, MaskTask, MaskTaskList })
 		{
 			vtCommands->soft_key_mask(dataMask, SoftKeyMaskRate);
 		}
@@ -1056,6 +1086,7 @@ void Application::update_vt_pages(bool full)
 	update_vt_task();
 	update_vt_task_list();
 	update_vt_devices(status, clients, implement);
+	update_vt_device_details(clients);
 	update_vt_settings();
 	const bool developer = developerMode.is_on();
 	vtCommands->shown(DeveloperGroup, developer);
@@ -1273,7 +1304,7 @@ void Application::update_vt_sections(const UiStatus &status, ClientState *implem
 void Application::update_vt_bars(const std::vector<SectionView> &views, bool full)
 {
 	const auto sections = static_cast<std::uint8_t>(std::min<std::size_t>(views.size(), MAX_UI_SECTIONS));
-	const bool relayout = full || sections != barSections || sectionsBoomRows != barBoomRows;
+	const bool relayout = full || sections != barSections || sectionsBoomRows != barBoomRows || developerMode.is_on() != barDeveloper;
 	if (relayout)
 	{
 		layout_vt_bars(sections);
@@ -1297,7 +1328,8 @@ void Application::update_vt_bars(const std::vector<SectionView> &views, bool ful
 void Application::layout_vt_bars(std::uint8_t sections)
 {
 	const BarLayout layout = layout_bar(sections);
-	const std::uint16_t width = layout.width;
+	const bool developer = developerMode.is_on();
+	const TapLayout taps = layout_taps(layout);
 	bool ok = true;
 	static constexpr struct
 	{
@@ -1309,6 +1341,7 @@ void Application::layout_vt_bars(std::uint8_t sections)
 	};
 	for (const auto &bar : bars)
 	{
+		const std::uint16_t width = (developer && MaskSections == bar.parent) ? taps.barWidth : layout.width;
 		for (const std::uint16_t glyph : { bar.glyphOn, bar.glyphOff, bar.glyphShouldOn, bar.glyphShouldOff, bar.glyphManual })
 		{
 			ok &= vtCommands->size(glyph, width, bar.height);
@@ -1342,8 +1375,8 @@ void Application::layout_vt_bars(std::uint8_t sections)
 		const bool labelled = !sectionsBoomRows && i < sections && (layout.numbersInside || layout.labelBelow[i]);
 		if (labelled)
 		{
-			const auto x = static_cast<std::int16_t>(16 + layout.x[i] + width / 2 - 12);
-			ok &= vtCommands->attribute(SectionsNumber0 + i, FONT_ATTRIBUTE, layout.numbersInside ? FontNumberLarge : FontNumberSmall);
+			const auto x = static_cast<std::int16_t>(16 + layout.x[i] + layout.width / 2 - 12);
+			ok &= vtCommands->attribute(SectionsNumber0 + i, FONT_ATTRIBUTE, (layout.numbersInside && (!developer || taps.largeNumbers)) ? FontNumberLarge : FontNumberSmall);
 			ok &= vtCommands->size(SectionsNumber0 + i, 24, layout.numbersInside ? 16 : 12);
 			ok &= vtCommands->position(SectionsNumber0 + i, MaskSections, x, layout.numbersInside ? 202 : 232);
 		}
@@ -1352,19 +1385,22 @@ void Application::layout_vt_bars(std::uint8_t sections)
 	const bool numbersBelow = !sectionsBoomRows && sections > 0 && !layout.numbersInside;
 	ok &= vtCommands->position(SectionsWidth, MaskSections, 16, numbersBelow ? 246 : 238);
 
-	if (developerMode.is_on())
+	if (developer)
 	{
+		ok &= vtCommands->position(DeveloperTapLayer, MaskSections, 16, taps.layerY);
 		for (std::uint8_t i = 0; i < MAX_UI_SECTIONS; ++i)
 		{
-			ok &= vtCommands->size(TapButton0 + i, i < sections ? width : 0, i < sections ? 40 : 0);
+			ok &= vtCommands->size(TapButton0 + i, i < sections ? layout.width : 0, i < sections ? TAP_BUTTON_HEIGHT : 0);
 			if (i < sections)
 			{
 				ok &= vtCommands->position(TapButton0 + i, DeveloperTapLayer, layout.x[i], 0);
+				ok &= vtCommands->position(SectionsNumber0 + i, TapButton0 + i, taps.numberX, taps.numberY);
 			}
 		}
 	}
 	barSections = ok ? sections : 0xFF;
 	barBoomRows = sectionsBoomRows;
+	barDeveloper = developer;
 }
 
 void Application::update_vt_boom_rows(const BoomRowsLayout &layout, const std::vector<SectionView> &views)
@@ -1619,9 +1655,16 @@ void Application::update_vt_devices(const UiStatus &status, ClientMap &clients, 
 	{
 		in.tecu = OwnTecu::ClaimFailed;
 	}
-	else if (!speedMessagesInterface)
+	else if (!speedMessagesInterface || !tecuCF || !tecuCF->get_address_valid())
 	{
-		in.tecu = OwnTecu::TurnedOff;
+		// A claim is still running: at start-up, or after stepping down to a secondary
+		in.tecu = OwnTecu::Claiming;
+	}
+	else if (TecuRole::Secondary == tecuRole)
+	{
+		// The tractor's own Tractor ECU leads; ours only sends what it lacks (ISO 11783-9 4.4.2.1)
+		in.tecu = OwnTecu::Secondary;
+		in.tecuAddress = tecuCF->get_address();
 	}
 	else
 	{
@@ -1653,6 +1696,8 @@ void Application::update_vt_devices(const UiStatus &status, ClientMap &clients, 
 		if (device && isobus::task_controller_object::ObjectTypes::Device == device->get_object_type())
 		{
 			entry.software = std::static_pointer_cast<isobus::task_controller_object::DeviceObject>(device)->get_software_version();
+			// Fixed-width texts come padded, with spaces or zero bytes
+			entry.software.erase(entry.software.find_last_not_of(std::string(" \0", 2)) + 1);
 		}
 		// The section control status is worked out for the implement the other pages show
 		if (implement == &state && UiColour::Red == status.sectionControl.colour)
@@ -1675,12 +1720,14 @@ void Application::update_vt_devices(const UiStatus &status, ClientMap &clients, 
 	const std::size_t pages = device_page_count(rows.size());
 	devicesPage %= pages;
 	vtCommands->string(DevicesTitle, devices_title(devicesPage, pages), DevicesTitle_LEN);
+	devicesShown.clear();
 	for (std::size_t slot = 0; slot < DEVICE_ROWS_PER_PAGE; slot++)
 	{
 		const std::size_t index = devicesPage * DEVICE_ROWS_PER_PAGE + slot;
 		const auto id = static_cast<std::uint16_t>(slot);
 		if (index >= rows.size())
 		{
+			vtCommands->shown(DevButtonGroup0 + id, false);
 			vtCommands->size(DevDot0 + id, 0, 0);
 			vtCommands->number(DevPicture0 + id, 0xFFFF);
 			vtCommands->string(DevName0 + id, "", DevName0_LEN);
@@ -1689,6 +1736,8 @@ void Application::update_vt_devices(const UiStatus &status, ClientMap &clients, 
 			continue;
 		}
 		const DeviceRow &row = rows[index];
+		devicesShown.push_back({ row.address, row.name, row.lineB });
+		vtCommands->shown(DevButtonGroup0 + id, true);
 		vtCommands->size(DevDot0 + id, 20, 20);
 		vtCommands->attribute(DevDot0 + id, FILL_ATTRIBUTE, fill_for(row.colour));
 		vtCommands->number(DevPicture0 + id, device_picture(row.picture));
@@ -1704,13 +1753,110 @@ void Application::update_vt_devices(const UiStatus &status, ClientMap &clients, 
 	}
 }
 
+void Application::open_device_details(std::size_t row)
+{
+	if (row >= devicesShown.size() || !devicesShown[row].address)
+	{
+		return; // Our own Tractor ECU when it is off
+	}
+	for (const auto &cf : isobus::CANNetworkManager::CANNetwork.get_control_functions(false))
+	{
+		if (cf && cf->get_address_valid() && cf->get_address() == *devicesShown[row].address)
+		{
+			detailsName = cf->get_NAME().get_full_name();
+			detailsTitle = devicesShown[row].name;
+			detailsInfo = devicesShown[row].info;
+			detailsPage = 0;
+			vtDataMask = MaskDeviceDetails;
+			busIdentityLogger->ask(cf);
+			return;
+		}
+	}
+}
+
+void Application::update_vt_device_details(const ClientMap &clients)
+{
+	if (MaskDeviceDetails != vtDataMask)
+	{
+		return;
+	}
+	std::vector<DetailLine> details;
+	const isobus::NAME name(detailsName);
+	std::shared_ptr<isobus::ControlFunction> device;
+	for (const auto &cf : isobus::CANNetworkManager::CANNetwork.get_control_functions(false))
+	{
+		if (cf && cf->get_address_valid() && cf->get_NAME().get_full_name() == detailsName)
+		{
+			device = cf;
+		}
+	}
+	details.push_back({ "Status", device ? to_latin1(detailsInfo) : "Not on the bus any more" });
+	if (device)
+	{
+		DeviceName decoded;
+		decoded.address = device->get_address();
+		decoded.fullName = detailsName;
+		decoded.manufacturer = name.get_manufacturer_code();
+		decoded.identity = name.get_identity_number();
+		decoded.functionCode = name.get_function_code();
+		decoded.functionInstance = name.get_function_instance();
+		decoded.ecuInstance = name.get_ecu_instance();
+		decoded.deviceClass = name.get_device_class();
+		decoded.deviceClassInstance = name.get_device_class_instance();
+		decoded.industryGroup = name.get_industry_group();
+		decoded.canChangeAddress = name.get_arbitrary_address_capable();
+		const std::vector<DetailLine> nameLines = name_details(decoded);
+		details.insert(details.end(), nameLines.begin(), nameLines.end());
+	}
+	if (device && isobus::ControlFunction::Type::Internal == device->get_type())
+	{
+		details.push_back({ "Software", to_latin1("AOG Task Controller " + std::string(git_Describe())) });
+	}
+	else
+	{
+		for (const auto &answer : busIdentityLogger->answers(name))
+		{
+			details.push_back({ answer.label, answer.text });
+		}
+	}
+	for (const auto &[client, state] : clients)
+	{
+		if (client && client->get_NAME().get_full_name() == detailsName)
+		{
+			const std::string track = track_level_text(state.get_supported_track_control_levels(), state.get_written_track_control_level(), state.is_track_negotiation_complete());
+			if (!track.empty())
+			{
+				details.push_back({ "Track", track });
+			}
+		}
+	}
+	const std::vector<DetailLine> lines = wrap_details(details, DetailValue0_LEN);
+	const std::size_t pages = detail_page_count(lines.size());
+	detailsPage %= pages;
+	vtCommands->string(DetailsTitle, shorten(details_title(to_latin1(detailsTitle)), DetailsTitle_LEN), DetailsTitle_LEN);
+	vtCommands->string(DetailsPageText, pages > 1 ? std::to_string(detailsPage + 1) + "/" + std::to_string(pages) : "", DetailsPageText_LEN);
+	vtCommands->shown(DetailsNextGroup, pages > 1);
+	for (std::size_t slot = 0; slot < DETAIL_LINES_PER_PAGE; slot++)
+	{
+		const std::size_t index = detailsPage * DETAIL_LINES_PER_PAGE + slot;
+		const DetailLine line = index < lines.size() ? lines[index] : DetailLine{};
+		vtCommands->string(static_cast<std::uint16_t>(DetailLabel0 + slot), line.label, DetailLabel0_LEN);
+		vtCommands->string(static_cast<std::uint16_t>(DetailValue0 + slot), line.text, DetailValue0_LEN);
+	}
+}
+
 void Application::update_vt_settings()
 {
+	vtCommands->number(SetTcNumber, settings->get_tc_number());
+	vtCommands->string(SetTcNumberDetail, bus_number_text(settings->get_tc_number(), tcNumberAtStart, static_cast<std::uint8_t>(tcCF->get_NAME().get_function_instance() + 1), settings->get_last_automatic_tc_number()), SetTcNumberDetail_LEN);
 	vtCommands->number(SetScOnConnect, settings->is_section_control_on_connect());
 	vtCommands->number(SetScOnField, settings->is_section_control_on_field_open());
 	vtCommands->number(SetTecu, settings->is_tecu_enabled());
 	vtCommands->number(SetNmea, settings->is_nmea_send_enabled());
-	vtCommands->string(SetTecuDetail, speedMessagesInterface && !settings->is_tecu_enabled() ? "Stays on until the task controller restarts" : "Applies after a restart", SetTecuDetail_LEN);
+	const bool tecuChanged = settings->get_tecu_number() != tecuNumberAtStart || settings->is_tecu_enabled() != tecuEnabledAtStart;
+	const bool tecuRunning = tecuCF && tecuCF->get_address_valid();
+	vtCommands->number(SetTecuNumber, settings->get_tecu_number());
+	vtCommands->string(SetTecuDetail, tecu_setting_text(tecuChanged, tecuRunning ? std::optional<std::uint8_t>(tecuFunctionInstance + 1) : std::nullopt), SetTecuDetail_LEN);
 	std::string hint = "Changes are saved straight away.";
 	if (!developerRefusal.empty())
 	{
