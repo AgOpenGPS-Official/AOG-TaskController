@@ -309,9 +309,6 @@ void Application::setup_vt_client()
 	vtObjectPool.assign(std::begin(AOG_TC_IOP_DATA), std::end(AOG_TC_IOP_DATA));
 	log("VT") << "Loaded embedded object pool (" << vtObjectPool.size() << " bytes)" << std::endl;
 
-	const isobus::NAMEFilter filterVirtualTerminal(isobus::NAME::NAMEParameters::FunctionCode, static_cast<std::uint8_t>(isobus::NAME::Function::VirtualTerminal));
-	const auto partnerVT = isobus::CANNetworkManager::CANNetwork.create_partnered_control_function(0, { filterVirtualTerminal });
-
 	vtClient = std::make_shared<isobus::VirtualTerminalClient>(partnerVT, tcCF);
 	vtCommands = std::make_unique<VtCommandCache>(vtClient, WorkingSet);
 

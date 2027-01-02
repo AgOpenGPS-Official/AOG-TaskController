@@ -467,6 +467,8 @@ public:
 	MyTCServer(std::shared_ptr<isobus::InternalControlFunction> internalControlFunction,
 	           isobus::TaskControllerServer::TaskControllerVersion version = isobus::TaskControllerServer::TaskControllerVersion::SecondEditionDraft,
 	           bool tcGeo = false);
+	/// @brief Use instead of initialize(), whose Language Command interface takes unchecked bytes from the bus
+	void initialize_without_language_interface();
 	bool activate_object_pool(std::shared_ptr<isobus::ControlFunction> partnerCF, ObjectPoolActivationError &, ObjectPoolErrorCodes &, std::uint16_t &, std::uint16_t &) override;
 	bool change_designator(std::shared_ptr<isobus::ControlFunction>, std::uint16_t, const std::vector<std::uint8_t> &) override;
 	bool deactivate_object_pool(std::shared_ptr<isobus::ControlFunction> partnerCF) override;
@@ -603,6 +605,9 @@ public:
 
 	/// @brief The clients that didn't take a stored total back; also clears the list
 	std::vector<std::uint64_t> take_refused_restores();
+
+	/// @brief Whether an implement started to connect (answered our version request or asked for its stored pool) since the last call; also clears it
+	bool take_client_connected();
 
 	/// @brief Returns a copy, so the result stays valid after clientsMutex is released
 	TaskStore get_task_store() const;
@@ -839,4 +844,5 @@ private:
 	std::vector<std::shared_ptr<isobus::ControlFunction>> staleCandidates;
 	std::mutex staleCandidatesMutex;
 	bool staleClientDetectionStarted = false;
+	bool clientConnected = false; ///< See take_client_connected()
 };

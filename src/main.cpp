@@ -66,6 +66,15 @@ static void request_1ms_timer()
 	timeBeginPeriod(1);
 }
 
+// Two copies would claim the same NAME and fight over the same address, so only one may run. Waits a few seconds for
+// the other copy to end, because AgIO kills the old copy and starts the new one without waiting. Windows releases the
+// mutex when its process ends, also after a crash or a kill, so the handle is kept open on purpose.
+static bool is_only_copy()
+{
+	const HANDLE mutex = CreateMutexEx(NULL, TEXT("AOG-TaskController"), 0, SYNCHRONIZE);
+	return (mutex == NULL) || (WaitForSingleObject(mutex, 5000) != WAIT_TIMEOUT);
+}
+
 std::vector<std::string> ParseCommandLine(LPSTR /*lpCmdLine*/)
 {
 	std::vector<std::string> arguments;
@@ -373,6 +382,15 @@ static std::shared_ptr<isobus::CANHardwarePlugin> prepare_application(const std:
 		std::cout << "Failed to process arguments, exiting..." << std::endl;
 		return nullptr;
 	}
+
+#if defined(_WIN32)
+	if (!is_only_copy())
+	{
+		std::cout << "AOG-TaskController is already running, exiting..." << std::endl;
+		MessageBox(NULL, TEXT("AOG-TaskController is already running."), TEXT("AOG-TaskController"), MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
+		return nullptr;
+	}
+#endif
 
 	return create_can_driver(argumentProcessor);
 }

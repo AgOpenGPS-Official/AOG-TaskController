@@ -17,6 +17,8 @@
 #include <fstream>
 #include <iostream>
 #include <nlohmann/json.hpp>
+#include <tuple>
+#include <type_traits>
 
 #if defined(_WIN32)
 #include <ShlObj_core.h>
@@ -56,31 +58,31 @@ bool Settings::load(const std::filesystem::path &path)
 		return false;
 	}
 
-	if (data.contains("subnet"))
-	{
+	auto loadBytes = [&data](const char *key, auto &value, const auto &defaultValue) {
+		value = defaultValue;
+		if (!data.contains(key))
+		{
+			return;
+		}
 		try
 		{
-			auto subnetData = data["subnet"].get<std::array<int, 3>>(); // Directly get the array
-			if (std::all_of(subnetData.begin(), subnetData.end(), [](int part) { return part >= 0 && part <= 255; }))
+			const auto parts = data[key].get<std::array<int, std::tuple_size_v<std::remove_reference_t<decltype(value)>>>>();
+			if (std::all_of(parts.begin(), parts.end(), [](int part) { return part >= 0 && part <= 255; }))
 			{
-				std::transform(subnetData.begin(), subnetData.end(), configuredSubnet.begin(), [](int part) { return static_cast<std::uint8_t>(part); });
+				std::transform(parts.begin(), parts.end(), value.begin(), [](int part) { return static_cast<std::uint8_t>(part); });
 			}
 			else
 			{
-				std::cout << "[" << get_timestamp() << "] Invalid subnet " << data["subnet"].dump() << " (each part 0-255), using the default" << std::endl;
-				configuredSubnet = DEFAULT_SUBNET;
+				std::cout << "[" << get_timestamp() << "] Invalid " << key << " " << data[key].dump() << " (each part 0-255), using the default" << std::endl;
 			}
 		}
 		catch (const nlohmann::json::exception &e)
 		{
-			std::cout << "[" << get_timestamp() << "] Error parsing 'subnet': " << e.what() << std::endl;
-			configuredSubnet = DEFAULT_SUBNET; // Fallback to default
+			std::cout << "[" << get_timestamp() << "] Error parsing '" << key << "': " << e.what() << std::endl;
 		}
-	}
-	else
-	{
-		configuredSubnet = DEFAULT_SUBNET; // Key not found, use default
-	}
+	};
+	loadBytes("subnet", configuredSubnet, DEFAULT_SUBNET);
+	loadBytes("languageFormats", languageFormats, DEFAULT_LANGUAGE_FORMATS);
 
 	auto loadBoolean = [&data](const char *key, bool defaultValue) {
 		try
@@ -127,39 +129,30 @@ bool Settings::load(const std::filesystem::path &path)
 		tcVersion = DEFAULT_TC_VERSION; // Key not found, use default
 	}
 
-	if (data.contains("languageCode"))
-	{
+	auto loadCode = [&data](const char *key, const std::string &defaultValue, bool mayBeEmpty) {
+		// Not isalpha: it depends on the locale, and is undefined for a negative char
+		const auto isLetter = [](char c) { return ((c >= 'A') && (c <= 'Z')) || ((c >= 'a') && (c <= 'z')); };
+		if (!data.contains(key))
+		{
+			return defaultValue;
+		}
 		try
 		{
-			languageCode = data["languageCode"].get<std::string>();
+			const auto code = data[key].get<std::string>();
+			if ((mayBeEmpty && code.empty()) || ((2 == code.size()) && isLetter(code[0]) && isLetter(code[1])))
+			{
+				return code;
+			}
+			std::cout << "[" << get_timestamp() << "] Invalid " << key << " " << data[key].dump() << ", using default " << defaultValue << std::endl;
 		}
 		catch (const nlohmann::json::exception &e)
 		{
-			std::cout << "[" << get_timestamp() << "] Error parsing 'languageCode': " << e.what() << std::endl;
-			languageCode = DEFAULT_LANGUAGE_CODE;
+			std::cout << "[" << get_timestamp() << "] Error parsing '" << key << "': " << e.what() << std::endl;
 		}
-	}
-	else
-	{
-		languageCode = DEFAULT_LANGUAGE_CODE;
-	}
-
-	if (data.contains("countryCode"))
-	{
-		try
-		{
-			countryCode = data["countryCode"].get<std::string>();
-		}
-		catch (const nlohmann::json::exception &e)
-		{
-			std::cout << "[" << get_timestamp() << "] Error parsing 'countryCode': " << e.what() << std::endl;
-			countryCode = DEFAULT_COUNTRY_CODE;
-		}
-	}
-	else
-	{
-		countryCode = DEFAULT_COUNTRY_CODE;
-	}
+		return defaultValue;
+	};
+	languageCode = loadCode("languageCode", DEFAULT_LANGUAGE_CODE, false);
+	countryCode = loadCode("countryCode", DEFAULT_COUNTRY_CODE, true);
 
 	return true;
 }
@@ -179,6 +172,7 @@ bool Settings::save() const
 	data["tcVersion"] = tcVersion;
 	data["languageCode"] = languageCode;
 	data["countryCode"] = countryCode;
+	data["languageFormats"] = languageFormats;
 
 	return config_file::write(get_filename_path("settings.json"), data.dump(4));
 }
@@ -348,6 +342,23 @@ bool Settings::set_country_code(std::string code, bool save)
 {
 	std::scoped_lock lock(settingsMutex);
 	countryCode = code;
+	if (save)
+	{
+		return this->save();
+	}
+	return true;
+}
+
+std::array<std::uint8_t, 4> Settings::get_language_formats() const
+{
+	std::scoped_lock lock(settingsMutex);
+	return languageFormats;
+}
+
+bool Settings::set_language_formats(std::array<std::uint8_t, 4> formats, bool save)
+{
+	std::scoped_lock lock(settingsMutex);
+	languageFormats = formats;
 	if (save)
 	{
 		return this->save();
