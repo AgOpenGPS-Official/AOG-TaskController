@@ -3552,6 +3552,75 @@ TEST_P(SectionOverrides, DemandAfterAllOffTurnsSectionsOnAgain)
 	EXPECT_EQ(ALL_ON, take_commands()) << "demand all on again";
 }
 
+// The operator switches the implement to automatic on its own terminal
+TEST_P(SectionOverrides, ImplementGoingToAutomaticGetsTheDemand)
+{
+	enable_auto();
+	set_implement_state(BOOM_ELEMENT_NUMBER, 160, 0);
+	pump(2000);
+	demand_all_on();
+	EXPECT_EQ(std::set<Command>{}, take_commands()) << "demand while the implement is in manual";
+
+	set_implement_state(BOOM_ELEMENT_NUMBER, 160, 1);
+	client->on_value_changed_trigger(BOOM_ELEMENT_NUMBER, 160);
+	pump(100);
+	EXPECT_EQ(ALL_ON, take_commands()) << "the unchanged demand";
+}
+
+TEST_P(SectionOverrides, LostDemandTurnsEverySectionOffOnce)
+{
+	const auto pump_checked = [this](std::uint32_t ms) {
+		for (std::uint32_t i = 0; i < ms / 10; i++)
+		{
+			tc->check_section_demand_lost();
+			pump(10);
+		}
+	};
+	enable_auto();
+	demand_all_on();
+	pump_checked(1500);
+	EXPECT_EQ(ALL_ON, take_commands()) << "a short gap changes nothing";
+	demand_all_on();
+	pump_checked(1500);
+	EXPECT_EQ(std::set<Command>{}, take_commands()) << "the demand still arrives";
+
+	pump_checked(1000);
+	EXPECT_EQ(ALL_OFF, take_commands()) << "2 s without demand";
+	pump_checked(3000);
+	EXPECT_EQ(std::set<Command>{}, take_commands()) << "only once";
+
+	demand_all_on();
+	EXPECT_EQ(ALL_ON, take_commands()) << "the demand is back";
+}
+
+TEST_P(SectionOverrides, StoppingTurnsSectionsOffThenGoesToManual)
+{
+	enable_auto();
+	demand_all_on();
+	take_commands_in_order();
+
+	EXPECT_TRUE(tc->release_implements());
+	pump(100);
+	const std::vector<Command> commands = take_commands_in_order();
+	std::set<Command> expected = ALL_OFF;
+	expected.insert({ 1, 160, 0 });
+	EXPECT_EQ(expected, std::set<Command>(commands.begin(), commands.end()));
+	ASSERT_FALSE(commands.empty());
+	EXPECT_EQ((Command{ 1, 160, 0 }), commands.back()) << "manual comes last";
+}
+
+TEST_P(SectionOverrides, StoppingWhileManualSendsNothing)
+{
+	enable_auto();
+	tc->update_section_control_enabled(false);
+	pump(100);
+	take_commands();
+
+	EXPECT_FALSE(tc->release_implements());
+	pump(100);
+	EXPECT_EQ(std::set<Command>{}, take_commands());
+}
+
 TEST_P(SectionOverrides, AllOffWhileManualSendsNothing)
 {
 	enable_auto();
