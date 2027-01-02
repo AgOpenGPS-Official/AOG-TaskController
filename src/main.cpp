@@ -18,6 +18,7 @@
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -168,6 +169,12 @@ public:
 		return canChannel;
 	}
 
+	/// Nothing when it is not given on the command line
+	std::optional<bool> get_tecu_enabled() const
+	{
+		return tecuEnabled;
+	}
+
 	bool is_file_logging() const
 	{
 		return fileLogging;
@@ -184,6 +191,7 @@ private:
 			std::cout << "  --version\t\tShow the version of the application\n";
 			std::cout << "  --can_adapter=<driver>\tSelect the CAN driver (peak-pcan, innomaker-usb2can, rusoku-toucan, sys-tec-usb2can, candlelight, proemion, kvaser, socketcan, isobridge)\n";
 			std::cout << "  --can_channel=<channel>\tSelect the CAN channel (numeric, interface name e.g. can0 for socketcan, IP address[:port] for proemion, or the Teensy IPv4 address for isobridge)\n";
+			std::cout << "  --tecu_enabled=<true|false>\tSave the tecuEnabled setting, as from the VT\n";
 			std::cout << "  --log_level=<level>\tSet the log level (debug, info, warning, error, critical)\n";
 			std::cout << "  --log2file\t\tLog to file\n";
 			std::exit(0);
@@ -271,6 +279,22 @@ private:
 				return false;
 			}
 		}
+		else if ("--tecu_enabled" == key)
+		{
+			if (("true" == value) || ("1" == value))
+			{
+				tecuEnabled = true;
+			}
+			else if (("false" == value) || ("0" == value))
+			{
+				tecuEnabled = false;
+			}
+			else
+			{
+				std::cout << "Invalid TECU value: " << value << " (expected true or false)" << std::endl;
+				return false;
+			}
+		}
 		else
 		{
 			return false;
@@ -282,6 +306,7 @@ private:
 	CANAdapter canAdapter = CANAdapter::NONE;
 	std::string canChannel;
 	bool fileLogging = false;
+	std::optional<bool> tecuEnabled;
 };
 
 static std::shared_ptr<isobus::CANHardwarePlugin> create_can_driver(const ArgumentProcessor &args)
@@ -403,6 +428,18 @@ static std::shared_ptr<isobus::CANHardwarePlugin> prepare_application(const std:
 		return nullptr;
 	}
 #endif
+
+	if (const auto tecuEnabled = argumentProcessor.get_tecu_enabled())
+	{
+		// Stored before the application loads its settings, so it applies to this run
+		Settings settings;
+		settings.load();
+		if (settings.is_tecu_enabled() != *tecuEnabled)
+		{
+			settings.set_tecu_enabled(*tecuEnabled);
+		}
+		std::cout << "tecuEnabled: " << (*tecuEnabled ? "true" : "false") << " (--tecu_enabled)" << std::endl;
+	}
 
 	return create_can_driver(argumentProcessor);
 }
