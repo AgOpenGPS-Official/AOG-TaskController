@@ -60,10 +60,12 @@ bool SectionDemand::is_arriving() const
 
 SectionDemand::Warning SectionDemand::check_working(std::uint64_t name, const std::string &client, bool automatic, const std::vector<bool> &actual, std::uint32_t nowMs, const std::vector<std::uint8_t> &aogSectionOf)
 {
+	// Demanded: AOG asks for any of the sections this implement follows (by default its own, one to one)
 	bool demanded = false;
-	for (std::size_t i = 0; arriving && !demanded && (i < actual.size()); i++)
+	const std::size_t followed = aogSectionOf.empty() ? actual.size() : aogSectionOf.size();
+	for (std::size_t i = 0; arriving && !demanded && (i < followed); i++)
 	{
-		const std::size_t demandIndex = (i < aogSectionOf.size()) ? aogSectionOf[i] : i;
+		const std::size_t demandIndex = aogSectionOf.empty() ? i : aogSectionOf[i];
 		demanded = (demandIndex < demand.size()) && demand[demandIndex];
 	}
 	const bool workingNow = (actual.end() != std::find(actual.begin(), actual.end(), true));
