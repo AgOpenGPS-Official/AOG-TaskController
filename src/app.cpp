@@ -472,6 +472,7 @@ void Application::setup_task_controller_server()
 	tcLanguageInterface->initialize();
 	isobus::CANHardwareInterface::get_periodic_update_event_dispatcher().add_listener([this]() { apply_language(); });
 	tcServer->initialize_without_language_interface();
+	tcServer->set_group_overlapping_sections(settings->is_group_overlapping_sections());
 	const auto directory = std::filesystem::path(Settings::get_filename_path("tasks.json")).parent_path();
 	tcServer->load_tasks(directory);
 	officeImport.load(directory);
@@ -1368,17 +1369,20 @@ bool Application::update()
 			}
 
 			anyClientWithSections = true;
-			std::vector<uint8_t> data = { state.is_section_control_enabled(), state.get_number_of_sections() };
+
+			// AOG's sections: overlapping implement sections are reported as one (identity mapping otherwise)
+			const std::uint8_t aogSections = state.get_number_of_aog_sections();
+			std::vector<uint8_t> data = { state.is_section_control_enabled(), aogSections };
 
 			std::uint8_t sectionIndex = 0;
-			while (sectionIndex < state.get_number_of_sections())
+			while (sectionIndex < aogSections)
 			{
 				std::uint8_t byte = 0;
 				for (std::uint8_t i = 0; i < 8; i++)
 				{
-					if (sectionIndex < state.get_number_of_sections())
+					if (sectionIndex < aogSections)
 					{
-						byte |= (state.get_section_actual_state(sectionIndex) == SectionState::ON) << i;
+						byte |= state.is_aog_section_on(sectionIndex) << i;
 						sectionIndex++;
 					}
 				}
@@ -1942,16 +1946,20 @@ void Application::check_section_demand()
 		const std::uint64_t name = client.first->get_NAME().get_full_name();
 		auto &state = client.second;
 		std::vector<bool> actual;
+		std::vector<std::uint8_t> aogSectionOf;
 		for (std::uint8_t i = 0; i < state.get_number_of_sections(); i++)
 		{
 			actual.push_back(SectionState::ON == state.get_section_actual_state(i));
+			// AOG section this implement section belongs to (grouped sections share one)
+			aogSectionOf.push_back(state.get_aog_section_for_section(i));
 		}
 		workingNow = workingNow || (actual.end() != std::find(actual.begin(), actual.end(), true));
 		const auto warning = sectionDemand.check_working(name,
 		                                                 format_hex_address(client.first->get_address()),
 		                                                 state.is_section_control_enabled(),
 		                                                 actual,
-		                                                 nowMs);
+		                                                 nowMs,
+		                                                 aogSectionOf);
 		if (SectionDemand::Warning::Cleared == warning)
 		{
 			events.resolve(implement_event_key("wwd", name));
