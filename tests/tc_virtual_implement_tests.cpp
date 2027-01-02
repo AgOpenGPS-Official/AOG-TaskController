@@ -3826,3 +3826,53 @@ TEST(GeometryRequests, BoomOfSection)
 	ASSERT_TRUE(boom_of_section(pool, element(5)));
 	EXPECT_EQ(3, boom_of_section(pool, element(5))->get_object_id());
 }
+
+// Two 3 m sections side by side, with their position in the DDOP, so the TC can cut them into strips.
+class StripsImplement : public ImplementOnBus
+{
+protected:
+	void SetUp() override
+	{
+		ImplementOnBus::SetUp();
+		if (HasFatalFailure())
+		{
+			return;
+		}
+		auto pool = std::make_shared<isobus::DeviceDescriptorObjectPool>(3);
+		const std::array<std::uint8_t, 7> localization = { 'e', 'n', 0x50, 0x00, 0x55, 0x55, 0xFF };
+		bool ok = pool->add_device("Test implement", "1.0", "1", "TEST1", localization, {}, clientNAME.get_full_name());
+		ok = ok && pool->add_device_element("Device", 0, 0, Element::Type::Device, DEVICE_ELEMENT_ID);
+		ok = ok && pool->add_device_element("Boom", BOOM_ELEMENT_NUMBER, DEVICE_ELEMENT_ID, Element::Type::Function, BOOM_ID);
+		std::uint16_t nextId = PROCESS_DATA_ID;
+		auto add_child = [&](std::uint16_t parent, std::uint16_t id) {
+			std::static_pointer_cast<Element>(pool->get_object_by_id(parent))->add_reference_to_child_object(id);
+		};
+		for (const std::uint16_t ddi : { 160, 290 })
+		{
+			ok = ok && pool->add_device_process_data("PD", ddi, isobus::NULL_OBJECT_ID, static_cast<std::uint8_t>(Properties::Settable), static_cast<std::uint8_t>(Trigger::OnChange), nextId);
+			add_child(BOOM_ID, nextId++);
+		}
+		for (std::uint8_t i = 0; i < 2; i++)
+		{
+			const auto section = static_cast<std::uint16_t>(SECTION_ID + i);
+			ok = ok && pool->add_device_element("Section", static_cast<std::uint16_t>(BOOM_ELEMENT_NUMBER + 1 + i), BOOM_ID, Element::Type::Section, section);
+			ok = ok && pool->add_device_property("Offset", (0 == i) ? -1500 : 1500, 135, isobus::NULL_OBJECT_ID, nextId);
+			add_child(section, nextId++);
+			ok = ok && pool->add_device_property("Width", 3000, 67, isobus::NULL_OBJECT_ID, nextId);
+			add_child(section, nextId++);
+		}
+		ASSERT_TRUE(ok) << "could not build the pool";
+		connect(pool, 2);
+	}
+};
+
+TEST_F(StripsImplement, SharedStripsGoWithTheImplement)
+{
+	EXPECT_FALSE(tc->get_shared_aog_sections()) << "groupOverlappingSections is off";
+	tc->set_group_overlapping_sections(true);
+	ASSERT_EQ(2, tc->get_shared_aog_sections().value_or(0));
+
+	const auto partnerCF = tc->get_clients().begin()->first;
+	ASSERT_TRUE(tc->deactivate_object_pool(partnerCF));
+	EXPECT_FALSE(tc->get_shared_aog_sections()) << "nothing is left to cut into strips";
+}

@@ -1402,7 +1402,8 @@ bool MyTCServer::deactivate_object_pool(std::shared_ptr<isobus::ControlFunction>
 	taskTotals.client_left(partnerCF->get_NAME().get_full_name());
 	if (clients.erase(partnerCF) > 0)
 	{
-		match_rate_elements_after_client_change(); // an Auto element held back by this implement's may resolve now		update_aog_section_maps(); // the strips may change without this implement
+		match_rate_elements_after_client_change(); // an Auto element held back by this implement's may resolve now
+		update_aog_section_maps(); // the strips may change without this implement
 	}
 	uploadedPools.erase(partnerCF);
 	return true;
