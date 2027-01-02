@@ -194,3 +194,16 @@ TEST(AogLineDeviation, NoDistanceIsNotADeviation)
 {
 	EXPECT_FALSE(aog_line_deviation_to_mm(AOG_NO_LINE_DEVIATION_MM * 100).has_value());
 }
+
+// NMEA 2000 PGN 129283: 0.01 m, and bits 6-7 of the second byte are Navigation Terminated
+TEST(Nmea2000Xte, DeviationIsUsable)
+{
+	EXPECT_EQ((std::array<std::uint8_t, 8>{ 7, 0x31, 0x19, 0x00, 0x00, 0x00, 0xFF, 0xFF }), nmea2000_xte_message(7, 250));
+	EXPECT_EQ((std::array<std::uint8_t, 8>{ 7, 0x31, 0x85, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }), nmea2000_xte_message(7, -1234));
+	EXPECT_EQ((std::array<std::uint8_t, 8>{ 7, 0x31, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF }), nmea2000_xte_message(7, 0));
+}
+
+TEST(Nmea2000Xte, NoLineIsTerminatedAndNotAvailable)
+{
+	EXPECT_EQ((std::array<std::uint8_t, 8>{ 7, 0x71, 0xFF, 0xFF, 0xFF, 0x7F, 0xFF, 0xFF }), nmea2000_xte_message(7, aog_line_deviation_to_mm(3200000)));
+}

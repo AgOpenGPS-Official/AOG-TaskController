@@ -11,6 +11,7 @@
 
 #include <array>
 #include <cstdint>
+#include <filesystem>
 #include <mutex>
 #include <string>
 
@@ -23,6 +24,11 @@ public:
      * @return True if the settings were loaded successfully, false otherwise
      */
 	bool load();
+
+	/// @brief Loads the settings from this file. Never throws: when the file is not valid JSON, the settings keep
+	/// their defaults and the file is renamed to <name>.<Unix time>.bad
+	/// @returns true if the file was read
+	bool load(const std::filesystem::path &path);
 
 	/**
      * @brief Save the settings to specified file
@@ -160,6 +166,20 @@ public:
 	bool set_country_code(std::string code, bool save = true);
 
 	/**
+	 * @brief Get the configured language formats
+	 * @return Bytes 3 to 6 of the Language Command (decimal symbol and time format, date format, units)
+	 */
+	std::array<std::uint8_t, 4> get_language_formats() const;
+
+	/**
+	 * @brief Set the language formats
+	 * @param formats Bytes 3 to 6 of the Language Command (decimal symbol and time format, date format, units)
+	 * @param save Whether or not to save the settings to file
+	 * @return True if the setting was set successfully, false otherwise
+	 */
+	bool set_language_formats(std::array<std::uint8_t, 4> formats, bool save = true);
+
+	/**
 	 * @brief Get the absolute path to the settings file
 	 * @param filename The filename to get the path for
 	 * @return The absolute path to the settings file
@@ -186,6 +206,7 @@ private:
 	constexpr static std::uint8_t DEFAULT_TC_VERSION = 3; ///< SecondEditionDraft (V3 default for maximum implement compatibility)
 	static const std::string DEFAULT_LANGUAGE_CODE;
 	static const std::string DEFAULT_COUNTRY_CODE;
+	constexpr static std::array<std::uint8_t, 4> DEFAULT_LANGUAGE_FORMATS = { 0x50, 3, 0, 0 }; ///< Decimal point, 12 h, mm/dd/yyyy, metric
 	std::array<std::uint8_t, 3> configuredSubnet = DEFAULT_SUBNET;
 	bool tecuEnabled = DEFAULT_TECU_ENABLED;
 	bool nmeaSendEnabled = DEFAULT_NMEA_SEND_ENABLED;
@@ -197,4 +218,5 @@ private:
 	std::uint8_t tcVersion = DEFAULT_TC_VERSION;
 	std::string languageCode = DEFAULT_LANGUAGE_CODE;
 	std::string countryCode = DEFAULT_COUNTRY_CODE;
+	std::array<std::uint8_t, 4> languageFormats = DEFAULT_LANGUAGE_FORMATS;
 };

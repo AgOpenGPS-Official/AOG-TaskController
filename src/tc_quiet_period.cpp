@@ -41,6 +41,7 @@ TcQuietPeriod::Recovery TcQuietPeriod::recover(std::uint64_t name, const std::st
 	if (MAX_RECOVERIES == attempts)
 	{
 		attempts++; // Log once
+		lastRecoveryMs = nowMs; // The next recovery's messages would replace the power-cycle alert in AgOpenGPS
 		log("TC") << "Client " << client << " is still talking to us without being connected after "
 		          << static_cast<int>(MAX_RECOVERIES)
 		          << " quiet periods; giving up. Power-cycle the implement to reconnect it." << std::endl;

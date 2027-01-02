@@ -180,8 +180,9 @@ void TaskTotals::client_connected(std::uint64_t name, isobus::DeviceDescriptorOb
 	Client &added = clients[name] = std::move(client);
 	if (is_period_running())
 	{
-		store.tasks[task].periods.back().allocations.push_back({ added.device, localTime(), {} });
-		add_office_totals(store.tasks[task], store.tasks[task].periods.back().values);
+		TaskPeriod &period = store.tasks[task].periods.back();
+		period.allocations.push_back({ added.device, localTime(), {} });
+		add_office_totals(store.tasks[task], period.allocations, period.values);
 	}
 	if ((phase == Phase::Running || phase == Phase::Pausing) && took_part(added))
 	{
@@ -471,8 +472,8 @@ bool TaskTotals::move_visit(const Visit &visit, const std::optional<OfficeLink> 
 
 	Task &left = store.tasks[from];
 	Task &picked = store.tasks[*target];
-	const std::vector<TotalValue> before = values_before(left, visit.period);
-	const std::vector<TotalValue> already = values_before(picked, picked.periods.size());
+	const std::vector<TotalValue> before = values_before(left, visit.period, left.periods.back().allocations);
+	const std::vector<TotalValue> already = values_before(picked, picked.periods.size(), left.periods.back().allocations);
 	TaskPeriod moved = std::move(left.periods.back());
 	left.periods.pop_back();
 
@@ -541,7 +542,7 @@ bool TaskTotals::move_visit(const Visit &visit, const std::optional<OfficeLink> 
 		mark_picked(before, carried);
 	}
 	save();
-	log("Tasks") << "Moved the visit to \"" << field << "\" to " << (picked.office ? "office task \"" + picked.office->name + "\"" : "no office task") << std::endl;
+	log("Tasks") << "Moved the visit to \"" << field << "\" to " << (picked.office ? "office task \"" + picked.office->display_name() + "\"" : "no office task") << std::endl;
 	return true;
 }
 
@@ -699,7 +700,13 @@ void TaskTotals::begin(std::uint32_t nowMs)
 	store.tasks[task].field = field;
 	shifts.clear();
 
-	std::vector<TotalValue> values = values_before(store.tasks[task], store.tasks[task].periods.size());
+	const std::string start = localTime();
+	std::vector<DeviceAllocation> allocations;
+	for (const auto &[name, client] : clients)
+	{
+		allocations.push_back({ client.device, start, {} });
+	}
+	std::vector<TotalValue> values = values_before(store.tasks[task], store.tasks[task].periods.size(), allocations);
 	std::uint32_t number = 0;
 	for (const Task &record : store.tasks)
 	{
@@ -708,11 +715,7 @@ void TaskTotals::begin(std::uint32_t nowMs)
 			number = std::max(number, earlier.number);
 		}
 	}
-	TaskPeriod &period = store.tasks[task].periods.emplace_back(TaskPeriod{ localTime(), {}, std::move(values), {}, field, number + 1 });
-	for (const auto &[name, client] : clients)
-	{
-		period.allocations.push_back({ client.device, period.start, {} });
-	}
+	store.tasks[task].periods.push_back({ start, {}, std::move(values), std::move(allocations), field, number + 1 });
 	log("Tasks") << (resumed ? "Resumed" : "Started") << " task \"" << field << "\" with " << total_count() << " totals" << std::endl;
 	// A power cut before the first totals are in must also leave a task to report
 	save();
@@ -1011,47 +1014,72 @@ std::optional<std::size_t> TaskTotals::plain_record(const std::string &field) co
 	return plain && !store.tasks[*plain].finished ? plain : std::nullopt;
 }
 
-std::vector<TotalValue> TaskTotals::values_before(const Task &record, std::size_t period) const
+std::vector<TotalValue> TaskTotals::values_before(const Task &record, std::size_t period, const std::vector<DeviceAllocation> &allocations) const
 {
 	std::vector<TotalValue> values;
 	if (period > 0)
 	{
 		values = record.periods[period - 1].values;
 	}
-	add_office_totals(record, values);
+	add_office_totals(record, allocations, values);
 	return values;
 }
 
-void TaskTotals::add_office_totals(const Task &record, std::vector<TotalValue> &values) const
+void TaskTotals::add_office_totals(const Task &record, const std::vector<DeviceAllocation> &allocations, std::vector<TotalValue> &values) const
 {
 	if (!record.office)
 	{
 		return;
 	}
-	for (std::size_t device = 0; device < store.devices.size(); ++device)
+	const std::vector<OfficeTotal> &totals = record.office->totals;
+	std::map<std::size_t, std::map<std::pair<std::uint16_t, std::uint16_t>, bool>> listed; // Reading the XML is slow, so once and only when needed
+	for (const OfficeTotal &total : totals)
 	{
-		const TaskDevice &known = store.devices[device];
-		std::optional<std::map<std::pair<std::uint16_t, std::uint16_t>, bool>> listed; // Reading the XML is slow, so once and only when needed
-		for (const OfficeTotal &total : record.office->totals)
+		if (total.structureLabel.size() < BASE_LABEL_DIGITS)
 		{
-			if (known.name != total.client || total.structureLabel.size() < BASE_LABEL_DIGITS || !known.structureLabel.ends_with(total.structureLabel))
+			continue;
+		}
+		std::vector<TotalValue> matches; // More than one when an implement is stored with and without an extension of its label
+		for (std::size_t device = 0; device < store.devices.size(); ++device)
+		{
+			const TaskDevice &known = store.devices[device];
+			if (known.name != total.client || !known.structureLabel.ends_with(total.structureLabel))
 			{
 				continue;
 			}
-			if (!listed)
-			{
-				listed = isoxml::device_totals(known.xml);
-			}
-			const auto found = listed->find({ total.element, total.ddi });
-			if (found == listed->end())
+			const bool hasItsOwn = known.structureLabel != total.structureLabel && std::any_of(totals.begin(), totals.end(), [&](const OfficeTotal &t) {
+				                       return t.client == total.client && t.structureLabel == known.structureLabel && t.element == total.element && t.ddi == total.ddi;
+			                       });
+			if (hasItsOwn)
 			{
 				continue;
 			}
-			const TotalValue value{ device, total.element, total.ddi, total.value, found->second };
-			if (find_same(values, value) == nullptr)
+			if (!listed.contains(device))
 			{
-				values.push_back(value);
+				listed[device] = isoxml::device_totals(known.xml);
 			}
+			const auto found = listed[device].find({ total.element, total.ddi });
+			if (found != listed[device].end())
+			{
+				matches.push_back({ device, total.element, total.ddi, total.value, found->second });
+			}
+		}
+
+		// The first that took part stays the same during a visit, so a later move takes off what was added here
+		const auto first = std::find_first_of(allocations.begin(), allocations.end(), matches.begin(), matches.end(), [](const DeviceAllocation &a, const TotalValue &m) { return a.device == m.device; });
+		const auto owner = first != allocations.end() ? std::find_if(matches.begin(), matches.end(), [&first](const TotalValue &m) { return m.device == first->device; }) : matches.begin();
+		if (matches.empty() || (first == allocations.end() && matches.size() > 1) || find_same(values, *owner) != nullptr)
+		{
+			continue;
+		}
+		const auto holder = std::find_if(values.begin(), values.end(), [&matches](const TotalValue &v) { return find_same(matches, v) != nullptr; });
+		if (holder == values.end())
+		{
+			values.push_back(*owner);
+		}
+		else if (first != allocations.end() && holder->value == total.value) // Nothing was counted on it yet
+		{
+			*holder = *owner;
 		}
 	}
 }

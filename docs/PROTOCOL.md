@@ -88,8 +88,9 @@ All PGNs sent **by AgIO/AgValonia to the TC** use source `0x7F`, except `0xD6` (
 
 | PGN | Name | Length | Payload |
 |---|---|---|---|
+| `0x64` (100) | Corrected position | 16 or 24 | `[longitude f64, latitude f64, heading f64]` in degrees, little-endian. Older AOG versions send no heading. See below. |
 | `0xC9` (201) | Subnet detection | 5 | `[0xC9, 0xC9, IP0, IP1, IP2]` |
-| `0xD6` (214) | GPS/IMU data | variable (≥39 used) | Only byte 38 (fix quality) is parsed today; rest of frame is currently unused. Source `0x7C`. |
+| `0xD6` (214) | GPS/IMU data | variable (≥39 used) | `[longitude f64, latitude f64, dual-antenna heading f32, course f32]`, and the fix quality in byte 38. The rest is not used. Source `0x7C`. See below. |
 | `0xE5` (229) | Section states (64 sections) | 8 | Bitfield: bit `8·j + i` of byte `j` is section `(8j + i)` ON/OFF |
 | `0xF1` (241) | Section control mode | 1 | `[mode]` where `1` = enabled, `0` = disabled |
 | `0xF2` (242) | Process data | 6 or 7 | `[DDI_lo, DDI_hi, val0, val1, val2, val3]` — DDI is little-endian `uint16`; value is little-endian `int32`. Rate setpoints add `[channel]` (see below) |
@@ -104,13 +105,25 @@ Tells the TC which `/24` subnet AgIO/AgValonia lives on. The first two payload b
 
 On receipt the TC sets and saves `settings.subnet = [IP0, IP1, IP2]` and re-runs NIC enumeration for the address shown in the UI. The socket stays bound to `0.0.0.0`, so nothing is rebound. Useful for plug-and-play scenarios where the host may move between subnets.
 
+#### `0x64` — Corrected position
+
+AOG sends it with every GPS fix, and AgIO forwards it to 8888 by default. AgOpenWeb sends it only when "Send corrected position" is ticked under Network IO, which is off by default. It is the message GPS_Out uses for its "Roll Corrected" position.
+
+It is the antenna position, corrected for roll and the antenna's sideways offset. It is **not** the pivot axle or the implement. AOG sends it without roll data too, then without the roll correction.
+
+The TC uses the same rule for every sender: the corrected position from `0x64` while it arrives, else the receiver's own from `0xD6`, else none. Each is kept for 2 s. The log says which one is in use. By default AOG with AgIO gives `0x64`, and AgOpenWeb gives `0xD6`.
+
+AOG's simulator sends `0x64` too, and nothing in the message says it is simulated.
+
 #### `0xD6` — GPS/IMU data
 
 Built by AgIO's NMEA parser from the GPS receiver's NMEA sentences (serial and UDP input both go through it), source `0x7C` (not `0x7F`). No hardware sends this PGN directly.
 
-AgIO always sends it to AOG over loopback, but only sends it to the module network on 8888 when the AgIO profile setting `setUDP_isSendNMEAToUDP` is on. That setting defaults to off and has had no UI since Feb 2024, so on a default AgIO install the TC never receives `0xD6`. This is tracked upstream in [AgOpenGPS#1231](https://github.com/AgOpenGPS-Official/AgOpenGPS/issues/1231).
+AgIO always sends it to AOG over loopback, but only sends it to the module network on 8888 when the AgIO profile setting `setUDP_isSendNMEAToUDP` is on. That setting defaults to off and has had no UI since Feb 2024, so on a default AgIO install the TC never receives `0xD6`. This is tracked upstream in [AgOpenGPS#1231](https://github.com/AgOpenGPS-Official/AgOpenGPS/issues/1231). AgOpenWeb always sends it to the TC.
 
-The TC only reads byte 38: the fix-quality code (`0`=invalid, `1`=GPS, `2`=DGPS, `3`=PPS, `4`=RTK Fixed, `5`=RTK Float, `6`=Estimated, `7`=Manual, `8`=Simulated — the NMEA 2000 GNSS Method values DDI 514 uses). Values `0`–`8` are forwarded unchanged to implements as DDI 514 (GNSSQuality) — see §5.2.
+Its position is the antenna position as the receiver gave it, without roll or antenna offset correction. The TC uses it only while no `0x64` arrives, and not when the fix quality is `0`. The heading is the dual-antenna one, or the course over ground without it.
+
+Byte 38 is the fix-quality code (`0`=invalid, `1`=GPS, `2`=DGPS, `3`=PPS, `4`=RTK Fixed, `5`=RTK Float, `6`=Estimated, `7`=Manual, `8`=Simulated — the NMEA 2000 GNSS Method values DDI 514 uses). Values `0`–`8` are forwarded unchanged to implements as DDI 514 (GNSSQuality) — see §5.2.
 
 Fallbacks when there is no usable fix-quality value:
 
@@ -184,6 +197,8 @@ The TC maps each field name to a persistent 16-bit index, stored one `index,name
 While the field is open the TC requests every total with the Total trigger method once a minute, and once more after it closes, for at most 15 s. Manufacturer-specific DDIs (`0xE000` and up) are skipped, as nothing says what they mean. The totals are stored per field in `tasks.json` (see §3). An implement whose DDOP can't be exported as valid ISOXML, for example one that uses an element number twice, is left out. From a sender without `0xF3` the bit stays 1 and no totals are stored.
 
 A task goes on each time its field opens again, until the operator finishes it on the VT's Task page. Finishing doesn't stop a task whose field is open: it stops when the field closes, and the next time that field opens a new task starts. "Keep task open" takes the finish back.
+
+The operator can move the visit that runs, or the last one, to a task from farm management software and back (see "Task files" in §3). The bit doesn't change for that. An implement that has counted nothing in this visit is set to that task's totals at once: the TC requests its totals first and sets nothing if one has moved. An implement that has counted gets nothing: it counts on from the value it had, and the TC corrects what it reports until the field closes. The next time the field opens, the task of the last visit to that field goes on. When that one is finished, or from an older office file, the field's last task without an office task goes on, or a new one starts.
 
 If the TC stops while a task runs (a power cut, or the PC shut down with the field open), the period ends at the last save. After the next start, once AgOpenGPS reports no open field, the VT asks the operator to open that field again or to finish the task. When AgOpenGPS still has the field open, the task just goes on.
 
@@ -277,7 +292,7 @@ What the implement reports for each RateController rate channel (see `0xF4`), so
 | 16–19 | Working width | `int32`, mm: the width the channel's implements work with now (see below) |
 | 20–23 | Area | `int32`, m²: the area the channel's implements have worked (see below) |
 | 24–27 | Default rate | `int32`, raw in the setpoint DDI's unit (as bytes 3–6): the default rate (DDI 3 / 8 / 13) of the first element on the channel that declares one, i.e. what the implement applies when the channel hands back (158 = 0); on RateController's board this is the operator's VT base rate. `-1` = not known. A change on the implement reaches the TC only with its next DDOP upload |
-| 28 | VT units | Byte 4 of the VT's Language Command (PGN 0xFE0F, from a CF with NAME function 29), as sent: bits 0–1 mass (0 kg/t, 1 imperial lb, 2 US lb), 2–3 volume (0 L, 1 imperial gal, 2 US gal), 4–5 area (0 ha, 1 ac), 6–7 distance (0 metric, 1 imperial/US); 3 in a field = no action. `0xFF` = no Language Command seen yet (the TC asks for one every 10 s until it has it). The same for every channel |
+| 28 | VT units | Byte 4 of the Language Command (PGN 0xFE0F) of the VT the TC is connected to, as sent: bits 0–1 mass (0 kg/t, 1 imperial lb, 2 US lb), 2–3 volume (0 L, 1 imperial gal, 2 US gal), 4–5 area (0 ha, 1 ac), 6–7 distance (0 metric, 1 imperial/US); 3 in a field = no action. `0xFF` = no setup heard from a VT since the TC started (the TC asks its VT until it answers: every second for the first 10 tries, then every 10 s), or the VT sent "no action" in all four fields. When another VT takes over, the old value stays until the new one answers. The same for every channel |
 | 29–32 | Rate DVP scale | `float32`, little-endian: the Device Value Presentation of the setpoint rate of the first element on the channel that declares one; shown value = raw × scale (the DVP offset is not sent). `0` = no DVP |
 | 33 | DVP text length | `n`, 0–32 |
 | 34… | DVP text | `n` bytes: the DVP's unit text as the implement shows it (e.g. `US Gal/ac`, `Imp Gal/ha`, `kg/ha`), trailing spaces removed. Empty = the implement declares no presentation: use byte 28 (the VT's units) instead |
@@ -398,7 +413,8 @@ The TC reads `settings.json` from a per-user config directory:
     "vtEnabled": true,
     "tcVersion": 3,
     "languageCode": "en",
-    "countryCode": "US"
+    "countryCode": "US",
+    "languageFormats": [80, 3, 0, 0]
 }
 ```
 
@@ -411,9 +427,12 @@ The TC reads `settings.json` from a per-user config directory:
 | `vtEnabled` | `bool` | `true` | Register the Virtual Terminal client and display the TC UI when a VT is present. |
 | `tcVersion` | `integer` | `3` | Task Controller version code (`0`=DIS, `1`=FDIS.1, `2`=First Edition, `3`=Second Edition Draft, `4`=Second Published Edition). |
 | `languageCode` | `string` | `"en"` | Two-character language code advertised through the ISOBUS language interface. |
-| `countryCode` | `string` | `"US"` | Two-character country code advertised through the ISOBUS language interface. |
+| `countryCode` | `string` | `"US"` | Two-character country code advertised through the ISOBUS language interface. Empty = not specified. |
+| `languageFormats` | `int[4]` | `[80, 3, 0, 0]` | Bytes 3 to 6 of the Language Command: decimal symbol and time format, date format, units. |
 
-Unknown keys are ignored. Settings updates are written to a temporary file and atomically renamed over `settings.json`; the previous file is preserved if writing fails.
+`languageCode`, `countryCode` and `languageFormats` are taken from the connected VT, stored when they change, and used until a VT is heard. A hand edit lasts only until a VT with another setup connects. The TC sends them on the bus when it first hears the VT, when they change, when an implement answers our version request or asks for its stored pool (once the VT was heard), and on request. For the first 6.5 seconds after the start, a request is answered only once the VT was heard.
+
+Unknown keys are ignored. Settings updates are written to a temporary file and atomically renamed over `settings.json`; the previous file is preserved if writing fails. A `settings.json` that is not valid JSON is renamed to `settings.json.<Unix time>.bad` and the TC starts with the default settings.
 
 ### Task files
 
@@ -421,14 +440,14 @@ The totals the TC collects per field (see `0xF3`) are kept next to `settings.jso
 
 | File | Contents |
 |---|---|
-| `tasks.json` | One task per field, with a period for each time the field was open: start, stop, when each implement was connected, and the totals. Read at start-up. |
+| `tasks.json` | One task per field, or more once one is finished or an office task is picked, with a period for each time the field was open: start, stop, when each implement was connected, and the totals. A task the operator picked from an office file also has an `office` object: the folder, the task's ID and name, and the totals the office sent. Read at start-up. |
 | `TASKDATA/TASKDATA.XML` | The same tasks, implements and totals as ISOXML (ISO 11783-10, version 3.3), with a device allocation (`DAN`) for each time an implement was connected, for farm management software. The TC only writes it. |
 
 Both are saved when a field opens, once a minute while it is open, and when it closes. A `tasks.json` that can't be read is renamed to `tasks.json.<Unix time>.bad` and the TC starts with an empty one.
 
 To take the export to farm management software, close the field, wait until the VT's Task page shows PAUSED or FINISHED (the final totals take up to 15 s), then copy the whole `TASKDATA` folder to the root of a USB stick.
 
-The TC can also take in the `TASKDATA` folder your farm management software made. It checks it and keeps it. Its tasks can't be picked on the VT yet.
+The TC can also take in the `TASKDATA` folder your farm management software made. It checks it and keeps it, and the operator can pick its tasks on the VT.
 
 ```
 office/
@@ -450,6 +469,12 @@ The TC takes nothing in by itself. Once the copy has finished, press Import on t
 
 If another program has the current file open when the TC starts, the TC tries it again every second while no field is open, and uses no older one until then.
 
+When a field opens that has tasks in the current office file, the VT's events and the Home page say so. The operator picks one under Task, Task list. The names match when they are the same, in any mix of capitals, or when AgOpenGPS's name goes on after a space, as in "North 2026-12-22". The list has the tasks for this field first and all others below, so a field with another name can be picked for too. Tasks with the same name and field show their ID behind the name. Completed tasks aren't listed.
+
+Picking moves this visit and what was counted in it, not the older ones. It works while the field is open and after it closed, until another field opens, and also after a restart. "No office task" moves it back. When the task has totals from the office for the same implement (NAME, structure label, element and DDI), the TC counts on from them. An average, a maximum or a minimum can't be split, so it stays as the implement reports it. If the implement counted nothing in this visit, the task keeps its own.
+
+The picked work is still in `TASKDATA/TASKDATA.XML` like all other work. The TC doesn't write a file back to the office yet.
+
 The TC never deletes a file in `office/`. The XML files must be UTF-8 without a DOCTYPE, at most 10 MB together and 32 levels deep.
 
 ---
@@ -464,7 +489,7 @@ AOG-TaskController [options]
 |---|---|---|
 | `--help` | — | Print usage and exit. |
 | `--version` | — | Print git-describe version (with `-dirty` suffix on a dirty tree) and exit. |
-| `--can_adapter=<name>` | none | CAN driver. One of: `peak-pcan`, `innomaker-usb2can`, `rusoku-toucan`, `sys-tec-usb2can`, `candlelight` (alias `gs_usb`; candleLight/gs_usb firmware over WinUSB) (all Windows), `kvaser` (Kvaser interfaces through CANlib, needs the Kvaser driver, Windows), `socketcan` (Linux), `proemion` (Proemion CANlink WiFi-CAN devices over TCP, Windows and Linux). **Required** — the TC will not start without a driver. |
+| `--can_adapter=<name>` | none | CAN driver. One of: `peak-pcan`, `innomaker-usb2can`, `rusoku-toucan`, `sys-tec-usb2can`, `candlelight` (alias `gs_usb`; candleLight/gs_usb firmware over WinUSB) (all Windows), `kvaser` (Kvaser interfaces through CANlib, needs the Kvaser driver, Windows), `socketcan` (Linux), `proemion` (Proemion CANlink WiFi-CAN devices over TCP, Windows and Linux; the TC keeps trying for 60 s when it can't be reached at the start). **Required** — the TC will not start without a driver. |
 | `--can_channel=<id>` | — | Driver-specific channel. Numeric (`1`, `2`, ...) for Windows USB adapters (for `candlelight`, which adapter when several are plugged in; empty = `1`; for `kvaser`, `1` = CANlib channel 0); interface name (`can0`, `vcan0`) for SocketCAN; `<ip-or-host>[:port]` for `proemion` (port defaults to 30000). |
 | `--log_level=<lvl>` | — | One of `debug`, `info`, `warning`, `error`, `critical`. Filters AgIsoStack log output. |
 | `--log2file` | off | Also write all output to `<config>/logs/AOG-TaskController_YYYY-M-D_H-M.log`. |
@@ -490,11 +515,12 @@ Common NAME fields: Industry Group `2` (Agricultural), Device Class `0`, Manufac
 
 | PGN | Cadence | Producer | Purpose |
 |---|---|---|---|
-| `0xCB00` (Process Data) | 2 s | TC | ISO 11783-10 B.8.1 Task Controller Status. Status byte bit 1 = task totals active. |
-| `0x1F903` (NMEA2000 XTE) | 1 Hz | TC | Cross-track error, derived from AOG's guidance-line deviation PGN. |
+| `0xCB00` (Process Data) | 2 s, and when the status changes | TC | ISO 11783-10 B.8.1 Task Controller Status, sent by the stack's TC server. Status byte bit 1 = task totals active. |
+| `0x1F903` (NMEA2000 XTE) | 1 Hz | TC | Cross-track error, derived from AOG's guidance-line deviation PGN. Starts with the first deviation AOG sends. Without a distance to the line, or when AOG disconnects, Navigation Terminated is `1` and the error is `0x7FFFFFFF` (not available). |
 | `0xFEE8` (PGN 65256 Speed/Direction) | 100 ms | TECU | Ground/Wheel/Machine-selected speed + machine direction, J1939 format. Only when TECU enabled. |
-| `0xFC8E` (Control Function Functionalities) | At claim + periodic | TC | Announces TaskControllerBasicServer (v1), TaskControllerSectionControlServer (v1, 1 boom / 64 sections) and functionality 27, the Task Controller TRACK server (v1). See §5.4.2. |
-| `0xFC8E` (Control Function Functionalities) | At claim + periodic | TECU | Announces Class 1 BasicTractorECUServer (no options). |
+| `0xFC8E` (Control Function Functionalities) | On request | TC | Announces TaskControllerBasicServer (v1), TaskControllerSectionControlServer (v1, 1 boom / 64 sections) and functionality 27, the Task Controller TRACK server (v1). See §5.4.2. |
+| `0xFC8E` (Control Function Functionalities) | On request | TECU | Announces Class 1 BasicTractorECUServer (no options). |
+| `0xFDC5` (ECU Identification), `0xFEDA` (Software Identification), `0xFC8D` (Product Identification), `0xFD32` (Diagnostic Protocol Identification), `0xFD42` (Compliance Certification) | On request | TC, TECU | Part number and product code `AOG-TC`, maker and brand `AgOpenGPS`, model `Task Controller` or `Tractor ECU`, software `AOG-TC <version> (<git hash>)`. The certification says not available: we have none. |
 | `0xFE09` (PGN 65033 Tractor Facilities) | Power-up + on request | TECU | 8-byte facility bitmask advertising which PGNs the TECU actually broadcasts. See §5.6. |
 | NMEA2000 COG/SOG | Periodic | TECU | Optional course/speed over ground. |
 | GNSS Quality (DDI 514, via `0xCB00` Process Data) | 250 ms | TC | GPS fix quality from AgIO (PGN `0xD6`, see §2.5), sent to each client whose DDOP declares DDI 514 as settable. Falls back to `1` if `0xD6` has never arrived, and to `0` once it stops arriving (see §2.5). |
@@ -541,7 +567,7 @@ The TC pushes guidance data to each client whose DDOP declares the DDI as settab
 
 #### 5.4.2 Track control level negotiation
 
-At TC control-function claim, PGN 64654 (Control Function Functionalities, source = the TC's own address — see §5.2) announces functionality 27, the Task Controller TRACK server, to tell implements this TC supports track control.
+On request, PGN 64654 (Control Function Functionalities, source = the TC's own address — see §5.2) announces functionality 27, the Task Controller TRACK server, to tell implements this TC supports track control.
 
 For each client whose DDOP declares DDI 505 and 506 the TC negotiates a level:
 

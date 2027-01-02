@@ -35,6 +35,7 @@
 #include <span>
 #include <sstream>
 #include <thread>
+#include <utility>
 
 using boost::asio::ip::udp;
 
@@ -181,17 +182,32 @@ static std::shared_ptr<isobus::ControlFunction> find_tc_number_conflict(const st
 	return nullptr;
 }
 
+static std::unique_ptr<isobus::DiagnosticProtocol> make_diagnostic_protocol(const std::shared_ptr<isobus::InternalControlFunction> &controlFunction, const std::string &model)
+{
+	using Field = isobus::DiagnosticProtocol::ECUIdentificationFields;
+	auto diagnostics = std::make_unique<isobus::DiagnosticProtocol>(controlFunction);
+	diagnostics->set_ecu_id_field(Field::PartNumber, "AOG-TC");
+	diagnostics->set_ecu_id_field(Field::ManufacturerName, "AgOpenGPS");
+	diagnostics->set_ecu_id_field(Field::Type, model);
+	diagnostics->set_product_identification_code("AOG-TC");
+	diagnostics->set_product_identification_brand("AgOpenGPS");
+	diagnostics->set_product_identification_model(model);
+	diagnostics->set_software_id_field(0, "AOG-TC " PROJECT_VERSION " (" + std::string(git_Describe()) + ")");
+	diagnostics->initialize();
+	return diagnostics;
+}
+
 Application::Application(std::shared_ptr<isobus::CANHardwarePlugin> canDriver) :
   canDriver(canDriver)
 {
 }
 
-bool Application::initialize()
+bool Application::initialize(const std::function<bool(std::uint32_t)> &waitWhileRunning)
 {
 	bool initialized = false;
 	settings->load();
 
-	if (setup_can_hardware() && setup_control_functions())
+	if (setup_can_hardware(waitWhileRunning) && setup_control_functions())
 	{
 		setup_task_controller_server();
 		setup_tecu_interfaces();
@@ -214,7 +230,7 @@ bool Application::initialize()
 	return initialized;
 }
 
-bool Application::setup_can_hardware()
+bool Application::setup_can_hardware(const std::function<bool(std::uint32_t)> &waitWhileRunning)
 {
 	if (nullptr == canDriver)
 	{
@@ -224,7 +240,26 @@ bool Application::setup_can_hardware()
 	isobus::CANHardwareInterface::set_number_of_can_channels(1);
 	isobus::CANHardwareInterface::assign_can_channel_frame_handler(0, canDriver);
 
-	if ((!isobus::CANHardwareInterface::start()) || (!canDriver->get_is_valid()))
+	// Before the start, so the claim of a VT that is on the bus already isn't missed
+	isobus::CANNetworkManager::CANNetwork.add_global_parameter_group_number_callback(static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::AddressClaim), on_address_claim, nullptr);
+	bool started = isobus::CANHardwareInterface::start();
+#if defined(ISOBUS_PROEMIONCANLINK_AVAILABLE)
+	// The driver only reconnects by itself after a first connection, and a CANlink can still be starting when we do
+	static constexpr std::uint32_t CANLINK_START_WAIT_MS = 60000;
+	const auto startWaitBegin = isobus::SystemTiming::get_timestamp_ms();
+	while ((!started) && (nullptr != std::dynamic_pointer_cast<isobus::ProemionCANLinkInterface>(canDriver)) &&
+	       (isobus::SystemTiming::get_time_elapsed_ms(startWaitBegin) < CANLINK_START_WAIT_MS))
+	{
+		log("Init") << "The CANlink can't be reached yet, trying again..." << std::endl;
+		if (!waitWhileRunning(1000))
+		{
+			break;
+		}
+		started = isobus::CANHardwareInterface::start();
+	}
+#endif
+
+	if ((!started) || (!canDriver->get_is_valid()))
 	{
 		const std::string reason = canDriver->get_last_error();
 		log() << "Failed to start CAN hardware interface." << (reason.empty() ? "" : " " + reason) << std::endl;
@@ -237,7 +272,7 @@ bool Application::setup_can_hardware()
 	// threads at once. Waiting is enough for that thread to see the control functions already on the bus.
 	std::this_thread::sleep_for(std::chrono::milliseconds(100));
 
-	return true;
+	return waitWhileRunning(0);
 }
 
 bool Application::setup_control_functions()
@@ -265,6 +300,8 @@ bool Application::setup_control_functions()
 
 	log("Init") << "Creating Task Controller control function..." << std::endl;
 	tcCF = isobus::CANNetworkManager::CANNetwork.create_internal_control_function(tcNAME, 0, isobus::preferred_addresses::IndustryGroup2::TaskController_MappingComputer); // The preferred address for a TC is defined in ISO 11783
+	// Created before the address is claimed so that no request is refused; the answers go out from update()
+	tcDiagnostics = make_diagnostic_protocol(tcCF, "Task Controller");
 
 	// Wait for TC address claim with bounded wait loop (no async to avoid blocking on destruction)
 	// J1939-81: wait 250 ms after claiming an address in 128-247 before sending
@@ -307,12 +344,13 @@ bool Application::setup_control_functions()
 	{ // Only create TECU if TC was created and ECU is enabled
 		log("Init") << "Creating Tractor ECU control function..." << std::endl;
 		tecuCF = isobus::CANNetworkManager::CANNetwork.create_internal_control_function(tecuNAME, 0, isobus::preferred_addresses::IndustryGroup2::TractorECU);
+		tecuDiagnostics = make_diagnostic_protocol(tecuCF, "Tractor ECU");
 
 		log("Init") << "Tractor ECU control function created, waiting for address claim..." << std::endl;
 
 		int tecuClaimAttempts = 0;
 		const int MAX_TECU_CLAIM_ATTEMPTS = 50; // 5 seconds max
-		while (!tecuCF->get_address_valid() && tecuClaimAttempts < MAX_TECU_CLAIM_ATTEMPTS)
+		while (!tecuCF->get_address_valid() && (isobus::InternalControlFunction::State::UnableToClaim != tecuCF->get_current_state()) && tecuClaimAttempts < MAX_TECU_CLAIM_ATTEMPTS)
 		{
 			std::this_thread::sleep_for(std::chrono::milliseconds(100));
 			tecuClaimAttempts++;
@@ -345,6 +383,7 @@ bool Application::setup_control_functions()
 				log("Warning") << "TECU failed to claim address " << static_cast<int>(isobus::preferred_addresses::IndustryGroup2::TractorECU) << "! Another TECU may be on the bus." << std::endl;
 			}
 			log("Warning") << "TECU functionality will be disabled." << std::endl;
+			// tecuDiagnostics stays, as the stack thread may be in one of its callbacks
 			tecuCF.reset(); // Release the failed control function
 		}
 	}
@@ -380,13 +419,19 @@ void Application::setup_task_controller_server()
 
 	const bool announceTcGeo = settings->is_announce_tc_geo();
 	tcServer = std::make_shared<MyTCServer>(tcCF, tcVersionEnum, announceTcGeo);
-	auto &languageInterface = tcServer->get_language_command_interface();
-	languageInterface.set_language_code(settings->get_language_code());
-	languageInterface.set_country_code(settings->get_country_code());
-	// The units are the VT's to set, not ours: the stack would broadcast its defaults (metric) at start, and a VT that takes
-	// any Language Command (AgIsoVirtualTerminal) switches to them. A request is still answered (update_vt_units).
-	languageInterface.set_send_on_address_claim(false);
-	tcServer->initialize();
+	const isobus::NAMEFilter filterVirtualTerminal(isobus::NAME::NAMEParameters::FunctionCode, static_cast<std::uint8_t>(isobus::NAME::Function::VirtualTerminal));
+	// Before the partner exists: a VT that is on the bus already comes online right away
+	isobus::CANNetworkManager::CANNetwork.add_control_function_status_change_callback(on_control_function_state);
+	partnerVT = isobus::CANNetworkManager::CANNetwork.create_partnered_control_function(0, { filterVirtualTerminal });
+	// It takes no Language Command itself: the stack doesn't check the bytes, on_language_command does
+	tcLanguageInterface.emplace(tcCF, true, false);
+	// At start the VT's setup comes first, so nothing is broadcast: a VT that takes any Language Command
+	// (AgIsoVirtualTerminal) would switch to ours. Without a language code the stack leaves requests unanswered until
+	// the VT was heard or the quiet period is over (update_vt_language).
+	tcLanguageInterface->set_send_on_address_claim(false);
+	tcLanguageInterface->initialize();
+	isobus::CANHardwareInterface::get_periodic_update_event_dispatcher().add_listener([this]() { apply_language(); });
+	tcServer->initialize_without_language_interface();
 	const auto directory = std::filesystem::path(Settings::get_filename_path("tasks.json")).parent_path();
 	tcServer->load_tasks(directory);
 	officeImport.load(directory);
@@ -397,31 +442,31 @@ void Application::setup_task_controller_server()
 	// talking to us without reconnecting, and get NACKed, unless it sees our TC Status stop for longer than 6 s.
 	start_tc_quiet_period("startup");
 	tcServer->set_task_totals_active(true); // stays on for an AOG that never sends PGN 0xF3
-	// the VT's units (Language Command, broadcast), for RateController (0xF5 byte 28)
+	// the VT's language and units (Language Command, broadcast), see update_vt_language()
 	isobus::CANNetworkManager::CANNetwork.add_global_parameter_group_number_callback(static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::LanguageCommand), on_language_command, this);
 	isobus::CANNetworkManager::CANNetwork.add_any_control_function_parameter_group_number_callback(static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::WheelBasedSpeedAndDistance), on_tractor_speed, this);
 	isobus::CANNetworkManager::CANNetwork.add_any_control_function_parameter_group_number_callback(static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::GroundBasedSpeedAndDistance), on_tractor_speed, this);
-	tcFunctionalities = std::make_unique<isobus::ControlFunctionFunctionalities>(tcCF);
-	tcFunctionalities->set_functionality_is_supported(
+	auto &tcFunctionalities = tcDiagnostics->ControlFunctionFunctionalitiesMessageInterface;
+	tcFunctionalities.set_functionality_is_supported(
 	  isobus::ControlFunctionFunctionalities::Functionalities::TaskControllerBasicServer,
 	  1,
 	  true);
-	tcFunctionalities->set_functionality_is_supported(
+	tcFunctionalities.set_functionality_is_supported(
 	  isobus::ControlFunctionFunctionalities::Functionalities::TaskControllerGeoServer,
 	  1,
 	  announceTcGeo); // setting announceTcGeo: TC-GEO without polygon maps (the TC sends rate setpoints)
-	tcFunctionalities->set_task_controller_geo_server_option_state(
+	tcFunctionalities.set_task_controller_geo_server_option_state(
 	  isobus::ControlFunctionFunctionalities::TaskControllerGeoServerOptions::PolygonBasedPrescriptionMapsAreSupported,
 	  false);
-	tcFunctionalities->set_functionality_is_supported(
+	tcFunctionalities.set_functionality_is_supported(
 	  isobus::ControlFunctionFunctionalities::Functionalities::TaskControllerSectionControlServer,
 	  1,
 	  true);
-	tcFunctionalities->set_task_controller_section_control_server_option_state(1, 64);
+	tcFunctionalities.set_task_controller_section_control_server_option_state(1, 64);
 
 	// Announce the Task Controller TRACK Server (functionality 27; the stack still calls it Tramline),
 	// telling implements this TC negotiates a track control level.
-	tcFunctionalities->set_functionality_is_supported(isobus::ControlFunctionFunctionalities::Functionalities::TaskControllerTramlineServer, 1, true);
+	tcFunctionalities.set_functionality_is_supported(isobus::ControlFunctionFunctionalities::Functionalities::TaskControllerTramlineServer, 1, true);
 
 	log("Init") << "TC announced TC-BAS" << (announceTcGeo ? ", TC-GEO (no polygon maps)" : "") << ", TC-SC (1 boom / 64 sections) and TC-TRACK via PGN 64654" << std::endl;
 }
@@ -431,13 +476,13 @@ void Application::setup_tecu_interfaces()
 	if (tecuCF && tecuCF->get_address_valid())
 	{
 		log("Init") << "Creating TECU Control Function Functionalities..." << std::endl;
-		tecuFunctionalities = std::make_unique<isobus::ControlFunctionFunctionalities>(tecuCF);
+		auto &tecuFunctionalities = tecuDiagnostics->ControlFunctionFunctionalitiesMessageInterface;
 		// Announce as Basic Tractor ECU Server Class 1
-		tecuFunctionalities->set_functionality_is_supported(
+		tecuFunctionalities.set_functionality_is_supported(
 		  isobus::ControlFunctionFunctionalities::Functionalities::BasicTractorECUServer,
 		  2, // Generation 2 (Version 2)
 		  true);
-		tecuFunctionalities->set_basic_tractor_ECU_server_option_state(
+		tecuFunctionalities.set_basic_tractor_ECU_server_option_state(
 		  isobus::ControlFunctionFunctionalities::BasicTractorECUOptions::Class1NoOptions,
 		  true);
 		log("Init") << "TECU announced as Class 1 Tractor ECU (PGN 64654)" << std::endl;
@@ -550,16 +595,44 @@ void Application::on_aog_field_opened(const std::string &how)
 	tcServer->update_section_control_enabled(true);
 }
 
-// a VT's Language Command (NAME function 29 only: the TC's own reply and other CFs are ignored): byte 4 = mass,
-// volume, area, distance units
+void Application::on_control_function_state(std::shared_ptr<isobus::ControlFunction> controlFunction, isobus::ControlFunctionState state)
+{
+	// partnerVT is the only partner
+	if ((nullptr != controlFunction) && (isobus::ControlFunctionState::Online == state) &&
+	    (isobus::ControlFunction::Type::Partnered == controlFunction->get_type()))
+	{
+		// What waits is from the VT before this one
+		std::scoped_lock lock(languageMutex);
+		receivedVtLanguage = 0;
+		vtCameOnline = true;
+		reportLanguage = false;
+	}
+}
+
+void Application::on_address_claim(const isobus::CANMessage &message, void *)
+{
+	if (message.get_data_length() >= 8)
+	{
+		claimedNames[message.get_identifier().get_source_address()] = message.get_uint64_at(0);
+	}
+}
+
 void Application::on_language_command(const isobus::CANMessage &message, void *parent)
 {
-	auto *app = static_cast<Application *>(parent);
-	auto source = message.get_source_control_function();
-	if ((nullptr != app) && (nullptr != source) && (message.get_data_length() >= 8) &&
-	    (source->get_NAME().get_function_code() == static_cast<std::uint8_t>(isobus::NAME::Function::VirtualTerminal)))
+	const auto *app = static_cast<Application *>(parent);
+	if ((nullptr == app) || (message.get_data_length() < 8))
 	{
-		app->vtUnits = message.get_uint8_at(4);
+		return;
+	}
+	// The stack updates its control functions before it hands out the messages queued ahead of the claim, so the source of
+	// the former VT's last message is our partner with the new NAME. The claims handed out so far tell who really sent it
+	const std::uint64_t data = message.get_uint64_at(0);
+	const std::uint64_t vtName = app->partnerVT->get_NAME().get_full_name(); // 0 until a VT was found
+	if ((0 != vtName) && (claimedNames[message.get_identifier().get_source_address()] == vtName) &&
+	    LanguageSetup::from_message(data, {}))
+	{
+		std::scoped_lock lock(languageMutex);
+		receivedVtLanguage = data;
 	}
 }
 
@@ -576,38 +649,126 @@ void Application::on_tractor_speed(const isobus::CANMessage &message, void *pare
 	}
 }
 
-// log the VT's units on a change; while none are known, ask (a VT started before AOG-TC sent its Language Command
-// already): every second at first, then every 10 s. Also while the TC is quiet, so they are known before an implement
-// connects and asks us for them: the answer is broadcast, and until the VT is heard it would be the defaults (metric)
-void Application::update_vt_units()
+// A VT started before AOG-TC sent its Language Command already, so ask until it answers: every second at first, then
+// every 10 s. Also while the TC is quiet, so its setup is known before an implement connects and asks us for it
+void Application::update_vt_language()
 {
-	std::uint8_t units = vtUnits;
-	if (units != vtUnitsLogged)
+	std::uint64_t message = 0;
+	bool cameOnline = false;
 	{
-		vtUnitsLogged = units;
+		std::scoped_lock lock(languageMutex);
+		message = std::exchange(receivedVtLanguage, 0);
+		cameOnline = std::exchange(vtCameOnline, false);
+	}
+
+	// Another VT took over, or ours came back, and it may have another setup
+	if (cameOnline)
+	{
+		vtLanguageKnown = false;
+		vtLanguageRequests = 0;
+	}
+
+	if (0 != message)
+	{
+		take_vt_language(message);
+	}
+	else if (tcLanguageInterface->get_language_code().empty() && !tcQuiet.is_quiet())
+	{
+		hand_over_language(stored_language(), false);
+	}
+
+	// An implement that doesn't ask for our setup gets it too. Before the VT was heard ours may differ from the VT's, and
+	// a VT that takes any Language Command would switch to it; take_vt_language() reports it then
+	if (tcServer->take_client_connected() && vtLanguageKnown)
+	{
+		hand_over_language(stored_language(), true);
+	}
+
+	if (partnerVT->get_address_valid() && !vtLanguageKnown && tcCF && tcCF->get_address_valid() &&
+	    ((0 == vtLanguageRequests) || isobus::SystemTiming::time_expired_ms(lastVtLanguageRequestMs, (vtLanguageRequests < 10) ? 1000 : 10000)))
+	{
+		vtLanguageRequests = static_cast<std::uint8_t>(std::min(vtLanguageRequests + 1, 10));
+		lastVtLanguageRequestMs = isobus::SystemTiming::get_timestamp_ms();
+		isobus::ParameterGroupNumberRequestProtocol::request_parameter_group_number(static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::LanguageCommand), tcCF, partnerVT);
+	}
+}
+
+void Application::take_vt_language(std::uint64_t message)
+{
+	const LanguageSetup stored = stored_language();
+	const LanguageSetup setup = LanguageSetup::from_message(message, stored).value_or(stored);
+	// Also when nothing changed: at start the stack has no setup yet, and an implement may have connected before the VT was heard
+	hand_over_language(setup, !vtLanguageKnown || (setup != stored));
+
+	vtLanguageKnown = true;
+	vtUnits = static_cast<std::uint8_t>(message >> 32);
+	if (vtUnits != vtUnitsLogged)
+	{
+		vtUnitsLogged = vtUnits;
 		static const char *const Volume[] = { "L", "imp gal", "US gal", "-" };
 		static const char *const Mass[] = { "kg", "lb (imp)", "lb (US)", "-" };
-		log("Rate") << "VT units: area " << (((units >> 4) & 3) == 0 ? "ha" : (((units >> 4) & 3) == 1 ? "ac" : "-"))
-		            << ", volume " << Volume[(units >> 2) & 3] << ", mass " << Mass[units & 3] << " (0x" << std::hex
-		            << static_cast<int>(units) << std::dec << "), to RateController in 0xF5" << std::endl;
+		log("Rate") << "VT units: area " << (((vtUnits >> 4) & 3) == 0 ? "ha" : (((vtUnits >> 4) & 3) == 1 ? "ac" : "-"))
+		            << ", volume " << Volume[(vtUnits >> 2) & 3] << ", mass " << Mass[vtUnits & 3] << " (0x" << std::hex
+		            << static_cast<int>(vtUnits) << std::dec << "), to RateController in 0xF5" << std::endl;
 	}
-	if ((0xFF == units) && tcCF && tcCF->get_address_valid() && ((0 == vtUnitsRequests) || isobus::SystemTiming::time_expired_ms(lastVtUnitsRequestMs, (vtUnitsRequests < 10) ? 1000 : 10000)))
+
+	if (setup != stored)
 	{
-		vtUnitsRequests = static_cast<std::uint8_t>(std::min(vtUnitsRequests + 1, 10));
-		lastVtUnitsRequestMs = isobus::SystemTiming::get_timestamp_ms();
-		isobus::ParameterGroupNumberRequestProtocol::request_parameter_group_number(static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::LanguageCommand), tcCF, nullptr);
+		std::ostringstream formats;
+		formats << std::hex << std::uppercase << std::setfill('0');
+		for (const auto value : setup.formats)
+		{
+			formats << ' ' << std::setw(2) << static_cast<int>(value);
+		}
+		log("VT") << "The VT's language is " << setup.language << ", country " << (setup.country.empty() ? "-" : setup.country)
+		          << ", formats" << formats.str() << std::endl;
+		settings->set_language_code(setup.language, false);
+		settings->set_country_code(setup.country, false);
+		if (!settings->set_language_formats(setup.formats))
+		{
+			log("Warning") << "Could not save the VT's language to settings.json" << std::endl;
+		}
 	}
+}
+
+void Application::hand_over_language(const LanguageSetup &setup, bool report)
+{
+	std::scoped_lock lock(languageMutex);
+	languageToApply = setup;
+	reportLanguage = reportLanguage || (report && !vtCameOnline); // a VT that came online meanwhile may have another setup
+}
+
+void Application::apply_language()
+{
+	std::optional<LanguageSetup> setup;
+	bool report = false;
+	{
+		std::scoped_lock lock(languageMutex);
+		setup = std::exchange(languageToApply, std::nullopt);
+		report = std::exchange(reportLanguage, false);
+	}
+	if (!setup)
+	{
+		return;
+	}
+
+	setup->apply_to(*tcLanguageInterface);
+	if (report)
+	{
+		tcLanguageInterface->send_language_command();
+	}
+}
+
+LanguageSetup Application::stored_language() const
+{
+	return { settings->get_language_code(), settings->get_country_code(), settings->get_language_formats() };
 }
 
 void Application::setup_udp_connections()
 {
-	static std::uint8_t xteSid = 0;
-	static std::uint32_t lastXteTransmit = 0;
-
 	auto packetHandler = [this](std::uint8_t src, std::uint8_t pgn, std::span<std::uint8_t> data) {
 		// PGN 0xD6 (214) — GPS/IMU data from AOG (src=0x7C, frame [0x80,0x81,0x7C,0xD6,...]).
-		// Only the fix-quality byte is consumed today; the rest of the frame (position,
-		// heading, speed, etc.) is not yet parsed by this TC.
+		// The fix quality, and the position for when no corrected one (PGN 0x64) arrives.
 		static constexpr std::size_t GNSS_FIX_QUALITY_OFFSET = 38; // frame byte 43
 		static constexpr std::size_t MIN_0xD6_PAYLOAD_SIZE = GNSS_FIX_QUALITY_OFFSET + 1;
 		static constexpr std::uint8_t GNSS_QUALITY_MAX = 8; // SimulateMode
@@ -628,6 +789,10 @@ void Application::setup_udp_connections()
 			// weakest real fix (1=GNSS) rather than 0=No GPS, which would falsely claim there is no position.
 			gnssFixQuality = (quality <= GNSS_QUALITY_MAX) ? quality : 1;
 			lastGnssQualityMs = isobus::SystemTiming::get_timestamp_ms();
+			if (const auto position = parse_receiver_position(data))
+			{
+				on_position_received(receiverPosition, *position);
+			}
 
 			if (quality != lastLoggedQuality)
 			{
@@ -695,7 +860,15 @@ void Application::setup_udp_connections()
 			return;
 		}
 
-		if (pgn == 0xE5 && data.size() >= 8) // 229 - 64 sections PGN
+		if (pgn == 0x64) // 100 - Corrected position, at the GPS rate
+		{
+			// A packet that is not a position is skipped: the last one runs out by itself
+			if (const auto position = parse_aog_position(data))
+			{
+				on_position_received(correctedPosition, *position);
+			}
+		}
+		else if (pgn == 0xE5 && data.size() >= 8) // 229 - 64 sections PGN
 		{
 			lastAogPacketMs = isobus::SystemTiming::get_timestamp_ms();
 			std::vector<bool> sectionStates;
@@ -817,29 +990,6 @@ void Application::setup_udp_connections()
 			{
 				lastXteValue = value;
 				lineDeviationMm = aog_line_deviation_to_mm(value);
-				std::int32_t xte = value / 1000; // Convert from mm to m
-				static const std::uint8_t xteMode = 0b00000001;
-				xteSid = xteSid % 253 + 1;
-
-				std::uint8_t status = 0; // TODO: navigation terminated status
-
-				std::array<std::uint8_t, 8> xteData = {
-					xteSid, // Sequence ID
-					static_cast<std::uint8_t>(xteMode | 0b00110000 | (status == 1 ? 0b00000000 : 0b01000000)), // XTE mode (4 bits) + Reserved (2 bits set to 1) + Navigation Terminated (2 bits)
-					static_cast<std::uint8_t>(xte & 0xFF), // XTE LSB
-					static_cast<std::uint8_t>((xte >> 8) & 0xFF), // XTE
-					static_cast<std::uint8_t>((xte >> 16) & 0xFF), // XTE
-					static_cast<std::uint8_t>((xte >> 24) & 0xFF), // XTE MSB
-					0xFF, // Reserved byte 1 (all bits set to 1)
-					0xFF // Reserved byte 2 (all bits set to 1)
-				};
-				if (isobus::SystemTiming::time_expired_ms(lastXteTransmit, 1000)) // Transmit every second
-				{
-					if (isobus::CANNetworkManager::CANNetwork.send_can_message(0x1F903, xteData.data(), xteData.size(), tcCF))
-					{
-						lastXteTransmit = isobus::SystemTiming::get_timestamp_ms();
-					}
-				}
 			}
 			else if (static_cast<std::uint16_t>(identifier) == 597 /*isobus::DataDescriptionIndex::TotalDistance*/)
 			{
@@ -857,6 +1007,41 @@ void Application::setup_udp_connections()
 	udpConnections->open();
 
 	log() << "UDP connections opened." << std::endl;
+}
+
+bool Application::ReceivedPosition::is_current() const
+{
+	return position && !isobus::SystemTiming::time_expired_ms(receivedMs, AOG_POSITION_TIMEOUT_MS);
+}
+
+void Application::on_position_received(ReceivedPosition &source, const AogPosition &position)
+{
+	const bool hadPosition = nullptr != current_position_source();
+	source.position = position;
+	source.receivedMs = isobus::SystemTiming::get_timestamp_ms();
+
+	const ReceivedPosition *inUse = current_position_source();
+	if (!hadPosition || inUse != loggedPositionSource)
+	{
+		loggedPositionSource = inUse;
+		log("GNSS") << "Using the " << (inUse == &correctedPosition ? "corrected position (PGN 0x64)" : "receiver's position (PGN 0xD6), not corrected for roll")
+		            << (inUse->position->headingDegrees ? "" : ", without heading") << std::endl;
+	}
+}
+
+const Application::ReceivedPosition *Application::current_position_source() const
+{
+	if (correctedPosition.is_current())
+	{
+		return &correctedPosition;
+	}
+	return receiverPosition.is_current() ? &receiverPosition : nullptr;
+}
+
+std::optional<AogPosition> Application::current_aog_position() const
+{
+	const ReceivedPosition *source = current_position_source();
+	return source ? source->position : std::nullopt;
 }
 
 void Application::set_tecu_speed(std::int32_t value)
@@ -906,12 +1091,13 @@ void Application::enter_developer_mode()
 	tcServer->set_totals_active_without_task(true);
 	barSections = 0xFF;
 	// The check is paused while on, so a warning from before would stay; after leaving it starts again
-	events.resolve("wwd");
 	events.resolve("unrecorded");
 	sectionDemand.forget_unrecorded();
 	for (const auto &client : tcServer->get_clients())
 	{
-		sectionDemand.forget(client.first->get_NAME().get_full_name());
+		const std::uint64_t name = client.first->get_NAME().get_full_name();
+		events.resolve(implement_event_key("wwd", name));
+		sectionDemand.forget(name);
 	}
 	log("TC") << "Developer mode on: AgOpenGPS sections and speed are ignored until it is turned off" << std::endl;
 	add_event({ "", "Developer mode on", "AgOpenGPS sections and speed are ignored", UiColour::Amber });
@@ -988,11 +1174,11 @@ bool Application::update()
 	udpConnections->handle_incoming_packets();
 	// Before tcServer->update(), like AOG's packets, so a late loop never finds the demand expired
 	update_developer_mode();
-	update_vt_units();
+	update_vt_language();
 
 	if (is_tc_quiet())
 	{
-		// Not calling update() also holds the stack's own TC Status; messages wait in its queue
+		// Not calling update() holds the TC Status, which only the stack sends; messages wait in its queue
 		lastTcServerUpdateCallMs = 0;
 		tcServer->discard_queued_messages();
 		tcServer->clear_stale_clients();
@@ -1036,10 +1222,10 @@ bool Application::update()
 			add_event({ "", "Totals not restored", "TC adds them up: " + (snapshot != implementSnapshots.end() ? snapshot->second.displayName : std::string("an implement")), UiColour::Amber });
 		}
 	}
-	if (tcFunctionalities)
-		tcFunctionalities->update();
-	if (tecuFunctionalities)
-		tecuFunctionalities->update();
+	if (tcDiagnostics)
+		tcDiagnostics->update();
+	if (tecuDiagnostics && tecuCF)
+		tecuDiagnostics->update();
 	if (speedMessagesInterface)
 	{
 		warn_if_late("speedMessagesInterface->update()", lastSpeedUpdateCallMs, 200);
@@ -1070,6 +1256,7 @@ bool Application::update()
 	{
 		check_section_demand();
 		check_interrupted_task();
+		check_office_tasks();
 		check_office_import();
 		lastSectionDemandCheckMs = isobus::SystemTiming::get_timestamp_ms();
 	}
@@ -1085,11 +1272,6 @@ bool Application::update()
 	static std::uint32_t lastImplementScanMs = 0;
 	if (isobus::SystemTiming::time_expired_ms(lastImplementScanMs, 1000))
 	{
-		const auto implementKey = [](std::uint64_t name) {
-			std::ostringstream key;
-			key << "impl:" << std::hex << std::setfill('0') << std::setw(16) << name;
-			return key.str();
-		};
 		std::map<std::uint64_t, ImplementSnapshot> currentImplementSnapshots;
 		for (auto &client : tcServer->get_clients())
 		{
@@ -1108,7 +1290,7 @@ bool Application::update()
 		{
 			if (implementSnapshots.find(name) == implementSnapshots.end())
 			{
-				events.resolve(implementKey(name));
+				events.resolve(implement_event_key("lost", name));
 				add_event({ "", implement.displayName + " connected", std::string(device_class_name(implement.deviceClass)) + " · address " + std::to_string(implement.address) + " · " + std::to_string(implement.sections) + " sections", UiColour::Green });
 				if (implement.sections > 64)
 				{
@@ -1132,8 +1314,8 @@ bool Application::update()
 			if (currentImplementSnapshots.find(name) == currentImplementSnapshots.end())
 			{
 				send_hardware_message("Implement lost: " + implement.displayName, 10, HW_MSG_ALERT);
-				add_event({ "", implement.displayName + " lost", "It stopped answering", UiColour::Red, implementKey(name), true });
-				events.resolve("wwd");
+				add_event({ "", implement.displayName + " lost", "It stopped answering", UiColour::Red, implement_event_key("lost", name), true });
+				events.resolve(implement_event_key("wwd", name));
 				sectionDemand.forget(name);
 			}
 		}
@@ -1195,7 +1377,7 @@ bool Application::update()
 			udpConnections->send(0x80, 0xF0, heartbeatData);
 		}
 
-		lastHeartbeatTransmit = isobus::SystemTiming::get_timestamp_ms();
+		lastHeartbeatTransmit = isobus::SystemTiming::get_next_period_start_ms(lastHeartbeatTransmit, 100);
 	}
 
 	if (isobus::SystemTiming::time_expired_ms(lastJ1939SpeedTransmit, 100) && tecuCF && tecuCF->get_address_valid())
@@ -1213,36 +1395,7 @@ bool Application::update()
 		};
 		if (isobus::CANNetworkManager::CANNetwork.send_can_message(0xFEE8, j1939_speed_data.data(), j1939_speed_data.size(), tecuCF))
 		{
-			lastJ1939SpeedTransmit = isobus::SystemTiming::get_timestamp_ms();
-		}
-	}
-
-	{
-		static std::uint32_t lastLateWarningMs = 0;
-		if ((0 != lastTCStatusTransmit) && tcCF && tcCF->get_address_valid() &&
-		    isobus::SystemTiming::time_expired_ms(lastTCStatusTransmit, 2500) &&
-		    isobus::SystemTiming::time_expired_ms(lastLateWarningMs, 2500))
-		{
-			// The 2000ms trigger below already fired late — Application::update() (or something
-			// ahead of it in that call chain) wasn't reached often enough to catch it on time.
-			// Re-warn at most every 2.5s while this persists, rather than once per ~1ms tick.
-			log("Timing") << "TC Status transmit is late by "
-			              << (isobus::SystemTiming::get_timestamp_ms() - lastTCStatusTransmit - 2000) << " ms" << std::endl;
-			lastLateWarningMs = isobus::SystemTiming::get_timestamp_ms();
-		}
-	}
-	if (is_tc_quiet())
-	{
-		lastTCStatusTransmit = 0; // Send right away when the quiet period ends, without a "late" warning
-	}
-	else if (isobus::SystemTiming::time_expired_ms(lastTCStatusTransmit, 2000) && tcCF && tcCF->get_address_valid())
-	{
-		static bool firstStatusSent = false;
-		send_task_controller_status_message();
-		if (!firstStatusSent)
-		{
-			log("TC Status") << "First TC Status message sent (PGN 0xCB00)" << std::endl;
-			firstStatusSent = true;
+			lastJ1939SpeedTransmit = isobus::SystemTiming::get_next_period_start_ms(lastJ1939SpeedTransmit, 100);
 		}
 	}
 
@@ -1263,7 +1416,7 @@ bool Application::update()
 			quality = gnssQualityFresh ? gnssFixQuality : 0;
 		}
 		tcServer->send_gnss_quality(quality);
-		lastGnssSendMs = isobus::SystemTiming::get_timestamp_ms();
+		lastGnssSendMs = isobus::SystemTiming::get_next_period_start_ms(lastGnssSendMs, 250);
 	}
 
 	// Send guidance track data (DDI 507-511, 513) to implements every 250 ms
@@ -1284,7 +1437,21 @@ bool Application::update()
 		{
 			tcServer->send_guidance_track_data(scoped_track_context(), lineDeviationMm);
 		}
-		lastTrackSendMs = isobus::SystemTiming::get_timestamp_ms();
+		lastTrackSendMs = isobus::SystemTiming::get_next_period_start_ms(lastTrackSendMs, 250);
+	}
+
+	// NMEA2000 XTE every second, from the first deviation AOG sent. It goes on without a line or without AOG,
+	// saying so: an implement must not keep steering on the last deviation.
+	static std::uint8_t xteSid = 0;
+	static std::uint32_t lastXteTransmit = 0;
+	if (lastXteValue && isobus::SystemTiming::time_expired_ms(lastXteTransmit, 1000))
+	{
+		const auto xteData = nmea2000_xte_message(xteSid % 253 + 1, lineDeviationMm);
+		if (isobus::CANNetworkManager::CANNetwork.send_can_message(0x1F903, xteData.data(), xteData.size(), tcCF))
+		{
+			xteSid = xteData[0];
+			lastXteTransmit = isobus::SystemTiming::get_next_period_start_ms(lastXteTransmit, 1000);
+		}
 	}
 
 	return true;
@@ -1473,7 +1640,7 @@ void Application::send_rate_actuals()
 	}
 	if (rateControllerEndpoint && isobus::SystemTiming::time_expired_ms(lastRateActualsMs, 1000))
 	{
-		lastRateActualsMs = isobus::SystemTiming::get_timestamp_ms();
+		lastRateActualsMs = isobus::SystemTiming::get_next_period_start_ms(lastRateActualsMs, 1000);
 		for (const auto &actuals : tcServer->get_rate_channel_actuals())
 		{
 			std::vector<std::uint8_t> payload = {
@@ -1505,7 +1672,7 @@ void Application::send_rate_actuals()
 				static_cast<std::uint8_t>((actuals.defaultRate >> 8) & 0xFF),
 				static_cast<std::uint8_t>((actuals.defaultRate >> 16) & 0xFF),
 				static_cast<std::uint8_t>((actuals.defaultRate >> 24) & 0xFF),
-				vtUnits.load()
+				vtUnits
 			};
 			// the rate's unit as the implement presents it (DVP): RateController shows its units from it
 			std::uint32_t scaleBits = 0;
@@ -1717,7 +1884,8 @@ void Application::recover_stale_clients(const std::vector<std::shared_ptr<isobus
 			case TcQuietPeriod::Recovery::Wait:
 				break;
 			case TcQuietPeriod::Recovery::GiveUp:
-				send_hardware_message("Implement not reconnecting: power-cycle it", 20, HW_MSG_ALERT);
+				// Not connected, so no DDOP is loaded to take its name from
+				send_hardware_message("Power-cycle " + std::string(device_class_name(client->get_NAME().get_device_class())) + " (address " + std::to_string(client->get_address()) + "): won't reconnect", 20, HW_MSG_ALERT);
 				break;
 			case TcQuietPeriod::Recovery::Start:
 				send_hardware_message("Reconnecting implement", 5, HW_MSG_INFO);
@@ -1752,8 +1920,10 @@ void Application::check_section_demand()
 	}
 	bool workingNow = false;
 	bool demandWarned = false;
-	for (const auto &client : tcServer->get_clients())
+	std::string warnedNames;
+	for (auto &client : tcServer->get_clients())
 	{
+		const std::uint64_t name = client.first->get_NAME().get_full_name();
 		auto &state = client.second;
 		std::vector<bool> actual;
 		for (std::uint8_t i = 0; i < state.get_number_of_sections(); i++)
@@ -1761,25 +1931,28 @@ void Application::check_section_demand()
 			actual.push_back(SectionState::ON == state.get_section_actual_state(i));
 		}
 		workingNow = workingNow || (actual.end() != std::find(actual.begin(), actual.end(), true));
-		const auto warning = sectionDemand.check_working(client.first->get_NAME().get_full_name(),
+		const auto warning = sectionDemand.check_working(name,
 		                                                 format_hex_address(client.first->get_address()),
 		                                                 state.is_section_control_enabled(),
 		                                                 actual,
 		                                                 nowMs);
 		if (SectionDemand::Warning::Cleared == warning)
 		{
-			events.resolve("wwd");
+			events.resolve(implement_event_key("wwd", name));
 		}
 		else if (SectionDemand::Warning::Raised == warning)
 		{
 			const bool arriving = sectionDemand.is_arriving();
-			add_event({ "", "Working, no sections asked", arriving ? "Is section Auto on in AgOpenGPS?" : "Is a field open in AgOpenGPS?", UiColour::Red, "wwd", true });
-			send_hardware_message(arriving ? "Implement working, AOG sections off: turn on section Auto"
-			                               : "Implement working but no field is open in AOG",
-			                      20,
-			                      HW_MSG_ALERT);
+			const std::string implementName = derive_implement_details(state).displayName;
+			add_event({ "", "Working, no sections asked", (arriving ? "Section Auto on in AOG? " : "Field open in AOG? ") + implementName, UiColour::Red, implement_event_key("wwd", name), true });
+			warnedNames += (warnedNames.empty() ? "" : ", ") + implementName;
 		}
-		demandWarned = demandWarned || sectionDemand.is_warned(client.first->get_NAME().get_full_name());
+		demandWarned = demandWarned || sectionDemand.is_warned(name);
+	}
+	if (!warnedNames.empty())
+	{
+		// One banner, as a second would replace the first. The names go last: it is cut at 60 bytes
+		send_hardware_message((sectionDemand.is_arriving() ? "Working, check AOG section Auto: " : "No field open in AOG, working: ") + warnedNames, 20, HW_MSG_ALERT);
 	}
 
 	const auto shown = tcServer->shown_task();
@@ -1813,6 +1986,39 @@ void Application::check_interrupted_task()
 	add_event({ "", "Task was interrupted", "Open to go on: " + *field, UiColour::Amber, "interrupted", true });
 }
 
+void Application::check_office_tasks()
+{
+	officeTasksToPick = 0;
+	const auto visit = tcServer->current_visit();
+	if (!visit || !officeImport.get_current())
+	{
+		return;
+	}
+	const TaskStore store = tcServer->get_task_store();
+	const Task &record = store.tasks[visit->task];
+	const TaskPeriod &period = record.periods[visit->period];
+	if (!period.stop.empty() || record.office || period.start == officeAnsweredStart)
+	{
+		return;
+	}
+	const auto offered = offered_office_tasks(store);
+	officeTasksToPick = static_cast<std::size_t>(std::count_if(offered.begin(), offered.end(), [](const office_tasks::Offered &task) { return task.matches; }));
+	if (officeTasksToPick > 0 && period.start != officeAskedStart)
+	{
+		officeAskedStart = period.start;
+		add_event({ "", "Field has " + std::to_string(officeTasksToPick) + (1 == officeTasksToPick ? " office task" : " office tasks"), "Pick one under Task, Task list", UiColour::Grey });
+	}
+}
+
+std::vector<office_tasks::Offered> Application::offered_office_tasks(const TaskStore &store) const
+{
+	if (!officeImport.get_current())
+	{
+		return {};
+	}
+	return office_tasks::offered(store, tcServer->current_visit(), *officeImport.get_current(), officeImport.get_current_folder());
+}
+
 void Application::check_office_import()
 {
 	if (!is_field_open())
@@ -1834,36 +2040,6 @@ void Application::check_office_import()
 	}
 }
 
-void Application::send_task_controller_status_message()
-{
-	// ISO 11783-10 B.8.1: broadcast every 2 s; bits 2-4 and 8 stay 0 because this TC never reports busy or out of memory.
-	std::uint8_t statusByte = 0x00;
-	if (tcServer && tcServer->get_task_totals_active())
-	{
-		statusByte |= 0x01; // Bit 1: Task totals active
-	}
-
-	std::array<std::uint8_t, 8> tcStatusData = {
-		0xFE, // Byte 1: Command 0x0E + Element nibble 0xF
-		0xFF, // Byte 2: Element number MSB (not available)
-		0xFF, // Byte 3: DDI LSB (not available)
-		0xFF, // Byte 4: DDI MSB (not available)
-		statusByte, // Byte 5: TC Status
-		0x00, // Byte 6: Client SA for B.6 command (not applicable)
-		0x00, // Byte 7: B.6 command being executed (not applicable)
-		0xFF // Byte 8: Reserved
-	};
-
-	const auto transmitAttemptTimestamp = isobus::SystemTiming::get_timestamp_ms();
-	if (!isobus::CANNetworkManager::CANNetwork.send_can_message(0xCB00, tcStatusData.data(), tcStatusData.size(), tcCF))
-	{
-		log("TC Status") << "Failed to send TC Status message!" << std::endl;
-	}
-
-	// Updated on every attempt, so a failed send still waits the full 2 s.
-	lastTCStatusTransmit = transmitAttemptTimestamp;
-}
-
 void Application::stop()
 {
 	if (vtClient && vtClientStarted)
@@ -1871,6 +2047,8 @@ void Application::stop()
 		vtClient->terminate();
 	}
 	isobus::CANNetworkManager::CANNetwork.remove_global_parameter_group_number_callback(static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::LanguageCommand), on_language_command, this);
+	isobus::CANNetworkManager::CANNetwork.remove_global_parameter_group_number_callback(static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::AddressClaim), on_address_claim, nullptr);
+	isobus::CANNetworkManager::CANNetwork.remove_control_function_status_change_callback(on_control_function_state);
 	isobus::CANNetworkManager::CANNetwork.remove_any_control_function_parameter_group_number_callback(static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::WheelBasedSpeedAndDistance), on_tractor_speed, this);
 	isobus::CANNetworkManager::CANNetwork.remove_any_control_function_parameter_group_number_callback(static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::GroundBasedSpeedAndDistance), on_tractor_speed, this);
 	if (tcServer)

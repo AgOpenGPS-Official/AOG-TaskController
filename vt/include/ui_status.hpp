@@ -49,6 +49,7 @@ struct UiInputs
 	bool taskRunning = false;
 	bool workingWithoutTask = false; ///< an implement has been working with no task to record it
 	std::string interruptedField; ///< UTF-8, field of the task that was running when the TC last stopped, empty: none
+	std::size_t officeTasks = 0; ///< Office tasks for the open field the operator hasn't answered yet
 	bool sectionDemandArriving = false;
 	bool anySectionAsked = false; ///< a section setpoint is on
 	std::optional<std::int32_t> xteRaw; ///< DDI 513 as received
@@ -280,6 +281,9 @@ public:
 private:
 	std::deque<UiEvent> rows_;
 };
+
+/// @returns the UiEvent::activeKey of an event about one implement
+std::string implement_event_key(const std::string &kind, std::uint64_t name);
 
 /// @brief Converts UTF-8 to ISO 8859-1.
 /// @returns ISO 8859-1 bytes, '?' for a code point above 0xFF or an invalid byte

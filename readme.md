@@ -95,7 +95,10 @@ AOG-TaskController reads its configuration from a `settings.json` file located i
 | `announceTcGeo` | `bool` | `false` | Announces TC-GEO without position-based control (TC version option bit 1, and TC-GEO in PGN 64654, no polygon maps): the TC sends the rate setpoints from RateController. Some implements only take rates from a TC that announces it. Takes effect after restart. |
 | `tcVersion` | `integer` | `3` | Task Controller version code, from `0` through `4`; `3` is Second Edition Draft. |
 | `languageCode` | `string` | `"en"` | Two-character language code advertised on ISOBUS. |
-| `countryCode` | `string` | `"US"` | Two-character country code advertised on ISOBUS. |
+| `countryCode` | `string` | `"US"` | Two-character country code advertised on ISOBUS. Empty = not specified. |
+| `languageFormats` | `int[4]` | `[80, 3, 0, 0]` | Bytes 3 to 6 of the Language Command: decimal symbol and time format, date format, units. |
+
+`languageCode`, `countryCode` and `languageFormats` are taken from the connected VT and stored when they change, so a hand edit lasts only until a VT with another setup connects.
 
 ### Example `settings.json`
 
@@ -108,7 +111,8 @@ AOG-TaskController reads its configuration from a `settings.json` file located i
   "vtEnabled": true,
   "tcVersion": 3,
   "languageCode": "en",
-  "countryCode": "US"
+  "countryCode": "US",
+  "languageFormats": [80, 3, 0, 0]
 }
 ```
 
@@ -120,12 +124,15 @@ The application logs the detected VT version, screen size, softkey dimensions, a
 
 ## Importing tasks from farm management software
 
-AOG-TaskController can take in the ISOXML task file (the `TASKDATA` folder) your farm management software exports. For now it only checks the file and keeps it: its tasks can't be picked on the VT yet.
+AOG-TaskController can take in the ISOXML task file (the `TASKDATA` folder) your farm management software exports. You then pick on the VT which of its tasks your work belongs to. It can't send the finished work back to the office as a file yet.
 
 1. Export the tasks as ISOXML, and unzip the export if it is a `.zip`.
 2. Copy the `TASKDATA` folder into `office/import/`, next to `settings.json`. On Windows that is `%APPDATA%\AOG-TaskController\office\import\`. AOG-TaskController makes this folder when it runs. Copy the whole folder, not only the files in it.
 3. Close the field in AgOpenGPS.
 4. On the VT, open Task and press Import. The line above the button then says `Imported:` with the number of tasks, `Not imported:` with the reason, or `Already imported` if nothing in it changed.
+5. Open the field in AgOpenGPS and work as usual. If the file has tasks for that field, the VT's events and the Home page say so. Press Task, then Task list, and pick one.
+
+You can also pick later: the work since the field was opened moves into the task with its totals, while the field is open and after you closed it, until you open another field. To change a wrong pick, pick another task. "No office task" takes the work out again. The list shows the tasks for the open field first and all others below. The next time you open the field, the task goes on until you press "Finish task" or import a new file.
 
 If Import is grey, the line above it says why: a field is open, or no `TASKDATA` folder was found. A zip, loose files in `office/import/`, or a `TASKDATA` folder inside another folder are ignored.
 

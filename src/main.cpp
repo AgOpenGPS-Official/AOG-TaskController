@@ -66,6 +66,15 @@ static void request_1ms_timer()
 	timeBeginPeriod(1);
 }
 
+// Two copies would claim the same NAME and fight over the same address, so only one may run. Waits a few seconds for
+// the other copy to end, because AgIO kills the old copy and starts the new one without waiting. Windows releases the
+// mutex when its process ends, also after a crash or a kill, so the handle is kept open on purpose.
+static bool is_only_copy()
+{
+	const HANDLE mutex = CreateMutexEx(NULL, TEXT("AOG-TaskController"), 0, SYNCHRONIZE);
+	return (mutex == NULL) || (WaitForSingleObject(mutex, 5000) != WAIT_TIMEOUT);
+}
+
 std::vector<std::string> ParseCommandLine(LPSTR /*lpCmdLine*/)
 {
 	std::vector<std::string> arguments;
@@ -374,7 +383,33 @@ static std::shared_ptr<isobus::CANHardwarePlugin> prepare_application(const std:
 		return nullptr;
 	}
 
+#if defined(_WIN32)
+	if (!is_only_copy())
+	{
+		std::cout << "AOG-TaskController is already running, exiting..." << std::endl;
+		MessageBox(NULL, TEXT("AOG-TaskController is already running."), TEXT("AOG-TaskController"), MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
+		return nullptr;
+	}
+#endif
+
 	return create_can_driver(argumentProcessor);
+}
+
+static bool wait_while_running(std::uint32_t waitMs)
+{
+#if defined(_WIN32)
+	// Waits on the hidden window's messages, so AOG can close us with WM_CLOSE
+	MSG msg;
+	DWORD result = MsgWaitForMultipleObjects(0, NULL, FALSE, static_cast<DWORD>(waitMs), QS_ALLINPUT);
+	while (result == WAIT_OBJECT_0 && PeekMessage(&msg, NULL, 0, 0, PM_REMOVE))
+	{
+		TranslateMessage(&msg);
+		DispatchMessage(&msg);
+	}
+#else
+	std::this_thread::sleep_for(std::chrono::milliseconds(waitMs));
+#endif
+	return running;
 }
 
 static int run_application_loop(std::shared_ptr<isobus::CANHardwarePlugin> canDriver)
@@ -382,33 +417,18 @@ static int run_application_loop(std::shared_ptr<isobus::CANHardwarePlugin> canDr
 	Application app(canDriver);
 	try
 	{
-		if (!app.initialize())
+		if (!app.initialize(wait_while_running))
 		{
 			log() << "Failed to initialize application..." << std::endl;
 			app.stop();
 			async_log::flush(std::chrono::seconds(2));
-			return -1;
+			return running ? -1 : 0;
 		}
 
 		log() << "Press Ctrl+C to stop the application..." << std::endl;
 
-		while (running)
+		while (wait_while_running(1))
 		{
-#if defined(_WIN32)
-			// Pump the (hidden) message queue with a 1 ms timeout, mirroring the
-			// previous behavior so AOG can still close us via WM_CLOSE.
-			MSG msg;
-			DWORD result = MsgWaitForMultipleObjects(0, NULL, FALSE, 1, QS_ALLINPUT);
-			while (result == WAIT_OBJECT_0 && PeekMessage(&msg, NULL, 0, 0, PM_REMOVE))
-			{
-				TranslateMessage(&msg);
-				DispatchMessage(&msg);
-			}
-#else
-			// On POSIX we have no message loop; just sleep briefly between updates.
-			std::this_thread::sleep_for(std::chrono::milliseconds(1));
-#endif
-
 			if (!app.update())
 			{
 				std::cout << "Something unexpected happened, stopping application..." << std::endl;
